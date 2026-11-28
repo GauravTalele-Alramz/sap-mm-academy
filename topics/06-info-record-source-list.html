@@ -1,0 +1,962 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Info Record, Source List &amp; Quota · SAP MM Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../" data-topic="06-info-record-source-list.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 6 · Intermediate</div>
+    <h1>Info Record, Source List &amp; Quota</h1>
+    <p>The three master data objects that tell SAP which supplier to use for a material, at what price and in what share: purchasing info records, source lists and quota arrangements.</p>
+    <div class="hero-chips"><span>ME11</span><span>ME12</span><span>ME13</span><span>ME01</span><span>ME03</span><span>ME05</span><span>MEQ1</span><span>MEQ3</span><span>ME1M</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Business Understanding</h2>
+
+    <h3>1.1 What are these three objects?</h3>
+    <div class="card-grid">
+      <div class="card"><h4>Purchasing info record</h4><p>Stores the relationship <strong>material + supplier</strong> (+ purchasing org, + optional plant): price, conditions, planned delivery time, tolerances, supplier material number. It is the "price card" for that supplier and material.</p></div>
+      <div class="card"><h4>Source list</h4><p>The list of <strong>allowed suppliers</strong> for a material <strong>in a plant</strong> for a validity period, with flags for fixed (preferred), blocked and MRP-relevant sources.</p></div>
+      <div class="card"><h4>Quota arrangement</h4><p>Splits the total requirement of a material in a plant among several sources by <strong>percentage-like quotas</strong> (for example 60:40) over a validity period.</p></div>
+    </div>
+    <div class="callout info"><span class="c-title">In simple words</span>Info record = "what this supplier charges us for this item". Source list = "who we are allowed to buy this item from at this plant". Quota = "how to share the business between them".</div>
+
+    <h3>1.2 Why companies use them</h3>
+    <ul>
+      <li><strong>Speed:</strong> PO price, delivery time and supplier material number default automatically, so buyers do not retype.</li>
+      <li><strong>Control:</strong> source list requirement stops buyers ordering from unapproved suppliers.</li>
+      <li><strong>Automation:</strong> MRP and automatic PO creation (ME59N) need a unique source to convert requisitions without human touch.</li>
+      <li><strong>Risk spreading:</strong> quota arrangements keep two suppliers active (dual sourcing) for critical materials.</li>
+      <li><strong>Analytics:</strong> info records keep the last PO price and price history (ME1P).</li>
+    </ul>
+
+    <h3>1.3 The business problem</h3>
+    <p>ABC buys RAW001 from two steel mills. Without these objects, every requisition needs a buyer to decide the supplier and look up the price, MRP cannot assign a source, and auditors find orders placed with non-approved mills. With them, SAP picks the right supplier automatically, at the agreed price, in the agreed share.</p>
+
+    <h3>1.4 Where they fit in P2P</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  MRP["MRP / manual PR"] --> PR[Purchase Requisition]
+  PR --> SD{Source determination}
+  QA[Quota arrangement] --> SD
+  SL[Source list] --> SD
+  OA["Contract / Sched. agreement"] --> SD
+  IR[Info record] --> SD
+  SD --> PO[Purchase Order]
+  PO --> GR[Goods Receipt]
+  PO -.->|"Info update"| IR
+</pre>
+      <div class="diagram-caption">Figure 6.1: Info records, source lists, quotas and outline agreements feed source determination between PR and PO.</div>
+    </div>
+
+    <h3>1.5 Structure of an info record</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["General data (EINA): material + supplier"] --> B["Purch org data (EINE): purch org 1000"]
+  B --> C["Plant-level data (EINE with plant 1000)"]
+  B --> D["Conditions: PB00 gross price, discounts"]
+  C --> E["Conditions with plant"]
+  A --> F["Supplier material no., reminders, origin"]
+</pre>
+      <div class="diagram-caption">Figure 6.2: Info record levels. Plant-level data is optional; if it exists for the plant, it wins.</div>
+    </div>
+
+    <h3>1.6 Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Info record (PIR)</td><td>Material–supplier purchasing data. Number from its own number range (for example 5300000010). Tables EINA (general) and EINE (purch org/plant).</td></tr>
+        <tr><td>Info category</td><td>Type of info record: <strong>Standard</strong>, <strong>Subcontracting</strong>, <strong>Pipeline</strong>, <strong>Consignment</strong>. Must match the PO item category used.</td></tr>
+        <tr><td>Material group info record</td><td>Info record without a material number, for a supplier + material group (used for non-stock items).</td></tr>
+        <tr><td>PB00</td><td>Standard gross price condition type (time-dependent) maintained in the info record.</td></tr>
+        <tr><td>Info update indicator</td><td>Flag in PO/quotation item that writes the latest price back into the info record ("last PO" reference).</td></tr>
+        <tr><td>Planned delivery time</td><td>Days the supplier needs; used to propose PO delivery date and by MRP.</td></tr>
+        <tr><td>Regular supplier</td><td>Flag in the info record; when the function is active for the plant, this supplier is proposed automatically.</td></tr>
+        <tr><td>Source list record</td><td>One line in table EORD: material, plant, validity, supplier, purch org, optional agreement.</td></tr>
+        <tr><td>Fixed source</td><td>The preferred source within a validity period. Only one fixed source per period.</td></tr>
+        <tr><td>Blocked source</td><td>Supplier explicitly not allowed for this material/plant in the period.</td></tr>
+        <tr><td>MRP indicator</td><td>1 = MRP assigns this source to planned requirements; 2 = MRP also creates scheduling agreement schedule lines automatically.</td></tr>
+        <tr><td>Source list requirement</td><td>Rule that a valid source list record must exist before ordering. Set per plant (config) or per material (purchasing view).</td></tr>
+        <tr><td>Quota</td><td>A number expressing the share of a source (60 and 40 means 60%/40%).</td></tr>
+        <tr><td>Quota base quantity</td><td>Starting quantity added for a new source so it does not get all orders at once.</td></tr>
+        <tr><td>Quota-allocated quantity</td><td>Total quantity already assigned to the source from PRs, POs, schedule lines and planned orders.</td></tr>
+        <tr><td>Quota rating</td><td>(Quota-allocated quantity + quota base quantity) / quota. The lowest rating gets the next requirement.</td></tr>
+        <tr><td>Quota arrangement usage</td><td>Key in the material master that says which documents (PO, PR, MRP, schedule lines, planned orders) use and update the quota.</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout s4"><span class="c-title">ECC vs S/4HANA</span>The transactions ME11–ME15, ME01–ME07 and MEQ1/MEQ3 work the same in S/4HANA on-premise. Additions: Fiori apps such as "Manage Purchasing Info Records" and (newer releases) "Manage Source Lists"; supplier is a Business Partner; material numbers can be 40 characters. In S/4HANA, pricing conditions are stored in the new pricing tables (PRCD_ELEMENTS for documents), but the info record condition records still use condition tables such as A017/A018 and KONP.</div>
+
+    <h3>1.7 Real-world example</h3>
+    <p>For RAW001 at plant 1000 Pune, ABC buys from Steel Suppliers Ltd. (300000) at INR 75/KG and from a second approved source at INR 77/KG. Both suppliers are in the source list; a quota arrangement gives Steel Suppliers Ltd. 70% and the second source 30%. When MRP creates PR 10000010 for 10,000 KG, SAP assigns supplier 300000 (lowest quota rating) and the PO proposes the price INR 75 from info record 5300000010.</p>
+    <h3>1.8 Comparing the source objects</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Info record</th><th>Source list</th><th>Quota arrangement</th><th>Outline agreement</th></tr></thead>
+      <tbody>
+        <tr><td>Answers the question</td><td>At what price and terms?</td><td>Who is allowed?</td><td>In what share?</td><td>What is contractually agreed?</td></tr>
+        <tr><td>Org level</td><td>Purch org (+ optional plant)</td><td>Plant</td><td>Plant</td><td>Purch org (+ plant on item)</td></tr>
+        <tr><td>Time-dependent</td><td>Conditions have validity</td><td>Validity per record</td><td>Validity periods</td><td>Validity period of agreement</td></tr>
+        <tr><td>Legal document to supplier?</td><td>No</td><td>No</td><td>No</td><td>Yes</td></tr>
+        <tr><td>Main tables</td><td>EINA, EINE, A017/A018, KONP</td><td>EORD</td><td>EQUK, EQUP</td><td>EKKO, EKPO</td></tr>
+        <tr><td>Create T-code</td><td>ME11</td><td>ME01</td><td>MEQ1</td><td>ME31K / ME31L</td></tr>
+        <tr><td>Used by MRP?</td><td>Indirectly (delivery time, source)</td><td>Yes, MRP indicator</td><td>Yes, via usage key</td><td>Yes, via source list (SA schedule lines)</td></tr>
+        <tr><td>Transported?</td><td>No (master data)</td><td>No</td><td>No</td><td>No (transaction data)</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Tip</span>A good mental model: the <strong>info record</strong> stores commercial terms, the <strong>source list</strong> is the compliance gate, the <strong>quota</strong> is the traffic controller, and the <strong>outline agreement</strong> is the legal commitment. Most companies need info records for all purchased materials, source lists for regulated or critical items, and quotas only for dual-sourced items.</div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites &amp; Dependencies</h2>
+
+    <h3>2.1 Master data</h3>
+    <ul>
+      <li><strong>Material</strong> RAW001 with purchasing view for plant 1000 (order unit, purchasing group, source list flag, quota arrangement usage in MRP view).</li>
+      <li><strong>Supplier BP</strong> 300000 extended with FLVN01 for purchasing organization 1000 (Topic 5).</li>
+      <li>For outline-agreement sources: contract 4600000010 or scheduling agreement 5500000010 (Topic 10).</li>
+    </ul>
+
+    <h3>2.2 Organizational structure</h3>
+    <ul>
+      <li>Purchasing org 1000 assigned to plant 1000 (and 1100). Plant-specific info records need the plant assignment.</li>
+      <li>For central purch org 9000, info records can be created for 9000 and referenced via "reference purchasing org" settings.</li>
+    </ul>
+
+    <h3>2.3 Prior configuration</h3>
+    <ul>
+      <li>Info record number ranges (standard delivered).</li>
+      <li>Calculation schema and condition types (PB00) for purchasing pricing (Topic 16).</li>
+      <li>Source list requirement at plant level (optional), regular supplier activation (optional).</li>
+      <li>Quota arrangement usage keys (standard delivered, can be extended).</li>
+    </ul>
+
+    <h3>2.4 Checklist</h3>
+    <table>
+      <thead><tr><th>Prerequisite</th><th>Needed for</th><th>Type</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Material RAW001 purchasing view for plant 1000</td><td>All three objects</td><td><span class="badge md">Master data</span></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Supplier 300000 with FLVN01 for purch org 1000</td><td>Info record, source list</td><td><span class="badge md">Master data</span></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Purch org 1000 assigned to plant 1000</td><td>Plant-level info record, source list</td><td><span class="badge org">Org structure</span></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Info record number ranges</td><td>Info record</td><td><span class="badge config">Configuration</span></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>PB00 in calculation schema</td><td>Info record conditions</td><td><span class="badge config">Configuration</span></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Source list requirement at plant</td><td>Enforcing approved sources</td><td><span class="badge config">Configuration</span></td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Quota arrangement usage key in material</td><td>Quota</td><td><span class="badge md">Master data</span></td><td><span class="badge optional">Optional</span> (mandatory if quotas are used)</td></tr>
+        <tr><td>Authorization for ME11/ME01/MEQ1</td><td>Maintenance</td><td><span class="badge auth">Authorization</span></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>SAP Configuration (SPRO)</h2>
+    <p>These objects need little configuration; most of the work is master data. The configuration decides numbering, screen control, whether source lists are mandatory and how quotas behave.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A[Info record number ranges] --> B[Info record screen layout]
+  C["Calculation schema with PB00"] --> D[Info record conditions]
+  B --> D
+  E[Source list requirement at plant] --> F[Source list records ME01]
+  G[Regular supplier at plant] --> H[Source determination]
+  F --> H
+  I[Quota arrangement usage keys] --> J["Material master: Quota arr. usage"]
+  J --> K[Quota arrangement MEQ1]
+  K --> H
+  D --> H
+</pre>
+      <div class="diagram-caption">Figure 6.3: Configuration dependencies for source determination objects.</div>
+    </div>
+
+    <h3>3.1 Info record number ranges</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define Number Ranges (purchasing info record)</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Purchasing Info Record → Define Number Ranges</span></td></tr>
+        <tr><td>T-code</td><td>SPRO (number range object INFOSATZ)</td></tr>
+        <tr><td>Purpose</td><td>Separate intervals for info records with material (internal/external) and material-group info records.</td></tr>
+        <tr><td>Example</td><td>Standard intervals kept, for example 5300000000 to 5399999999 internal.</td></tr>
+        <tr><td>Validation</td><td>ME11 save shows "Purchasing info record 5300000010 created".</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.2 Info record screen layout</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define Screen Layout (info record)</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Purchasing Info Record → Define Screen Layout</span></td></tr>
+        <tr><td>T-code</td><td>SPRO</td></tr>
+        <tr><td>Purpose</td><td>Field selection per info category/transaction: hide, required, optional, display.</td></tr>
+        <tr><td>Example</td><td>Make "Planned delivery time" and "Standard quantity" required for standard info records.</td></tr>
+        <tr><td>Validation</td><td>ME11 without planned delivery time raises a required-field error.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 Price history / conditions (reference)</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Condition types and calculation schema used by info record conditions</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Conditions → Define Price Determination Process → Define Condition Types / Define Calculation Schema</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">M/06</span> (condition types), <span class="tcode">M/08</span> (calculation schema)</td></tr>
+        <tr><td>Purpose</td><td>PB00 must exist with an access sequence that reads info record condition tables (with plant, without plant) so the price flows into POs.</td></tr>
+        <tr><td>Example</td><td>PB00 in standard schema RM0000; info record condition PB00 = INR 75/KG valid 01.04.2026 to 31.03.2027.</td></tr>
+        <tr><td>Validation</td><td>PO item for RAW001/300000 shows PB00 = 75 in the Conditions tab.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 Source list requirement at plant level</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define Source List Requirement at Plant Level</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Source List → Define Source List Requirement at Plant Level</span></td></tr>
+        <tr><td>T-code</td><td>SPRO</td></tr>
+        <tr><td>Purpose</td><td>If set for a plant, every material in that plant needs a valid source list record before a PO can be created. Alternative: the "Source list" checkbox in the material's purchasing view (per material).</td></tr>
+        <tr><td>Example</td><td>Plant 1000 Pune: Source list requirement = X. Plant 1100 Chennai: not set (only selected materials flagged in purchasing view).</td></tr>
+        <tr><td>Validation</td><td>PO for a material in plant 1000 from a supplier not in the source list is rejected.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Business impact</span>Activating the requirement at plant level affects <strong>every</strong> material in the plant, including spares and consumables. Before activation, generate source lists (ME05) for all purchased materials, or POs will stop on go-live day.</div>
+
+    <h3>3.5 Regular supplier</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define Regular Vendor</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Source Determination → Define Regular Vendor</span></td></tr>
+        <tr><td>T-code</td><td>SPRO</td></tr>
+        <tr><td>Purpose</td><td>Activates the "Regular supplier" flag of info records for a plant, so that supplier is proposed in source determination when no other rule decides.</td></tr>
+        <tr><td>Example</td><td>Plant 1100 Chennai active; info record RAW001/300000 has Regular Vendor = X.</td></tr>
+        <tr><td>Validation</td><td>PR in plant 1100 for RAW001 gets supplier 300000 assigned automatically.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.6 Quota arrangement usage</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define Quota Arrangement Usage</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Quota Arrangement → Define Quota Arrangement Usage</span></td></tr>
+        <tr><td>T-code</td><td>SPRO</td></tr>
+        <tr><td>Purpose</td><td>A usage key lists which documents consider and update the quota: purchase order, scheduling agreement schedule lines, purchase requisitions, planned orders, production orders, MRP, and whether order-quantity-based checks apply.</td></tr>
+        <tr><td>Example</td><td>Key 3 (example) with PO, PR, MRP and schedule lines ticked; entered as "Quota arr. usage" in RAW001 (MRP view / purchasing view, plant 1000).</td></tr>
+        <tr><td>Validation</td><td>After a PO, MEQ3 shows the allocated quantity increased for the chosen source.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.7 Source determination: what config controls it</h3>
+    <table>
+      <thead><tr><th>Setting</th><th>Where</th><th>Effect</th></tr></thead>
+      <tbody>
+        <tr><td>Automatic source determination in PR/PO</td><td>ME51N/ME21N Personal settings, ME59N selection</td><td>Source is assigned on save/conversion</td></tr>
+        <tr><td>Source list requirement</td><td>Plant config / material purchasing view</td><td>Only listed suppliers allowed</td></tr>
+        <tr><td>Quota arrangement usage</td><td>Material master</td><td>Quota is checked first</td></tr>
+        <tr><td>MRP indicator in source list</td><td>Source list record</td><td>MRP assigns supplier to planned PRs</td></tr>
+        <tr><td>Regular vendor</td><td>Plant config + info record flag</td><td>Fallback proposal</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout s4"><span class="c-title">ECC vs S/4HANA</span>Configuration paths for info records, source list and quota are unchanged from ECC in S/4HANA on-premise. In public cloud there is no SPRO: source list requirement and similar settings are maintained through configuration apps (SSCUIs) where offered; master data is maintained with Fiori apps (Manage Purchasing Info Records, Manage Source Lists). Mass maintenance of info records can use the Migration Cockpit object for purchasing info records instead of LSMW.</div>
+  </section>
+
+  <!-- ============ CHAPTER 3A ============ -->
+  <section class="chapter" id="tables">
+    <h2><span class="ch-num">Chapter 3A</span>Table-Level Configuration: Tables, Fields &amp; Values</h2>
+    <p>For info records, source lists and quotas the configuration is small, but the <strong>master data tables</strong> do most of the controlling. A consultant must know both: the few customizing tables (number range, condition setup, purchasing groups) and the master data tables <code>EINA</code>/<code>EINE</code>, <code>EORD</code> and <code>EQUK</code>/<code>EQUP</code> that source determination reads at runtime.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["SPRO: Source List Requirement"] --> B["Plant-level setting"]
+  C["MM02: Purchasing view"] --> D["MARC-KORDB"]
+  B --> E["Runtime: source list check"]
+  D --> E
+  F["ME01 records"] --> G["EORD"]
+  G --> E
+  H["ME11 info record"] --> I["EINA / EINE"]
+  J["MEQ1 quota"] --> K["EQUK / EQUP"]
+  I --> L["Source determination in PR/PO"]
+  E --> L
+  K --> L
+</pre>
+      <div class="diagram-caption">Figure 6.3A: Customizing and master data tables read by source determination.</div>
+    </div>
+
+    <h3>3A.1 Config table map</h3>
+    <table>
+      <thead><tr><th>Setting / business need</th><th>SPRO activity / T-code</th><th>Maintenance view (SM30)</th><th>Table</th><th>Key fields</th><th>Field to change (technical name + label)</th><th>Values &amp; meaning</th><th>Example value for ABC Manufacturing</th></tr></thead>
+      <tbody>
+        <tr><td>Info record numbering</td><td>Purchasing Info Record → Define Number Ranges</td><td>Number range maintenance (not SM30)</td><td><code>NRIV</code></td><td><code>OBJECT</code> = INFOSATZ, <code>NRRANGENR</code></td><td><code>FROMNUMBER</code> / <code>TONUMBER</code>, <code>EXTERNIND</code></td><td>Internal interval for system numbers; separate intervals for material-group info records</td><td>5300000000 to 5399999999 internal (standard)</td></tr>
+        <tr><td>Info record screen layout</td><td>Purchasing Info Record → Define Screen Layout</td><td>Maintained via this SPRO activity</td><td>Field selection tables (confirm with F1 in the activity)</td><td>Field selection key</td><td>Field status per field group</td><td>Hide / Required / Optional / Display</td><td>Planned delivery time and Standard quantity = Required</td></tr>
+        <tr><td>Purchasing group on the info record</td><td>Purchasing → Create Purchasing Groups</td><td><code>V_T024</code></td><td><code>T024</code></td><td><code>EKGRP</code></td><td><code>EKNAM</code> (description), <code>EKTEL</code> (telephone)</td><td>Buyer responsible; copied from info record/material into PR and PO</td><td>001 Raw material buyer, 002 Indirect/Services</td></tr>
+        <tr><td>Purchasing org valid for the plant</td><td>Enterprise Structure → Assign Purchasing Organization to Plant</td><td>Maintained via this SPRO activity</td><td><code>T024W</code></td><td><code>WERKS</code>, <code>EKORG</code></td><td>(assignment row itself)</td><td>Info records at plant level need this assignment</td><td>1000 ↔ 1000, 1000 ↔ 1100</td></tr>
+        <tr><td>Info record price condition</td><td>Define Condition Types / <span class="tcode">M/06</span></td><td>Maintained via M/06</td><td><code>T685A</code></td><td><code>KAPPL</code> = M, <code>KSCHL</code></td><td>Access sequence, calculation type</td><td>PB00 must point to an access sequence that reads info record tables</td><td>PB00 standard</td></tr>
+        <tr><td>Access sequence for PB00</td><td>Define Access Sequences / <span class="tcode">M/07</span></td><td>Maintained via M/07</td><td><code>T682</code> (with items in <code>T682I</code>)</td><td><code>KAPPL</code>, <code>KOZGF</code></td><td>Sequence of condition tables (e.g. <code>A017</code> with plant, <code>A018</code> without plant)</td><td>Plant-specific record is found first</td><td>Standard access sequence of PB00</td></tr>
+        <tr><td>Schema containing PB00</td><td>Define Calculation Schema / <span class="tcode">M/08</span></td><td>Maintained via M/08</td><td><code>T683S</code></td><td><code>KVEWE</code>, <code>KAPPL</code>, <code>KALSM</code>, step</td><td>Condition type per step</td><td>PB00 must be a step in the schema used</td><td>RM0000 with PB00</td></tr>
+        <tr><td>Source list requirement at plant</td><td>Source List → Define Source List Requirement at Plant Level</td><td>Maintained via this SPRO activity</td><td>Plant-level purchasing table (confirm table/field with F1 in the activity)</td><td>Plant</td><td>"Source list requirement" indicator</td><td>X = every material in the plant needs a valid source list record</td><td>1000 = X, 1100 = blank</td></tr>
+        <tr><td>Regular supplier active for plant</td><td>Source Determination → Define Regular Vendor</td><td>Maintained via this SPRO activity</td><td>Plant-level table (confirm with F1)</td><td>Plant</td><td>"Regular vendor" indicator</td><td>X = info record flag <code>EINA-RELIF</code> is used in source determination</td><td>1100 = X</td></tr>
+        <tr><td>Quota arrangement usage key</td><td>Quota Arrangement → Define Quota Arrangement Usage</td><td>Maintained via this SPRO activity</td><td><code>TMQ2</code> (confirm with F1)</td><td>Usage key</td><td>Checkboxes per document type (PO, PR, schedule lines, planned orders, MRP...)</td><td>Ticked = that document considers and updates the quota</td><td>Key 3 with PO, PR, MRP, schedule lines</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3A.2 Master data fields that drive the behaviour (read-only checks with SE16N)</h3>
+    <table>
+      <thead><tr><th>Table</th><th>Field</th><th>What it controls</th><th>Where it is maintained in the UI</th></tr></thead>
+      <tbody>
+        <tr><td><code>EINA</code></td><td><code>INFNR</code>, <code>MATNR</code>, <code>LIFNR</code>, <code>MATKL</code></td><td>General info record: material (or material group) + supplier</td><td><span class="tcode">ME11</span> / <span class="tcode">ME12</span> General data</td></tr>
+        <tr><td><code>EINA</code></td><td><code>IDNLF</code>, <code>RELIF</code>, <code>LOEKZ</code></td><td>Supplier material number (printed on PO), regular supplier flag, deletion flag</td><td><span class="tcode">ME12</span> General data</td></tr>
+        <tr><td><code>EINE</code></td><td><code>EKORG</code>, <code>ESOKZ</code>, <code>WERKS</code></td><td>Purchasing org data; info category (0 standard, 2 consignment, 3 subcontracting, P pipeline); plant (blank = valid for all plants of the org)</td><td><span class="tcode">ME11</span> initial screen</td></tr>
+        <tr><td><code>EINE</code></td><td><code>APLFZ</code>, <code>NORBM</code>, <code>MINBM</code>, <code>EKGRP</code></td><td>Planned delivery time (days), standard quantity, minimum quantity, purchasing group</td><td><span class="tcode">ME12</span> Purch. Org Data 1</td></tr>
+        <tr><td><code>EINE</code></td><td><code>NETPR</code>, <code>PEINH</code>, <code>MWSKZ</code>, <code>UEBTO</code> / <code>UNTTO</code>, <code>WEBRE</code></td><td>Net price shown (actual price lives in conditions), price unit, tax code, over/under-delivery tolerance, GR-based IV</td><td><span class="tcode">ME12</span> Purch. Org Data 1 / Conditions</td></tr>
+        <tr><td><code>A017</code> / <code>A018</code>, <code>KONH</code>, <code>KONP</code></td><td><code>KNUMH</code>, <code>KBETR</code>, <code>DATAB</code> / <code>DATBI</code></td><td>Condition records of PB00 per info record (with / without plant), amount and validity</td><td><span class="tcode">ME12</span> → Conditions; <span class="tcode">MEK1</span>-<span class="tcode">MEK3</span></td></tr>
+        <tr><td><code>EORD</code></td><td><code>MATNR</code>, <code>WERKS</code>, <code>ZEORD</code>, <code>VDATU</code> / <code>BDATU</code>, <code>LIFNR</code>, <code>EKORG</code></td><td>Source list record and its validity period</td><td><span class="tcode">ME01</span></td></tr>
+        <tr><td><code>EORD</code></td><td><code>FLIFN</code>, <code>NOTKZ</code>, <code>AUTET</code>, <code>EBELN</code> / <code>EBELP</code></td><td>Fixed source, blocked source, MRP relevance (1 = PR with source, 2 = schedule lines), outline agreement as source</td><td><span class="tcode">ME01</span> columns Fix, Blk, MRP, Agreement</td></tr>
+        <tr><td><code>EQUK</code></td><td><code>QUNUM</code>, <code>MATNR</code>, <code>WERKS</code>, <code>VDATU</code> / <code>BDATU</code></td><td>Quota arrangement header and validity</td><td><span class="tcode">MEQ1</span></td></tr>
+        <tr><td><code>EQUP</code></td><td><code>QUPOS</code>, <code>LIFNR</code>, <code>QUOTE</code>, <code>QUMNG</code></td><td>Supplier, quota, quota-allocated quantity (drives the quota rating)</td><td><span class="tcode">MEQ1</span> item overview</td></tr>
+        <tr><td><code>MARC</code></td><td><code>KORDB</code>, <code>USEQU</code>, <code>EKGRP</code>, <code>PLIFZ</code></td><td>Source list required for this material, quota arrangement usage key, purchasing group, planned delivery time</td><td><span class="tcode">MM02</span> Purchasing view / MRP views, plant 1000</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3A.3 How to find the intended value</h3>
+    <ol class="steps">
+      <li><strong>F1 → Technical Information</strong> on the field (e.g. "Planned Deliv. Time" in ME12 shows <code>EINE-APLFZ</code>; the source list checkbox in MM02 shows <code>MARC-KORDB</code>). Do the same inside the SPRO activity to see the plant-level table.</li>
+      <li><strong>F4 value help</strong> on info category or MRP indicator shows the allowed values.</li>
+      <li><strong>SE11 → data element → domain → Value Range</strong> for fixed values, e.g. info category <code>ESOKZ</code> or MRP indicator <code>AUTET</code>.</li>
+      <li><strong>SE16N on the check table</strong>: <code>T024</code> for purchasing groups, <code>T024E</code> for purchasing orgs, <code>T685A</code> for condition types.</li>
+      <li><strong>Compare with the SAP reference</strong>: standard PB00, schema RM0000 and standard INFOSATZ intervals in client 000; use <span class="tcode">SCU0</span> across systems.</li>
+      <li><strong>Read the IMG documentation</strong> of "Define Source List Requirement at Plant Level" and "Define Quota Arrangement Usage"; it explains each checkbox.</li>
+      <li><strong>Check the design document</strong>: which plants are source-list-controlled, which materials are dual-sourced.</li>
+    </ol>
+
+    <h3>3A.4 How to change it safely</h3>
+    <ol class="steps">
+      <li>Change customizing only in <strong>DEV</strong> via SPRO / SM30 views; never via SE16N edit mode or direct updates in QAS/PRD. Master data (EORD, EINE) is changed with ME01 / ME12 / MEQ1 or mass tools, never directly in the table.</li>
+      <li>Save customizing into a <strong>customizing transport</strong> (<span class="tcode">SE09</span> / <span class="tcode">SE10</span>).</li>
+      <li><strong>Unit test</strong>: PR and PO for RAW001 in plant 1000 with and without a source list record.</li>
+      <li><strong>Verify</strong> with SE16N and <span class="tcode">SCU0</span>.</li>
+      <li><strong>Release</strong> → QAS → test → PRD. Plan the master data load (ME05 source lists) before the transport reaches PRD.</li>
+    </ol>
+    <div class="callout danger"><span class="c-title">Never edit tables directly</span>Direct table edits bypass checks, change documents (CDHDR/CDPOS) and transports. An EORD row written directly may overlap validity periods or point to a non-existing agreement, and no one can trace who did it.</div>
+    <div class="callout warn"><span class="c-title">Business impact of changing these settings</span>
+      <ul>
+        <li>Activating the source list requirement for plant 1000 blocks every PO for materials without a valid source list record from that moment, including open PRs being converted.</li>
+        <li>Changing the quota usage key changes which documents update <code>EQUP-QUMNG</code>; quota ratings can jump and MRP may switch suppliers.</li>
+        <li>Changing PB00's access sequence changes which info record price (plant vs. org level) new POs pick up; existing POs keep their price.</li>
+      </ul>
+    </div>
+
+    <h3>3A.5 Worked example: fix supplier 300000 for RAW001 in Pune</h3>
+    <p>Requirement: in plant 1000, RAW001 may only be bought from Steel Suppliers Ltd. (300000) for FY 2026-27, and MRP must create PRs with this source assigned. Global Packaging (300001) is not allowed.</p>
+    <table>
+      <thead><tr><th>Table / field</th><th>Before</th><th>After</th><th>Maintained via</th></tr></thead>
+      <tbody>
+        <tr><td>Plant 1000 source list requirement</td><td>Blank</td><td>X</td><td>SPRO: Define Source List Requirement at Plant Level</td></tr>
+        <tr><td><code>EORD</code> RAW001 / 1000, <code>LIFNR</code></td><td>No record</td><td>300000, EKORG 1000</td><td><span class="tcode">ME01</span></td></tr>
+        <tr><td><code>EORD-VDATU</code> / <code>BDATU</code></td><td>-</td><td>01.04.2026 / 31.03.2027</td><td><span class="tcode">ME01</span></td></tr>
+        <tr><td><code>EORD-FLIFN</code> (fixed)</td><td>-</td><td>X</td><td><span class="tcode">ME01</span></td></tr>
+        <tr><td><code>EORD-AUTET</code> (MRP)</td><td>-</td><td>1</td><td><span class="tcode">ME01</span></td></tr>
+        <tr><td>Result in MRP PR (<code>EBAN-FLIEF</code>)</td><td>Blank</td><td>300000</td><td>Automatic in MRP run</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3A.6 Analysis queries (SE16N)</h3>
+    <table>
+      <thead><tr><th>Question</th><th>Table + selection</th><th>What you learn</th></tr></thead>
+      <tbody>
+        <tr><td>Which materials in plant 1000 require a source list but have none?</td><td><code>MARC</code> WERKS = 1000, KORDB = X; compare MATNR with <code>EORD</code> WERKS = 1000</td><td>Materials that will block PO creation</td></tr>
+        <tr><td>Which info records expire soon?</td><td><code>A017</code> KAPPL = M, KSCHL = PB00, DATBI less than or equal to month-end</td><td>Prices to renegotiate before POs fail to find a price</td></tr>
+        <tr><td>Which sources are blocked?</td><td><code>EORD</code> NOTKZ = X</td><td>Suppliers excluded for a material/plant</td></tr>
+        <tr><td>How is RAW001 split between suppliers?</td><td><code>EQUK</code> MATNR = RAW001, WERKS = 1000 → <code>EQUP</code> with the QUNUM</td><td>Quota and quota-allocated quantity per supplier</td></tr>
+        <tr><td>Which info records have no planned delivery time?</td><td><code>EINE</code> EKORG = 1000, APLFZ = 0</td><td>Gaps that cause wrong MRP dates</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>SAP S/4HANA UI Navigation</h2>
+
+    <h3>4.1 Create an info record (ME11)</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI T-code</td><td><span class="tcode">ME11</span> create, <span class="tcode">ME12</span> change, <span class="tcode">ME13</span> display, <span class="tcode">ME14</span> changes, <span class="tcode">ME15</span> flag for deletion</td></tr>
+        <tr><td>Fiori app</td><td>"Manage Purchasing Info Records" (app ID depends on release)</td></tr>
+        <tr><td>Launchpad navigation</td><td>Purchasing / Sourcing group → Manage Purchasing Info Records → Create</td></tr>
+        <tr><td>Screens</td><td>Initial screen → General Data → Purch. Org. Data 1 → Purch. Org. Data 2 → Conditions</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Field</th><th>Example</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Supplier</td><td>300000</td><td>Must exist for the purch org.</td></tr>
+        <tr><td>Material</td><td>RAW001</td><td>Leave empty and enter Material group for a material-group info record.</td></tr>
+        <tr><td>Purchasing org / Plant</td><td>1000 / 1000</td><td>Plant optional: blank = valid for all plants of the purch org.</td></tr>
+        <tr><td>Info category</td><td>Standard</td><td>Subcontracting / Pipeline / Consignment for special procurement.</td></tr>
+        <tr><td>Supplier material number</td><td>SS-CRC-1.2</td><td>Printed on the PO so the supplier recognizes the item.</td></tr>
+        <tr><td>Order unit</td><td>KG</td><td>Unit used in PO, conversion to base unit if different.</td></tr>
+        <tr><td>Planned delivery time</td><td>7 days</td><td>Default delivery date in PO = today + 7.</td></tr>
+        <tr><td>Purchasing group</td><td>001</td><td>Default buyer.</td></tr>
+        <tr><td>Standard quantity</td><td>5,000 KG</td><td>Used for price comparison and scales.</td></tr>
+        <tr><td>Underdelivery / Overdelivery tolerance</td><td>5% / 10%</td><td>Allowed GR deviation.</td></tr>
+        <tr><td>No. of reminders / Acknowledgment required</td><td>3 / X</td><td>Dunning of overdue deliveries; order confirmation expected.</td></tr>
+        <tr><td>GR-based IV</td><td>X</td><td>Defaults into PO item.</td></tr>
+        <tr><td>Net price / condition PB00</td><td>INR 75 per 1 KG, valid 01.04.2026 to 31.03.2027</td><td>Time-dependent gross price, can have scales.</td></tr>
+        <tr><td>Tax code</td><td>Input GST code (example)</td><td>Default tax code in PO item.</td></tr>
+        <tr><td>Regular vendor</td><td>X</td><td>Proposed supplier when regular vendor is active for the plant.</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">ME11</span>.</li>
+      <li><strong>Org data</strong> Supplier 300000, Material RAW001, Purch. org 1000, Plant 1000, Info category Standard → Enter.</li>
+      <li><strong>Fields</strong> General data (supplier material no., order unit, reminders) → Purch. Org. Data 1 (planned delivery time, purchasing group, standard qty, tolerances, net price) → Conditions button (PB00 = 75 INR/KG, validity).</li>
+      <li><strong>Save</strong> Save; message gives info record number (for example 5300000010).</li>
+      <li><strong>Verify</strong> <span class="tcode">ME13</span> or <span class="tcode">ME1M</span> (info records by material); create a test PO and check price and delivery date.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">Automatic creation</span>An info record can also be created or updated automatically: set the <strong>Info update</strong> indicator in a PO item (ME21N) or in a quotation (ME47). The PO then becomes the "last document" reference in the info record.</div>
+
+    <h3>4.2 Maintain a source list (ME01)</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI T-code</td><td><span class="tcode">ME01</span> maintain, <span class="tcode">ME03</span> display, <span class="tcode">ME04</span> changes, <span class="tcode">ME05</span> generate, <span class="tcode">ME06</span> analyze, <span class="tcode">ME07</span> reorganize</td></tr>
+        <tr><td>Fiori app</td><td>"Manage Source Lists" (newer S/4HANA releases)</td></tr>
+        <tr><td>Screen</td><td>Initial screen (material, plant) → Overview table of source list records</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Column</th><th>Example</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Valid from / Valid to</td><td>01.04.2026 / 31.03.2027</td><td>Validity of the record.</td></tr>
+        <tr><td>Supplier</td><td>300000</td><td>Approved source.</td></tr>
+        <tr><td>POrg</td><td>1000</td><td>Purchasing org that can order.</td></tr>
+        <tr><td>PPl (procurement plant)</td><td>blank</td><td>Used instead of supplier for stock transfer from another plant.</td></tr>
+        <tr><td>Agreement / Item</td><td>4600000010 / 10</td><td>Optional: links the source to a contract or scheduling agreement.</td></tr>
+        <tr><td>Fix</td><td>X</td><td>Preferred source in the period.</td></tr>
+        <tr><td>Blk</td><td>blank</td><td>X blocks this source.</td></tr>
+        <tr><td>MRP</td><td>1</td><td>MRP assigns this source to planned PRs.</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">ME01</span>.</li>
+      <li><strong>Org data</strong> Material RAW001, Plant 1000 → Enter.</li>
+      <li><strong>Fields</strong> Line 1: 01.04.2026–31.03.2027, supplier 300000, POrg 1000, Fix X, MRP 1. Line 2: same validity, second mill, POrg 1000, no Fix.</li>
+      <li><strong>Save</strong> Save (system checks overlaps and one fixed source per period).</li>
+      <li><strong>Verify</strong> <span class="tcode">ME03</span>; create a PR and use "Assign source" to see the fixed source proposed.</li>
+    </ol>
+    <p><strong>ME05 (generate):</strong> creates source list records in bulk from existing info records and outline agreements for a range of materials/plants. Run in test mode first, then live.</p>
+
+    <h3>4.3 Maintain a quota arrangement (MEQ1)</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI T-code</td><td><span class="tcode">MEQ1</span> maintain, <span class="tcode">MEQ3</span> display, <span class="tcode">MEQ4</span> changes</td></tr>
+        <tr><td>Fiori app</td><td>Use the GUI transaction via the launchpad (a dedicated Fiori app depends on release; check the Fiori Apps Reference Library)</td></tr>
+        <tr><td>Screens</td><td>Initial screen (material, plant) → validity periods overview → Item overview (sources and quotas)</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Field</th><th>Example</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Valid to</td><td>31.03.2027</td><td>Quota period end; periods start where the previous ended.</td></tr>
+        <tr><td>Min. qty for split</td><td>blank</td><td>Optional: requirement above this quantity is split across sources.</td></tr>
+        <tr><td>Procurement type / Special procurement</td><td>F (external)</td><td>F = external supplier; E = in-house production.</td></tr>
+        <tr><td>Supplier</td><td>300000 / second mill</td><td>Sources in the quota.</td></tr>
+        <tr><td>Quota</td><td>70 / 30</td><td>Share of each source.</td></tr>
+        <tr><td>Quota base quantity</td><td>0 / 0</td><td>Used when introducing a new source mid-period.</td></tr>
+        <tr><td>Allocated quantity</td><td>System-maintained</td><td>Updated by documents per usage key.</td></tr>
+        <tr><td>Max. quantity / Max. lot size</td><td>Optional</td><td>Caps per source.</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">MEQ1</span>.</li>
+      <li><strong>Org data</strong> Material RAW001, Plant 1000 → Enter → enter Valid to 31.03.2027.</li>
+      <li><strong>Fields</strong> Item overview: P = F, supplier 300000 quota 70; P = F, second mill quota 30.</li>
+      <li><strong>Save</strong> Save.</li>
+      <li><strong>Verify</strong> <span class="tcode">MEQ3</span>; check the material has a Quota arr. usage key; create a PR with source determination and confirm the supplier with the lowest quota rating is chosen.</li>
+    </ol>
+
+    <h3>4.4 How info record fields flow into the PO</h3>
+    <p>Knowing exactly which info record field defaults which PO field is what separates a consultant from a user. When a PO price or date looks wrong, start here.</p>
+    <table>
+      <thead><tr><th>Info record field</th><th>Level</th><th>PO field defaulted</th><th>Can buyer overwrite?</th></tr></thead>
+      <tbody>
+        <tr><td>Supplier material number</td><td>General (EINA)</td><td>Item: supplier material number (printed)</td><td>Yes</td></tr>
+        <tr><td>Order unit</td><td>General</td><td>Item: order unit (with conversion to base unit)</td><td>Yes</td></tr>
+        <tr><td>PB00 condition (gross price, scales)</td><td>Purch org / plant (conditions)</td><td>Item conditions: PB00</td><td>Yes, unless the condition type forbids manual change</td></tr>
+        <tr><td>Planned delivery time</td><td>Purch org / plant (EINE)</td><td>Item: delivery date = PO date + planned delivery time</td><td>Yes</td></tr>
+        <tr><td>Purchasing group</td><td>Purch org / plant</td><td>Header: purchasing group (if not entered)</td><td>Yes</td></tr>
+        <tr><td>Under/overdelivery tolerance, unlimited flag</td><td>Purch org / plant</td><td>Item: delivery tab tolerances (checked at MIGO)</td><td>Yes</td></tr>
+        <tr><td>Reminders 1 to 3, acknowledgment required</td><td>Purch org / plant</td><td>Item: confirmation and reminder settings</td><td>Yes</td></tr>
+        <tr><td>GR-based IV</td><td>Purch org / plant</td><td>Item: invoice tab GR-based IV</td><td>Yes</td></tr>
+        <tr><td>Tax code</td><td>Purch org / plant</td><td>Item: invoice tab tax code</td><td>Yes</td></tr>
+        <tr><td>Confirmation control key</td><td>Purch org / plant</td><td>Item: confirmations tab</td><td>Yes</td></tr>
+        <tr><td>Last PO number / price</td><td>Updated by a PO with Info update</td><td>Reference for price history (ME1P) and price proposal where no valid condition exists</td><td>Not applicable</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Watch out</span>For a plant that has its own plant-level info record data, SAP uses that plant-level record (and its conditions) instead of the purch-org-level record. Keep the design simple: either plant-level records for every plant whose terms differ, or purch-org-level records only. Mixing both without a rule leads to "price missing" tickets.</div>
+
+    <h3>4.5 Reports</h3>
+    <table>
+      <thead><tr><th>T-code</th><th>Report</th></tr></thead>
+      <tbody>
+        <tr><td><span class="tcode">ME1M</span></td><td>Info records by material</td></tr>
+        <tr><td><span class="tcode">ME1L</span></td><td>Info records by supplier</td></tr>
+        <tr><td><span class="tcode">ME1P</span></td><td>Purchase order price history</td></tr>
+        <tr><td><span class="tcode">ME1E</span></td><td>Quotation price history</td></tr>
+        <tr><td><span class="tcode">ME06</span></td><td>Analyze source list</td></tr>
+        <tr><td><span class="tcode">SE16N</span></td><td>Tables EINA, EINE, EORD (source list), EQUK/EQUP (quota header/items), A017/A018 + KONP (conditions)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>End-to-End Business Process</h2>
+
+    <h3>5.1 Source determination sequence</h3>
+    <p>When SAP looks for a source (in ME51N with source determination, ME56/ME57, MRP, ME59N), it checks in this order and stops at the first unique answer:</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A[Requirement for RAW001 in plant 1000] --> B{"Quota arrangement valid?"}
+  B -->|Yes| C[Source with lowest quota rating]
+  B -->|No| D{"Source list fixed source?"}
+  D -->|Yes| E[Fixed source]
+  D -->|No| F{"Valid outline agreement?"}
+  F -->|One| G["Contract / SA item"]
+  F -->|None| H{"Info record exists?"}
+  H -->|One| I[Info record supplier]
+  H -->|Several| J["Buyer chooses or regular vendor"]
+  H -->|None| K[No source - manual]
+</pre>
+      <div class="diagram-caption">Figure 6.4: Quota → source list → outline agreements → info records. With a source list requirement, only listed sources are allowed at every step.</div>
+    </div>
+    <div class="callout interview"><span class="c-title">Interview point</span>Memorize "Q-S-O-I": Quota, Source list, Outline agreement, Info record. If several sources remain and none is fixed, SAP shows a selection list (or regular vendor decides when active).</div>
+
+    <h3>5.2 Process steps</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A[Sourcing decision] --> B["Info record ME11"]
+  B --> C["Source list ME01 / ME05"]
+  C --> D["Quota MEQ1"]
+  D --> E["MRP run - PR"]
+  E --> F["PR with source"]
+  F --> G["ME59N PO"]
+  G --> H["Quota allocated qty updated"]
+  G --> I["Info record last PO updated"]
+</pre>
+      <div class="diagram-caption">Figure 6.5: From sourcing decision to automatic PO.</div>
+    </div>
+    <table>
+      <thead><tr><th>#</th><th>Business activity</th><th>T-code</th><th>Responsible department</th><th>Document / record generated</th><th>Next activity</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Negotiate price and approve suppliers</td><td>ME41/ME47/ME49 or offline</td><td>Strategic sourcing</td><td>Quotation / agreement</td><td>Maintain info record</td></tr>
+        <tr><td>2</td><td>Create info records</td><td><span class="tcode">ME11</span></td><td>Procurement (buyer 001)</td><td>Info record 5300000010</td><td>Source list</td></tr>
+        <tr><td>3</td><td>Create source list</td><td><span class="tcode">ME01</span> / <span class="tcode">ME05</span></td><td>Procurement</td><td>EORD records</td><td>Quota</td></tr>
+        <tr><td>4</td><td>Maintain quota 70/30</td><td><span class="tcode">MEQ1</span></td><td>Procurement / supply planning</td><td>Quota arrangement (EQUK/EQUP)</td><td>MRP</td></tr>
+        <tr><td>5</td><td>MRP run</td><td><span class="tcode">MD01N</span> / <span class="tcode">MD03</span></td><td>Production planning</td><td>PR 10000010 with supplier assigned</td><td>Convert to PO</td></tr>
+        <tr><td>6</td><td>Convert PR to PO</td><td><span class="tcode">ME59N</span> / <span class="tcode">ME57</span></td><td>Procurement</td><td>PO 4500000101 at INR 75/KG</td><td>GR</td></tr>
+        <tr><td>7</td><td>Update records</td><td>Automatic</td><td>System</td><td>Quota allocated qty, info record last PO</td><td>Next requirement</td></tr>
+        <tr><td>8</td><td>Annual price revision</td><td><span class="tcode">ME12</span> (conditions)</td><td>Procurement</td><td>New PB00 validity</td><td>Source list/quota renewal</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-Time Industry Scenario</h2>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Company code</div><div class="v">1000 ABC Manufacturing</div></div>
+      <div class="data-card"><div class="k">Plant</div><div class="v">1000 Pune</div></div>
+      <div class="data-card"><div class="k">Purchasing org / group</div><div class="v">1000 / 001</div></div>
+      <div class="data-card"><div class="k">Material</div><div class="v">RAW001 Steel Sheet (KG)</div></div>
+      <div class="data-card"><div class="k">Supplier A</div><div class="v">300000 Steel Suppliers Ltd.</div></div>
+      <div class="data-card"><div class="k">Supplier B</div><div class="v">300005 Sub-con Fabricators (approved for steel resale, used here as 2nd source)</div></div>
+      <div class="data-card"><div class="k">Prices</div><div class="v">A: INR 75/KG · B: INR 77/KG</div></div>
+      <div class="data-card"><div class="k">Quota</div><div class="v">A 70 · B 30</div></div>
+    </div>
+
+    <h3>1. Business requirement</h3>
+    <p>Management wants dual sourcing for RAW001 at Pune: 70% from Steel Suppliers Ltd. and 30% from a second approved source, no orders to any other supplier, and fully automatic PR-to-PO conversion for RAW001.</p>
+
+    <h3>2. What procurement does</h3>
+    <ul>
+      <li>Finalizes annual prices: 300000 at INR 75/KG, 300005 at INR 77/KG, valid FY 2026-27 (01.04.2026–31.03.2027).</li>
+      <li>Maintains info records, source list and quota; reviews quota allocation monthly in MEQ3.</li>
+    </ul>
+
+    <h3>3. What the consultant configures</h3>
+    <table>
+      <thead><tr><th>Setting</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Source list requirement</td><td>Plant 1000 active (after ME05 generation for all materials)</td></tr>
+        <tr><td>Quota arrangement usage key</td><td>Key with PO, PR and MRP ticked; set in RAW001 plant 1000</td></tr>
+        <tr><td>Material purchasing view</td><td>Source list flag (redundant with plant setting but documents intent)</td></tr>
+        <tr><td>ME59N variant</td><td>Plant 1000, purchasing group 001, material RAW001, group by supplier</td></tr>
+      </tbody>
+    </table>
+
+    <h3>4. How the end user executes</h3>
+    <ol class="steps">
+      <li><strong>Info records</strong> <span class="tcode">ME11</span> RAW001/300000/1000/1000 PB00 75; RAW001/300005/1000/1000 PB00 77.</li>
+      <li><strong>Source list</strong> <span class="tcode">ME01</span> RAW001/1000: 300000 and 300005, POrg 1000, MRP 1, no fixed source (quota decides).</li>
+      <li><strong>Quota</strong> <span class="tcode">MEQ1</span> RAW001/1000 valid to 31.03.2027: 300000 quota 70, 300005 quota 30.</li>
+      <li><strong>MRP / PR</strong> MRP creates PRs; first PR 10000010 for 10,000 KG.</li>
+      <li><strong>Verify</strong> Check assigned supplier in each PR; run <span class="tcode">ME59N</span>.</li>
+    </ol>
+
+    <h3>5. Expected output: quota rating walk-through</h3>
+    <p>Quota rating = (allocated quantity + base quantity) / quota. Start: both allocated 0. Tie → the source with the higher quota (300000) wins.</p>
+    <table>
+      <thead><tr><th>Requirement</th><th>Rating A (300000, quota 70)</th><th>Rating B (300005, quota 30)</th><th>Chosen</th><th>Allocated after</th></tr></thead>
+      <tbody>
+        <tr><td>PR 10000010: 10,000 KG</td><td>0/70 = 0</td><td>0/30 = 0</td><td>A (higher quota on tie)</td><td>A 10,000 · B 0</td></tr>
+        <tr><td>PR 10000011: 6,000 KG</td><td>10,000/70 = 142.9</td><td>0/30 = 0</td><td>B</td><td>A 10,000 · B 6,000</td></tr>
+        <tr><td>PR 10000012: 8,000 KG</td><td>142.9</td><td>6,000/30 = 200</td><td>A</td><td>A 18,000 · B 6,000</td></tr>
+        <tr><td>PR 10000013: 4,000 KG</td><td>18,000/70 = 257.1</td><td>200</td><td>B</td><td>A 18,000 · B 10,000</td></tr>
+      </tbody>
+    </table>
+    <p>After four requirements the split is 18,000 : 10,000 = 64% : 36%, moving toward 70:30 as volume grows.</p>
+    <p><strong>Documents:</strong> PO 4500000101 to 300000 for 10,000 KG at INR 75 = INR 7,50,000. At GR (material doc 5000000101, movement 101), assuming moving average price:</p>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>G/L (example numbers)</th><th>Amount (INR)</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>13100000 Inventory raw material (BSX)</td><td>7,50,000</td></tr>
+        <tr><td>Cr</td><td>21100000 GR/IR clearing (WRX)</td><td>7,50,000</td></tr>
+      </tbody>
+    </table>
+    <p>The info record supplied the price; the accounting entry itself comes from account determination (Topic 29).</p>
+
+    <h3>6. How to validate</h3>
+    <ul>
+      <li><span class="tcode">ME13</span>: PB00 = 75 for 300000 valid in the FY; "Last document" = 4500000101 if info update was set.</li>
+      <li><span class="tcode">ME03</span>: both suppliers listed; a PO to 300002 for RAW001 in plant 1000 is rejected.</li>
+      <li><span class="tcode">MEQ3</span>: allocated quantities match the table above.</li>
+      <li><span class="tcode">ME5A</span>: PRs show fixed supplier assigned.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Integration with Other SAP Modules</h2>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  PP["PP: MRP run"] --> SDET[Source determination]
+  IR[Info record] --> SDET
+  SL[Source list] --> SDET
+  QA[Quota arrangement] --> SDET
+  SDET --> PO["MM: PO with price"]
+  PO --> FI["FI: GR/IR and invoice values"]
+  PO --> CO["CO: planned cost of account-assigned items"]
+  QA --> PP2["PP: planned order vs purchase split"]
+</pre>
+      <div class="diagram-caption">Figure 6.6: Source determination objects connect planning, purchasing and finance.</div>
+    </div>
+    <table>
+      <thead><tr><th>Module</th><th>Trigger</th><th>SAP activity</th><th>Accounting / document impact</th><th>Business result</th></tr></thead>
+      <tbody>
+        <tr><td>PP (MRP)</td><td>Shortage of RAW001</td><td>MRP reads source list (MRP indicator) and quota to assign supplier to PR or create SA schedule lines</td><td>PR with source; schedule lines</td><td>Automatic replenishment</td></tr>
+        <tr><td>PP</td><td>Material both produced and purchased</td><td>Quota with procurement types E and F splits planned orders vs PRs</td><td>Planned orders and PRs</td><td>Make-or-buy split</td></tr>
+        <tr><td>MM</td><td>PO creation</td><td>Price from info record PB00, delivery date from planned delivery time</td><td>PO value</td><td>Correct commitment</td></tr>
+        <tr><td>FI</td><td>GR / invoice</td><td>PO price from info record valuates GR</td><td>Dr inventory, Cr GR/IR at PO price</td><td>Correct stock value</td></tr>
+        <tr><td>CO</td><td>Account-assigned PO (cost center CC1000)</td><td>Price drives commitment</td><td>Commitment on CC1000</td><td>Budget visibility</td></tr>
+        <tr><td>QM</td><td>Supplier quality issue</td><td>Source list record blocked; quality info record</td><td>No new POs to that supplier</td><td>Quality-controlled sourcing</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Error Handling &amp; Troubleshooting</h2>
+    <p>Message numbers are quoted only where certain; otherwise read class and number via the message long text → Technical Information in your system.</p>
+
+    <h3>Error 1: Supplier not in source list</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>PO save fails with a message that no valid source list record exists for the supplier / that the supplier is not a fixed or listed source for material RAW001 in plant 1000</td></tr>
+        <tr><td>Message number</td><td>Purchasing message; read from Technical Information</td></tr>
+        <tr><td>Category</td><td><span class="badge md">Master data</span></td></tr>
+        <tr><td>Root cause</td><td>Source list requirement active (plant 1000 or material flag) and the supplier/validity is missing or expired.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>1 No valid EORD for 300002. 2 Supplier never approved for RAW001. 3 Buyer tried a spot purchase. 4 No emergency sourcing process. 5 Policy unclear for urgent buys.</td></tr>
+        <tr><td>Resolution</td><td>If approved, add source list record in ME01 (or extend validity); otherwise use a listed supplier.</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">ME01</span>, <span class="tcode">ME03</span></td></tr>
+        <tr><td>Validation</td><td>PO saves with supplier.</td></tr>
+        <tr><td>Prevention</td><td>Annual source list renewal before 1 April; monitor expiring validities with ME06. Never deactivate the plant requirement as a "quick fix": that removes control for all materials.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 2: Price not proposed from info record</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>PO item shows "Enter net price" or price 0 instead of 75</td></tr>
+        <tr><td>Message number</td><td>Read from Technical Information</td></tr>
+        <tr><td>Category</td><td><span class="badge md">Master data</span></td></tr>
+        <tr><td>Root cause</td><td>PB00 validity expired; info record exists for another plant only; info category mismatch (standard vs subcontracting item); different order unit without conversion.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>1 No valid condition record. 2 Validity ended 31.03.2026. 3 Price revision not entered. 4 No reminder for expiring conditions. 5 No owner for annual price maintenance.</td></tr>
+        <tr><td>Resolution</td><td>ME12 → Conditions → create new validity period with new PB00. Or create plant-independent info record.</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">ME12</span>, <span class="tcode">ME13</span></td></tr>
+        <tr><td>Validation</td><td>New PO shows PB00 = 75 and source "info record" in condition analysis.</td></tr>
+        <tr><td>Prevention</td><td>Report on conditions expiring in the next 30 days; price maintenance calendar.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 3: Overlapping fixed sources</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>ME01 save rejected: a fixed source already exists in the period / validity periods overlap</td></tr>
+        <tr><td>Message number</td><td>Read from Technical Information</td></tr>
+        <tr><td>Category</td><td><span class="badge md">Master data</span></td></tr>
+        <tr><td>Root cause</td><td>Two records flagged Fix with overlapping dates.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>1 Second Fix flag set. 2 New supplier became preferred. 3 Old record not end-dated. 4 User did not know only one fixed source is allowed. 5 No guideline.</td></tr>
+        <tr><td>Resolution</td><td>End-date the old fixed record (valid to = day before) and add the new fixed record from the next day.</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">ME01</span></td></tr>
+        <tr><td>Validation</td><td>ME03 shows one Fix per period.</td></tr>
+        <tr><td>Prevention</td><td>Training; for dual sourcing use quota instead of two fixed sources.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 4: Quota arrangement ignored</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>No message: PRs always go to the same supplier although MEQ1 is 70/30</td></tr>
+        <tr><td>Message number</td><td>None (functional issue)</td></tr>
+        <tr><td>Category</td><td><span class="badge md">Master data</span> / <span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>Material RAW001 has no Quota arr. usage key, or the key does not include PR/MRP; quota validity expired; source determination not active in PR.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>1 Quota not read. 2 Usage key blank in material. 3 Material created before quota design. 4 Mass update missed. 5 No checklist linking MEQ1 and material master.</td></tr>
+        <tr><td>Resolution</td><td>Maintain Quota arr. usage in MM02 (plant 1000); check usage key includes PR and MRP; extend quota validity.</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">MM02</span>, <span class="tcode">MEQ1</span>, <span class="tcode">MEQ3</span></td></tr>
+        <tr><td>Validation</td><td>Next PR goes to the source with lowest rating; MEQ3 allocated qty increases.</td></tr>
+        <tr><td>Prevention</td><td>Business impact of changing the usage key in config: affects all materials using that key; create a new key instead of changing the shared one.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 5: Material does not exist (ME11)</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>"The material RAW001 does not exist or is not activated"</td></tr>
+        <tr><td>Message number</td><td><code>M3 305</code></td></tr>
+        <tr><td>Category</td><td><span class="badge md">Master data</span></td></tr>
+        <tr><td>Root cause</td><td>Typo, material not created, or material number entered without leading zeros/correct format; or material missing the purchasing view for the plant (separate message).</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>1 No MARA record. 2 Material request pending. 3 Info record maintained before material release. 4 Sequence of master data creation not followed. 5 No onboarding checklist.</td></tr>
+        <tr><td>Resolution</td><td>Create/extend material (MM01) with purchasing view for plant 1000, then ME11.</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">MM03</span>, <span class="tcode">MM01</span></td></tr>
+        <tr><td>Validation</td><td>ME11 accepts material.</td></tr>
+        <tr><td>Prevention</td><td>Master data sequence: material → supplier BP → info record → source list → quota.</td></tr>
+      </tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Wrong or no source in PR/PO"] --> B{"Quota usage key in material?"}
+  B -->|"Yes, but wrong supplier"| C["Check MEQ3 ratings and validity"]
+  B -->|No quota used| D{"Source list requirement?"}
+  D -->|Yes| E{"Valid EORD record?"}
+  E -->|No| F["Maintain ME01"]
+  E -->|Yes| G{"Price proposed?"}
+  D -->|No| G
+  G -->|No| H["Check PB00 validity, plant, info category"]
+  G -->|Yes| I["Check PO user settings and ME59N variant"]
+</pre>
+      <div class="diagram-caption">Figure 6.7: Troubleshooting source determination.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>Consultant-Level Knowledge</h2>
+
+    <h3>9.1 Responsibilities</h3>
+    <ul>
+      <li>Design the sourcing model: which materials need source lists, quotas, regular vendor, outline agreements.</li>
+      <li>Decide plant-level vs material-level source list requirement.</li>
+      <li>Define info record strategy: plant-specific or purch-org-wide, info update policy, price maintenance.</li>
+      <li>Migrate info records and source lists (Migration Cockpit objects), and generate source lists with ME05.</li>
+      <li>Align with PP on MRP indicator and quota usage for planned orders.</li>
+    </ul>
+
+    <h3>9.2 Questions to ask the client</h3>
+    <ol>
+      <li>Are prices the same for all plants of a purchasing org, or plant-specific?</li>
+      <li>Which materials must be bought only from approved suppliers? All, or specific categories?</li>
+      <li>Do you dual-source critical materials? With which split, and how often is it revised?</li>
+      <li>Should POs update the info record price automatically (info update)?</li>
+      <li>Do you use contracts/scheduling agreements as sources, and should MRP generate schedule lines?</li>
+      <li>Who maintains annual price revisions, and when?</li>
+      <li>Do you need price history and supplier material numbers on PO output?</li>
+      <li>Are there consignment or subcontracting suppliers needing special info categories?</li>
+    </ol>
+
+    <h3>9.3 AS-IS vs TO-BE</h3>
+    <table>
+      <thead><tr><th>Area</th><th>AS-IS</th><th>TO-BE</th></tr></thead>
+      <tbody>
+        <tr><td>Price lookup</td><td>Excel price list per buyer</td><td>Info records with PB00 validity</td></tr>
+        <tr><td>Approved suppliers</td><td>Paper approved vendor list</td><td>Source list with plant requirement</td></tr>
+        <tr><td>Dual sourcing</td><td>Buyer judgement</td><td>Quota 70/30 with automatic allocation</td></tr>
+        <tr><td>PR conversion</td><td>Manual</td><td>ME59N with unique source</td></tr>
+      </tbody>
+    </table>
+
+    <h3>9.4 Fit-gap</h3>
+    <table>
+      <thead><tr><th>Requirement</th><th>Fit / Gap</th><th>Solution</th></tr></thead>
+      <tbody>
+        <tr><td>Approved supplier enforcement</td><td>Fit</td><td>Source list requirement</td></tr>
+        <tr><td>Percentage split</td><td>Fit</td><td>Quota arrangement</td></tr>
+        <tr><td>Bulk price upload each April</td><td>Fit / partial</td><td>Migration Cockpit / mass maintenance; else custom upload program (RICEFW "C"/"R")</td></tr>
+        <tr><td>Alert 30 days before condition expiry</td><td>Gap</td><td>Custom report or job with email (RICEFW "R")</td></tr>
+        <tr><td>Quota based on value, not quantity</td><td>Gap</td><td>Not standard; enhancement or process workaround</td></tr>
+      </tbody>
+    </table>
+
+    <h3>9.5 FS basics</h3>
+    <p>Typical RICEFW here: info record price upload program, condition expiry report, source list validation. FS content: business need, selection screen, logic (for example read EINA/EINE/A017/KONP), output, authorization, error handling, test data.</p>
+
+    <h3>9.6 Test cases</h3>
+    <table>
+      <thead><tr><th>ID</th><th>Test</th><th>Expected result</th></tr></thead>
+      <tbody>
+        <tr><td>UT-01</td><td>ME11 RAW001/300000/1000/1000 with PB00 75</td><td>Info record created; PO proposes 75</td></tr>
+        <tr><td>UT-02</td><td>PO with expired condition</td><td>No price proposed</td></tr>
+        <tr><td>UT-03</td><td>Plant 1000 requirement, PO to unlisted supplier</td><td>Error, PO not saved</td></tr>
+        <tr><td>UT-04</td><td>ME05 test run for 10 materials</td><td>List of proposed records, no update</td></tr>
+        <tr><td>UT-05</td><td>Quota 70/30, four PRs</td><td>Allocation as in Chapter 6 table</td></tr>
+        <tr><td>IT-01</td><td>MRP → PR → ME59N → GR → MIRO</td><td>PO price 75; GR valuation 7,50,000</td></tr>
+      </tbody>
+    </table>
+
+    <h3>9.7 UAT, transports, cutover, support</h3>
+    <ul>
+      <li><strong>Transports:</strong> source list requirement, quota usage keys, screen layouts are customizing. Info records, source lists and quotas are <strong>master data</strong>: not transported; create in each client or migrate.</li>
+      <li><strong>Cutover:</strong> load info records (with conditions) → generate/load source lists → load quotas with base quantities reflecting open POs → only then activate plant-level source list requirement.</li>
+      <li><strong>Support:</strong> expired conditions, missing source list after supplier change, quota not applied, wrong plant in info record.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Practical Assessment</h2>
+
+    <div class="q-group-title">Beginner</div>
+    <details class="qa"><summary>Q1. What is a purchasing info record?</summary><div class="answer"><p>Master data for the combination supplier + material (or material group) at purchasing org (and optional plant) level, holding price conditions, delivery time, tolerances and supplier material number. Tables EINA/EINE.</p></div></details>
+    <details class="qa"><summary>Q2. Name the four info categories.</summary><div class="answer"><p>Standard, Subcontracting, Pipeline, Consignment.</p></div></details>
+    <details class="qa"><summary>Q3. What is the T-code to generate source lists automatically?</summary><div class="answer"><p><span class="tcode">ME05</span>, from info records and outline agreements.</p></div></details>
+    <details class="qa"><summary>Q4. What does the Fix indicator in a source list mean?</summary><div class="answer"><p>Preferred source for the period; proposed first in source determination. Only one fixed source per validity period.</p></div></details>
+    <details class="qa"><summary>Q5. How is the quota rating calculated?</summary><div class="answer"><p>(Quota-allocated quantity + quota base quantity) / quota. Lowest rating gets the next requirement.</p></div></details>
+
+    <div class="q-group-title">Scenario-based</div>
+    <details class="qa"><summary>Q6. Client wants buyers to order RAW001 only from two mills. Solution?</summary><div class="answer"><p>Source list for RAW001/plant with both suppliers and source list requirement (material-level flag or plant-level config). Optionally a quota to split volume.</p></div></details>
+    <details class="qa"><summary>Q7. Price differs between Pune and Chennai for the same supplier. How?</summary><div class="answer"><p>Plant-specific info records (plant 1000 and plant 1100) with separate PB00 conditions. Plant-specific data takes priority over purch-org-level data.</p></div></details>
+    <details class="qa"><summary>Q8. A new supplier joins mid-year in a 50/50 quota. Why use quota base quantity?</summary><div class="answer"><p>Otherwise its allocated quantity is 0 and it receives every requirement until it catches up. Set base quantity roughly to the existing supplier's allocated quantity so the split is fair from day one.</p></div></details>
+    <details class="qa"><summary>Q9. MRP should create scheduling agreement schedule lines automatically. Setting?</summary><div class="answer"><p>Source list record referencing the scheduling agreement item with MRP indicator 2. Material should also have source list relevance as needed.</p></div></details>
+    <details class="qa"><summary>Q10. Buyer wants the PO price to always become the new info record price. How?</summary><div class="answer"><p>Set the Info update indicator in the PO item (can be defaulted). Note that PB00 condition records are not overwritten; the PO becomes the "last document" from which price can be proposed depending on settings. For true price changes maintain conditions in ME12.</p></div></details>
+
+    <div class="q-group-title">Troubleshooting</div>
+    <details class="qa"><summary>Q11. Quota is maintained but ignored. What do you check?</summary><div class="answer"><p>Quota arr. usage key in material (plant level), that the key includes the document type (PR/MRP/PO), quota validity, and that source determination is triggered (PR settings, ME59N).</p></div></details>
+    <details class="qa"><summary>Q12. PO shows no price though info record exists. Causes?</summary><div class="answer"><p>Expired PB00 validity, info record for a different plant/purch org, info category mismatch with item category, order unit mismatch, or info record flagged for deletion.</p></div></details>
+    <details class="qa"><summary>Q13. Users cannot save a PO after go-live in plant 1000 for any spare part. Why?</summary><div class="answer"><p>Plant-level source list requirement was activated without generating source lists for spares. Fix by generating via ME05 (after business approval); do not simply deactivate the requirement without assessing control impact.</p></div></details>
+
+    <div class="q-group-title">Configuration</div>
+    <details class="qa"><summary>Q14. Where do you set source list requirement at plant level?</summary><div class="answer"><p>SPRO → Materials Management → Purchasing → Source List → Define Source List Requirement at Plant Level.</p></div></details>
+    <details class="qa"><summary>Q15. Where do you configure quota arrangement usage?</summary><div class="answer"><p>SPRO → Materials Management → Purchasing → Quota Arrangement → Define Quota Arrangement Usage; then assign the key in the material master (plant level).</p></div></details>
+
+    <div class="q-group-title">Real-time client scenario</div>
+    <details class="qa"><summary>Q16. ABC wants zero-touch replenishment for 300 raw materials with approved suppliers and annual prices. Design it.</summary><div class="answer"><p>Info records per material/supplier/plant with PB00 for the FY (Migration Cockpit load). Source lists via ME05 with MRP indicator 1 and Fix for single-source materials; quotas for dual-sourced ones with usage key covering PR/MRP. Source list requirement for plants 1000/1100. MRP creates PRs with assigned source; ME59N scheduled job converts PRs to POs; output sends POs. Monitor: MEQ3, ME06, expiring conditions report. Annual cycle: new conditions and source list validities before 1 April.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">Q-S-O-I = Quota · Source list · Outline agreement · Info record</div>
+      <p><strong>Mnemonic for the sequence:</strong> "<strong>Q</strong>ueen <strong>S</strong>ees <strong>O</strong>ld <strong>I</strong>nvoices".</p>
+      <p><strong>T-code trick:</strong> ME<strong>1</strong>x = <strong>1</strong>nfo record (ME11/12/13), ME<strong>0</strong>x = source list (ME01/03/05), MEQx = <strong>Q</strong>uota.</p>
+      <p><strong>Real-life analogy:</strong> At home, the info record is the price tag at each shop, the source list is your list of trusted shops, and the quota is "buy 70% of groceries at the big store and 30% at the corner shop".</p>
+      <div class="flow-line"><span>ME11</span><i>→</i><span>ME01/ME05</span><i>→</i><span>MEQ1</span><i>→</i><span>MRP PR</span><i>→</i><span>ME59N PO</span></div>
+    </div>
+    <table>
+      <thead><tr><th>T-code</th><th>Use</th></tr></thead>
+      <tbody>
+        <tr><td><span class="tcode">ME11 / ME12 / ME13</span></td><td>Create / change / display info record</td></tr>
+        <tr><td><span class="tcode">ME15</span></td><td>Flag info record for deletion</td></tr>
+        <tr><td><span class="tcode">ME1M / ME1L</span></td><td>Info records by material / supplier</td></tr>
+        <tr><td><span class="tcode">ME1P / ME1E</span></td><td>PO price history / quotation price history</td></tr>
+        <tr><td><span class="tcode">ME01 / ME03 / ME04</span></td><td>Maintain / display / changes source list</td></tr>
+        <tr><td><span class="tcode">ME05 / ME06 / ME07</span></td><td>Generate / analyze / reorganize source list</td></tr>
+        <tr><td><span class="tcode">MEQ1 / MEQ3 / MEQ4</span></td><td>Maintain / display / changes quota arrangement</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Info Record, Source List &amp; Quota — 3-minute revision</span><span>Topic 6</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Info record = supplier-material price data (EINA/EINE); source list = approved sources per plant (EORD); quota = share between sources (EQUK/EQUP).</td></tr>
+          <tr><td>Business purpose</td><td>Automatic, controlled supplier and price selection; dual sourcing; zero-touch PR to PO.</td></tr>
+          <tr><td>Prerequisites</td><td>Material purchasing view, supplier FLVN01 for purch org, purch org–plant assignment, PB00 in schema.</td></tr>
+          <tr><td>SPRO path</td><td>MM → Purchasing → Purchasing Info Record / Source List (requirement at plant level) / Quota Arrangement (usage) / Source Determination (regular vendor).</td></tr>
+          <tr><td>T-codes</td><td>ME11–ME15, ME1M, ME1P, ME01, ME03, ME05, ME06, MEQ1, MEQ3</td></tr>
+          <tr><td>Process flow</td><td>Negotiate → ME11 → ME01/ME05 → MEQ1 → MRP PR → ME59N PO → records updated.</td></tr>
+          <tr><td>Integration</td><td>PP (MRP source assignment, make-or-buy quota), FI (PO price valuates GR), CO (commitments).</td></tr>
+          <tr><td>Common errors</td><td>Unlisted supplier, expired PB00, two fixed sources, quota usage key missing, M3 305 material not existing.</td></tr>
+          <tr><td>Memory trick</td><td>Q-S-O-I: Quota, Source list, Outline agreement, Info record.</td></tr>
+          <tr><td>Consultant tip</td><td>Generate source lists before activating plant-level requirement; these objects are master data, not transported.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK YOUR UNDERSTANDING ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Self-Check</span>Check Your Understanding</h2>
+    <details class="qa"><summary>Q1. Which table stores source list records?</summary><div class="answer"><p>EORD.</p></div></details>
+    <details class="qa"><summary>Q2. What is the order of source determination?</summary><div class="answer"><p>Quota arrangement → source list (fixed) → outline agreements → info records.</p></div></details>
+    <details class="qa"><summary>Q3. What happens if plant-level data exists in an info record?</summary><div class="answer"><p>For that plant, plant-level data and conditions are used instead of the purch-org-level data.</p></div></details>
+    <details class="qa"><summary>Q4. MRP indicator 2 in a source list means?</summary><div class="answer"><p>MRP assigns the source and automatically generates scheduling agreement schedule lines.</p></div></details>
+    <details class="qa"><summary>Q5. Allocated A = 7,000 (quota 70), B = 2,000 (quota 30), base 0. Who gets the next PR?</summary><div class="answer"><p>A: 7,000/70 = 100; B: 2,000/30 = 66.7. B has the lower rating, so B gets it.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Practical exercise</span>
+      <p><strong>Task:</strong> For PACK01 Carton Box at plant 1000: create an info record for supplier 300001 Global Packaging (PB00 INR 12/EA, planned delivery time 5 days), create a source list record (Fix, MRP 1) valid for the current FY, then create a PR in ME51N without entering a supplier and use "Assign source of supply".</p>
+      <p><strong>Expected result:</strong> Info record number from the info record range; ME03 shows 300001 as fixed; the PR item gets supplier 300001 and purch org 1000 assigned, and a PO created from it proposes INR 12/EA with delivery date today + 5 days.</p>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../assets/nav.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

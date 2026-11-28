@@ -1,0 +1,1023 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LSMW &amp; Data Migration · SAP MM Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../" data-topic="36-lsmw.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 36 · Consultant Level</div>
+    <h1>LSMW &amp; Data Migration</h1>
+    <p>How legacy master and open transaction data is moved into SAP: the classic LSMW tool step by step, and the SAP S/4HANA Migration Cockpit that replaces it for most objects.</p>
+    <div class="hero-chips"><span>LSMW</span><span>SHDB</span><span>SM35</span><span>LTMC</span><span>LTMOM</span><span>Migrate Your Data</span><span>MIGO 561</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Business Understanding</h2>
+    <p>On go-live day the new SAP system must already "know" the business: every material, every supplier, every agreed price, every PO that is still open and every kilogram of stock on the shelf. Typing thousands of records manually is impossible and error-prone. <strong>Data migration</strong> is the controlled process of extracting this data from legacy systems, cleansing it, transforming it to SAP format, loading it and proving that it is complete and correct.</p>
+
+    <div class="card-grid">
+      <div class="card"><h4>LSMW</h4><p>Legacy System Migration Workbench. A classic SAP tool (since R/3) that reads a flat file, maps fields and loads data via batch input recording, standard batch/direct input programs, BAPIs or IDocs. Still technically available in S/4HANA on-premise, but not the recommended tool for most migration objects.</p></div>
+      <div class="card"><h4>SAP S/4HANA Migration Cockpit</h4><p>The SAP-recommended tool for S/4HANA. Delivers pre-built migration objects (product, supplier, info record, open PO, stock and more) with templates or staging tables, value mapping, simulation and logs. Older releases: transaction LTMC. Newer releases: Fiori app "Migrate Your Data".</p></div>
+    </div>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Migration is <strong>moving house</strong>. You do not move rubbish (cleansing), you label boxes so they land in the right room (mapping), you move furniture before you put books on shelves (load sequence), and at the end you count the boxes (reconciliation).</div>
+
+    <h3>The business problem it solves</h3>
+    <table>
+      <thead><tr><th>Problem</th><th>Consequence if ignored</th><th>Migration answer</th></tr></thead>
+      <tbody>
+        <tr><td>Legacy data is duplicated and dirty</td><td>Duplicate suppliers, wrong payments, wrong MRP</td><td>Cleansing and de-duplication before load</td></tr>
+        <tr><td>Legacy codes differ from SAP codes</td><td>Load errors, wrong plant or unit</td><td>Value mapping (legacy "PUN" → plant 1000)</td></tr>
+        <tr><td>Objects depend on each other</td><td>Info record fails because supplier missing</td><td>Defined load sequence</td></tr>
+        <tr><td>Finance must match to the rupee</td><td>Audit finding, opening balance mismatch</td><td>Reconciliation of stock value and open items</td></tr>
+        <tr><td>Only one weekend for cutover</td><td>Go-live delay</td><td>Mock loads that time and rehearse every step</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Where it fits in P2P and in the project</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  L["Legacy system"] --> X["Extract"]
+  X --> C["Cleanse and enrich"]
+  C --> T["Transform and map"]
+  T --> M["Load via Cockpit or LSMW"]
+  M --> V["Validate and reconcile"]
+  V --> G["Go-live"]
+  G --> P["P2P runs on migrated data"]
+</pre>
+      <div class="diagram-caption">Figure: Data migration is the bridge between legacy and the first SAP P2P transaction.</div>
+    </div>
+    <p>Every P2P step uses migrated data: a PR needs the material, source determination needs info records and source lists, GR of an open PO needs that PO, an issue needs stock.</p>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Migration object</td><td>A business object to be loaded, e.g. product (material), supplier, open purchase order.</td></tr>
+        <tr><td>Source structure / source field</td><td>LSMW description of the legacy file layout (record type and its columns).</td></tr>
+        <tr><td>Target structure</td><td>SAP-side structure the data must fill (e.g. recording fields or BAPI structures).</td></tr>
+        <tr><td>Field mapping</td><td>Which source field fills which target field.</td></tr>
+        <tr><td>Conversion rule</td><td>How a value is changed on the way: move, constant, fixed value, translation, user-defined ABAP routine.</td></tr>
+        <tr><td>Batch input</td><td>Technique that "types" data into SAP screens automatically, as a user would, so all screen checks run.</td></tr>
+        <tr><td>Recording (SHDB)</td><td>Capturing the screens and fields of a transaction (e.g. MM01) to replay them for each record.</td></tr>
+        <tr><td>Batch input session</td><td>A queue of recorded transactions waiting to be processed in SM35.</td></tr>
+        <tr><td>Direct input</td><td>Program writes data with checks but without screens (faster than batch input), e.g. RMDATIND for material master.</td></tr>
+        <tr><td>BAPI</td><td>Released function interface of a business object (e.g. BAPI_MATERIAL_SAVEDATA for material).</td></tr>
+        <tr><td>IDoc</td><td>SAP intermediate document format, processed by inbound function modules.</td></tr>
+        <tr><td>Staging tables</td><td>Database tables generated by the Migration Cockpit that you fill with data (via ETL tools or SQL) instead of uploading files.</td></tr>
+        <tr><td>LTMOM</td><td>Migration Object Modeler: adjust or create migration objects (add fields, rules, custom objects).</td></tr>
+        <tr><td>Mock load</td><td>A full rehearsal load into a test system using production-like data.</td></tr>
+        <tr><td>Reconciliation</td><td>Proof that what was loaded equals what was extracted (counts, values, key fields).</td></tr>
+        <tr><td>Cutover</td><td>The final period in which legacy is frozen and data is loaded into production.</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout tip"><span class="c-title">Real-world example</span>ABC Manufacturing migrates from a legacy ERP. The team loads 18,000 products, 2,400 suppliers (as Business Partners), 6,500 info records, 900 open POs and stock for plants 1000 and 1100 using the Migration Cockpit. A small set of custom plant-specific Z-fields that no standard object covers is loaded with a LSMW recording, after an explicit decision documented in the migration strategy.</div>
+
+    <div class="callout s4"><span class="c-title">ECC vs S/4HANA</span>
+      <ul>
+        <li><strong>ECC:</strong> LSMW was the standard workhorse for migration.</li>
+        <li><strong>S/4HANA on-premise:</strong> LSMW is still available, but SAP states (SAP Note 2287723) that it is not recommended and that many standard batch/direct input interfaces no longer fit the simplified data model (for example, vendors and customers must be created as Business Partners). The recommended tool is the Migration Cockpit.</li>
+        <li><strong>Migration Cockpit:</strong> transaction <span class="tcode">LTMC</span> in older on-premise releases; from S/4HANA 2020 onward the Fiori app <strong>"Migrate Your Data – Migration Cockpit"</strong> is the entry point, and LTMC is deprecated and later no longer available. <span class="tcode">LTMOM</span> remains the modelling tool.</li>
+        <li><strong>S/4HANA Public Cloud:</strong> no LSMW; only the Migration Cockpit (Migrate Your Data).</li>
+        <li>Material numbers can be 40 characters; supplier numbers come from BP number ranges with CVI.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites &amp; Dependencies</h2>
+    <p>Migration is the <em>last</em> consumer of configuration. If configuration is incomplete, loads fail or, worse, succeed with wrong data.</p>
+
+    <h3>Prerequisite checklist</h3>
+    <table>
+      <thead><tr><th>Prerequisite</th><th>Why</th><th>Owner / T-code</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Enterprise structure complete and transported</td><td>Plant 1000/1100, storage locations RM01/FG01/SP01/QI01, purchasing org 1000 must exist</td><td>MM consultant, OX10/OX09/OX08</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Material types, number ranges, field selection</td><td>Load fails if field is suppressed or required field empty</td><td>MM, OMS2, MMNR</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Valuation classes and account determination</td><td>Stock load (561) posts to G/L via OBYC</td><td>MM/FI, OBYC</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>BP groupings, roles, CVI, number ranges</td><td>Suppliers are created as BP with supplier role</td><td>MM/FI, BP config</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Purchasing document types and number ranges</td><td>Open POs need a document type (e.g. NB); decide internal vs external numbering</td><td>MM</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Posting periods open</td><td>Stock posting must hit the cutover period</td><td>MMPV (MM), OB52 (FI)</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>G/L accounts and cost centers</td><td>Account-assigned open POs need cost center CC1000</td><td>FI/CO</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Migration authorizations</td><td>Cockpit / LSMW roles; Basis for staging schema</td><td>Security, PFCG</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Data owners nominated</td><td>Someone must own cleansing and sign-off per object</td><td>Business</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Release strategy deactivated or handled</td><td>Migrated open POs should not wait for approval again</td><td>MM decision</td><td><span class="badge optional">Optional</span> (decision)</td></tr>
+        <tr><td>Output suppressed for migrated POs</td><td>Avoid sending 900 POs to suppliers again</td><td>MM output config</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Staging DB schema / ETL tool</td><td>Only for staging table approach</td><td>Basis / data team</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+
+    <h3>Object dependencies (load sequence)</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Config and org structure"] --> B["G/L, cost centers, banks"]
+  B --> C["Business partners: suppliers"]
+  B --> D["Products / materials"]
+  D --> E["Batches"]
+  C --> F["Purchasing info records"]
+  D --> F
+  F --> G["Source lists"]
+  C --> H["Contracts and scheduling agreements"]
+  D --> H
+  H --> I["Open purchase orders"]
+  E --> J["Stock balances 561"]
+  D --> J
+  I --> K["Reconciliation and sign-off"]
+  J --> K
+</pre>
+      <div class="diagram-caption">Figure: An object can only be loaded after everything it references.</div>
+    </div>
+
+    <h3>Related modules</h3>
+    <table>
+      <thead><tr><th>Module</th><th>Dependency</th></tr></thead>
+      <tbody>
+        <tr><td>FI</td><td>G/L balances, AP open items, stock value reconciliation, initial-entry offset account</td></tr>
+        <tr><td>CO</td><td>Cost centers, profit centers in material plant data</td></tr>
+        <tr><td>PP</td><td>MRP views, BOMs and routings loaded after materials</td></tr>
+        <tr><td>QM</td><td>QM views, inspection setup; stock in quality inspection</td></tr>
+        <tr><td>SD</td><td>Customers (BP), sales views of products</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>Tool Setup: LSMW Steps &amp; Migration Cockpit</h2>
+    <p>Neither LSMW nor the Migration Cockpit is configured in SPRO. "Configuration" here means building the migration object correctly. The SPRO-path row is therefore replaced by the menu path inside the tool.</p>
+
+    <h3>3.1 Choosing the LSMW import method</h3>
+    <table>
+      <thead><tr><th>Import method</th><th>How it loads</th><th>When to use</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td>Standard batch / direct input</td><td>SAP-delivered load programs</td><td>Object exists and fits; fast</td><td>Object 0020 Material master, method 0000, program RMDATIND (direct input)</td></tr>
+        <tr><td>Batch input recording</td><td>Replays your recording of a transaction</td><td>Simple screens, custom fields, small/medium volume</td><td>Recording of MM01 for raw materials</td></tr>
+        <tr><td>Business object method (BAPI)</td><td>Calls a BAPI</td><td>Stable, screen-independent loads</td><td>Business object BUS1001006, method SaveData (BAPI_MATERIAL_SAVEDATA)</td></tr>
+        <tr><td>IDoc</td><td>Generates inbound IDocs</td><td>Where an inbound IDoc type exists; needs IDoc settings (port, partner)</td><td>Material via MATMAS message type</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Recording limits</span>A recording replays one fixed screen sequence. If screens change by data (different material types show different views, popups appear for some records), the recording breaks. That is why BAPI or the Cockpit is more robust for large or varied data.</div>
+
+    <h3>3.2 The LSMW steps (batch input recording method)</h3>
+    <p>Start <span class="tcode">LSMW</span> → enter Project / Subproject / Object → Execute. The step list appears. Each step below uses the same row pattern.</p>
+
+    <h4>Step 0: Create project, subproject, object</h4>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Activity</td><td>Create the container hierarchy</td></tr>
+        <tr><td>Menu path</td><td><span class="path">LSMW → Project / Subproject / Object → Create entry</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">LSMW</span></td></tr>
+        <tr><td>Purpose</td><td>Organise loads: project = migration programme, subproject = module, object = one load</td></tr>
+        <tr><td>Example</td><td>Project ZABC_MIG, subproject MM, object MAT_RAW "Raw material create"</td></tr>
+        <tr><td>Validation</td><td>Object visible in the LSMW tree; can be exported/imported between systems (Extras → Export/Import project)</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Step 1: Maintain object attributes (and the recording)</h4>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Activity</td><td>Choose import method; create the recording</td></tr>
+        <tr><td>Menu path</td><td><span class="path">LSMW → Maintain Object Attributes → Batch Input Recording → Recordings: Overview → Create recording</span></td></tr>
+        <tr><td>T-code</td><td>Inside LSMW (same recorder engine as <span class="tcode">SHDB</span>); recorded transaction <span class="tcode">MM01</span></td></tr>
+        <tr><td>Purpose</td><td>Capture the screens and fields to be filled for each record</td></tr>
+        <tr><td>Example</td><td>Recording ZMM01_RAW: MM01 with industry sector M, material type ROH, views Basic data 1, Purchasing, Accounting 1; fields MATNR, MAKTX, MEINS, MATKL, EKGRP, BKLAS, VPRSV, VERPR/STPRS</td></tr>
+        <tr><td>Validation</td><td>Recording overview lists all screens; use "Default all" to give field names; delete fields you do not want to map</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Step 2: Maintain source structures</h4>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Activity</td><td>Define the legacy record types (header, item)</td></tr>
+        <tr><td>Menu path</td><td><span class="path">LSMW → Maintain Source Structures</span></td></tr>
+        <tr><td>T-code</td><td>LSMW</td></tr>
+        <tr><td>Purpose</td><td>Tell LSMW what a record in the file looks like; hierarchical files have several structures</td></tr>
+        <tr><td>Example</td><td>One structure ZRAW_SRC "Raw material record"</td></tr>
+        <tr><td>Validation</td><td>Structure shown in tree</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Step 3: Maintain source fields</h4>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Activity</td><td>Define the columns of each source structure</td></tr>
+        <tr><td>Menu path</td><td><span class="path">LSMW → Maintain Source Fields</span></td></tr>
+        <tr><td>T-code</td><td>LSMW</td></tr>
+        <tr><td>Purpose</td><td>Column name, type and length must match the file in the same order</td></tr>
+        <tr><td>Example</td><td>MATNR C40, MAKTX C40, MEINS C3, MATKL C9, EKGRP C3, BKLAS C4, PRICE C15</td></tr>
+        <tr><td>Validation</td><td>Field list matches the agreed template; table maintenance or copy from a file header speeds this up</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Step 4: Maintain structure relations</h4>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Activity</td><td>Link source structures to target structures</td></tr>
+        <tr><td>Menu path</td><td><span class="path">LSMW → Maintain Structure Relations</span></td></tr>
+        <tr><td>T-code</td><td>LSMW</td></tr>
+        <tr><td>Purpose</td><td>Says which source record fills which target (recording) structure</td></tr>
+        <tr><td>Example</td><td>Target ZMM01_RAW ← source ZRAW_SRC</td></tr>
+        <tr><td>Validation</td><td>Every required target structure has a source</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Step 5: Maintain field mapping and conversion rules</h4>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Activity</td><td>Assign source fields to target fields and define rules</td></tr>
+        <tr><td>Menu path</td><td><span class="path">LSMW → Maintain Field Mapping and Conversion Rules</span></td></tr>
+        <tr><td>T-code</td><td>LSMW</td></tr>
+        <tr><td>Purpose</td><td>Move values, set constants, translate legacy codes, add ABAP logic</td></tr>
+        <tr><td>Example</td><td>MBRSH = constant "M"; MTART = constant "ROH"; MATNR ← ZRAW_SRC-MATNR (move); MEINS ← translation "KGS" → "KG"; BKLAS default 3000</td></tr>
+        <tr><td>Validation</td><td>No unmapped mandatory target field; Extras → Auto-field mapping can propose matches by name</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Step 6: Maintain fixed values, translations, user-defined routines</h4>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Activity</td><td>Central reusable values and translation tables</td></tr>
+        <tr><td>Menu path</td><td><span class="path">LSMW → Maintain Fixed Values, Translations, User-Defined Routines</span></td></tr>
+        <tr><td>T-code</td><td>LSMW</td></tr>
+        <tr><td>Purpose</td><td>Maintain once, reuse in several objects of the project (e.g. plant translation)</td></tr>
+        <tr><td>Example</td><td>Translation ZPLANT: PUN → 1000, CHN → 1100; fixed value ZPURGRP = 001</td></tr>
+        <tr><td>Validation</td><td>All legacy values present in the translation table</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Steps 7–8: Specify files, assign files</h4>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Activity</td><td>Define the input file and link it to source structures</td></tr>
+        <tr><td>Menu path</td><td><span class="path">LSMW → Specify Files → Legacy data on the PC (frontend) or application server</span>; <span class="path">LSMW → Assign Files</span></td></tr>
+        <tr><td>T-code</td><td>LSMW</td></tr>
+        <tr><td>Purpose</td><td>Path, delimiter (tab), "field names at start of file", field order; for large files use application server</td></tr>
+        <tr><td>Example</td><td>C:\MIG\RAW_MATERIALS.txt, tab-delimited, first row headers. The read and converted files are generated automatically by LSMW</td></tr>
+        <tr><td>Validation</td><td>Assignment ZRAW_SRC ← RAW_MATERIALS.txt</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Steps 9–12: Read data, display read data, convert data, display converted data</h4>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Activity</td><td>Import the file into LSMW, then apply mapping rules</td></tr>
+        <tr><td>Menu path</td><td><span class="path">LSMW → Read Data → Display Read Data → Convert Data → Display Converted Data</span></td></tr>
+        <tr><td>T-code</td><td>LSMW</td></tr>
+        <tr><td>Purpose</td><td>Verify that the file is read correctly (columns not shifted) and that conversion gives correct SAP values</td></tr>
+        <tr><td>Example</td><td>Read: 250 records. Convert: 250 transactions. Display converted: RAW001, KG, 3000</td></tr>
+        <tr><td>Validation</td><td>Read count = file count; converted count = expected; spot-check 5 records field by field</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Steps 13–14: Create and run batch input session</h4>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Activity</td><td>Generate the session and process it</td></tr>
+        <tr><td>Menu path</td><td><span class="path">LSMW → Create Batch Input Session → Run Batch Input Session</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">SM35</span></td></tr>
+        <tr><td>Purpose</td><td>Post the records through the real transaction with all checks</td></tr>
+        <tr><td>Example</td><td>Session ZMAT_RAW_01. Process first 5 records in foreground (Process/foreground), then the rest in background</td></tr>
+        <tr><td>Validation</td><td>SM35 log: 250 transactions processed, 0 errors; materials visible in MM03/SE16N MARA</td></tr>
+      </tbody>
+    </table>
+    <div class="callout info"><span class="c-title">Other methods, other last steps</span>For standard <strong>direct input</strong> the final step is "Start Direct Input Program". For <strong>BAPI/IDoc</strong> the last steps are "Start IDoc Generation", "Start IDoc Processing", "Create IDoc Overview" and "Start IDoc Post-Processing".</div>
+
+    <h4>SM35 processing modes</h4>
+    <table>
+      <thead><tr><th>Mode</th><th>Behaviour</th><th>Use</th></tr></thead>
+      <tbody>
+        <tr><td>Process / foreground</td><td>Shows every screen; you press Enter through</td><td>Debug the first records</td></tr>
+        <tr><td>Display errors only</td><td>Runs silently, stops on errors</td><td>Small volumes with expected issues</td></tr>
+        <tr><td>Background</td><td>Runs as a job, errors logged</td><td>Volume loads</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 Migration Cockpit setup</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Activity</td><td>Create migration project and select MM migration objects</td></tr>
+        <tr><td>Menu path</td><td><span class="path">Fiori Launchpad → Migrate Your Data – Migration Cockpit → Create → choose approach (file / staging tables / direct transfer, depending on release)</span> (older releases: <span class="tcode">LTMC</span> → Create Migration Project)</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">LTMC</span> (older releases), Fiori app (newer), <span class="tcode">LTMOM</span> for modelling</td></tr>
+        <tr><td>Purpose</td><td>Use SAP pre-built objects with built-in BAPI/API logic, value mapping, simulation and logs</td></tr>
+        <tr><td>Example</td><td>Project ZABC_MIG_2026, mass transfer ID generated, objects: Product, Supplier, Purchasing info record, Source list, Purchase order (only open PO), Material inventory balance</td></tr>
+        <tr><td>Validation</td><td>Objects show status; templates downloadable or staging tables generated</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Common MM migration objects</h4>
+    <table>
+      <thead><tr><th>Migration object (typical name)</th><th>Creates</th><th>Depends on</th></tr></thead>
+      <tbody>
+        <tr><td>Product</td><td>Material master with selected views/org levels</td><td>Org structure, material types</td></tr>
+        <tr><td>Supplier</td><td>BP with supplier role, company code and purchasing data</td><td>BP config, CVI, banks</td></tr>
+        <tr><td>Purchasing info record (with conditions)</td><td>Info records and price conditions</td><td>Product, supplier</td></tr>
+        <tr><td>Source list</td><td>Source list entries</td><td>Product, supplier, agreements if referenced</td></tr>
+        <tr><td>Purchasing contract / scheduling agreement</td><td>Outline agreements</td><td>Product, supplier</td></tr>
+        <tr><td>Purchase order (only open PO)</td><td>Open POs with open quantity</td><td>Product, supplier, cost centers</td></tr>
+        <tr><td>Material inventory balance</td><td>Stock posting with movement type 561</td><td>Product, batch, valuation, open periods</td></tr>
+        <tr><td>Batch</td><td>Batches with classification</td><td>Product, batch class</td></tr>
+      </tbody>
+    </table>
+    <p>Exact object names and available fields differ by release; always check the migration object documentation in your system.</p>
+
+    <h4>File vs staging tables vs direct transfer</h4>
+    <table>
+      <thead><tr><th>Approach</th><th>How data arrives</th><th>Best for</th></tr></thead>
+      <tbody>
+        <tr><td>File (template)</td><td>Download template per object, fill in Excel, upload</td><td>Small/medium volumes, business-filled data</td></tr>
+        <tr><td>Staging tables</td><td>Cockpit generates DB tables; ETL tool or SQL fills them</td><td>Large volumes, automated extraction and transformation</td></tr>
+        <tr><td>Direct transfer</td><td>Reads directly from an SAP source system via RFC</td><td>Migrating from SAP ERP (selective/new implementation)</td></tr>
+      </tbody>
+    </table>
+
+    <h4>LTMOM: Migration Object Modeler</h4>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Activity</td><td>Extend a standard object or create a custom one</td></tr>
+        <tr><td>Menu path</td><td><span class="path">LTMOM → select project → migration object → Source structures / Target structures / Field mapping / Rules</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">LTMOM</span></td></tr>
+        <tr><td>Purpose</td><td>Add a customer field (e.g. a Z-field on plant data), change rules, build objects for custom tables</td></tr>
+        <tr><td>Example</td><td>Add field ZZ_STORAGE_TEMP to Product source structure and map it</td></tr>
+        <tr><td>Validation</td><td>Regenerated template/staging table shows the new field; simulation fills it</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 How the setup elements depend on each other</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Object attributes and recording"] --> B["Source structures"]
+  B --> C["Source fields"]
+  C --> D["Structure relations"]
+  D --> E["Field mapping and rules"]
+  F["Fixed values and translations"] --> E
+  E --> G["Specify and assign files"]
+  G --> H["Read and convert"]
+  H --> I["Batch input session SM35"]
+</pre>
+      <div class="diagram-caption">Figure: LSMW steps depend strictly on the previous ones; changing a recording means re-checking mapping.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 3A ============ -->
+  <section class="chapter" id="tables">
+    <h2><span class="ch-num">Chapter 3A</span>Table-Level Configuration: Tables, Fields &amp; Values</h2>
+    <p>A migration is correct only if every legacy column lands in the right <strong>SAP table field</strong>. No tool writes to tables directly. LSMW, BAPIs and the Migration Cockpit all fill an <em>interface structure</em> (a recording screen field, a direct input structure such as <code>BMMH1</code>, or a BAPI structure such as <code>BAPI_MARC</code>). The standard posting logic then writes the database tables (<code>MARA</code>, <code>MARC</code>, <code>MBEW</code>, <code>EINE</code>, <code>EKKO</code>, <code>MATDOC</code>…). This chapter maps legacy field → target structure field → final table field for the main MM objects.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["Legacy column BUYER"] --> B["Source field ZRAW_SRC-BUYER"]
+  B --> C["Conversion rule ZPURGRP"]
+  C --> D["Target: BAPI_MARC-PUR_GROUP"]
+  D --> E["BAPI_MATERIAL_SAVEDATA checks"]
+  E --> F["Table MARC field EKGRP"]
+  F --> G["Runtime: PR and PO default buyer 001"]
+</pre>
+      <div class="diagram-caption">Figure: A migration mapping chain. The table field is only ever written by the standard API or transaction, never directly.</div>
+    </div>
+
+    <h3>3A.1 Migration target map (the core)</h3>
+    <p>For this topic the "maintenance view" column becomes the <strong>target structure</strong> that LSMW or the API fills. Field names below come from the standard interfaces. Your Migration Cockpit template shows business labels, and LTMOM shows the technical target fields behind them.</p>
+    <table>
+      <thead><tr><th>Object / business need</th><th>Load route / T-code</th><th>Target structure (interface)</th><th>Final table</th><th>Key fields</th><th>Field (target → table field + label)</th><th>Values &amp; meaning</th><th>Example value for ABC Manufacturing</th></tr></thead>
+      <tbody>
+        <tr><td>Material: type and industry sector</td><td>LSMW direct input (object 0020, <code>RMDATIND</code>) or BAPI <code>BAPI_MATERIAL_SAVEDATA</code></td><td>Direct input: <code>BMM00</code> (header record, after session record <code>BGR00</code>). BAPI: <code>BAPIMATHEAD</code> (parameter HEADDATA)</td><td><code>MARA</code></td><td><code>MATNR</code></td><td><code>BAPIMATHEAD-MATL_TYPE</code> → <code>MARA-MTART</code> Material type; <code>IND_SECTOR</code> → <code>MARA-MBRSH</code> Industry sector</td><td>Material type (check table <code>T134</code>) decides views, number range and valuation. Industry sector M = mechanical engineering</td><td>RAW001: ROH, M</td></tr>
+        <tr><td>Material: views to create</td><td>BAPI</td><td><code>BAPIMATHEAD</code></td><td><code>MARA</code> (maintenance status)</td><td><code>MATNR</code></td><td><code>BASIC_VIEW</code>, <code>PURCHASE_VIEW</code>, <code>ACCOUNT_VIEW</code> → maintenance status <code>MARA-PSTAT</code></td><td>X = create this view. A view not allowed for the material type is rejected</td><td>Basic, purchasing, accounting = X</td></tr>
+        <tr><td>Material: basic data</td><td>BAPI (or <code>BMMH1</code> in direct input)</td><td><code>BAPI_MARA</code> (CLIENTDATA) + <code>BAPI_MARAX</code> (CLIENTDATAX); <code>BAPI_MAKT</code> (MATERIALDESCRIPTION)</td><td><code>MARA</code>, <code>MAKT</code></td><td><code>MATNR</code>; <code>MAKT</code>: + <code>SPRAS</code></td><td><code>BASE_UOM</code> → <code>MARA-MEINS</code> base unit; <code>MATL_GROUP</code> → <code>MARA-MATKL</code> material group; <code>BAPI_MAKT-MATL_DESC</code> → <code>MAKT-MAKTX</code></td><td>Unit must exist in <code>T006</code>, material group in <code>T023</code>. Every field filled in BAPI_MARA needs X in BAPI_MARAX</td><td>KG, material group of steel (example), "Steel Sheet"</td></tr>
+        <tr><td>Material: plant purchasing data</td><td>BAPI</td><td><code>BAPI_MARC</code> (PLANTDATA) + <code>BAPI_MARCX</code></td><td><code>MARC</code></td><td><code>MATNR</code>, <code>WERKS</code></td><td><code>PLANT</code> → <code>WERKS</code>; <code>PUR_GROUP</code> → <code>MARC-EKGRP</code> purchasing group</td><td>Group must exist in <code>T024</code></td><td>Plant 1000, group 001</td></tr>
+        <tr><td>Material: valuation</td><td>BAPI</td><td><code>BAPI_MBEW</code> (VALUATIONDATA) + <code>BAPI_MBEWX</code></td><td><code>MBEW</code></td><td><code>MATNR</code>, <code>BWKEY</code>, <code>BWTAR</code></td><td><code>VAL_AREA</code> → <code>BWKEY</code>; <code>VAL_CLASS</code> → <code>MBEW-BKLAS</code>; <code>PRICE_CTRL</code> → <code>MBEW-VPRSV</code>; <code>MOVING_PR</code> → <code>MBEW-VERPR</code>; <code>STD_PRICE</code> → <code>MBEW-STPRS</code>; <code>PRICE_UNIT</code> → <code>MBEW-PEINH</code></td><td>Price control S = standard, V = moving average. Valuation class must be allowed for the material type (<code>T025</code> / account category reference)</td><td>Valuation area 1000, class 3000, V, 65.00 INR per 1 KG</td></tr>
+        <tr><td>Supplier (Business Partner)</td><td>Migration Cockpit object "Supplier" (LSMW standard vendor objects do not fit the S/4HANA BP model)</td><td>Cockpit template / staging table of the object (structure shown in LTMOM)</td><td><code>BUT000</code>, <code>LFA1</code>, <code>LFB1</code>, <code>LFM1</code>; link <code>CVI_VEND_LINK</code></td><td><code>PARTNER</code>; <code>LIFNR</code>; + <code>BUKRS</code>; + <code>EKORG</code></td><td>BP grouping → <code>BUT000-BU_GROUP</code>; reconciliation account → <code>LFB1-AKONT</code>; payment terms → <code>LFB1-ZTERM</code> / <code>LFM1-ZTERM</code>; order currency → <code>LFM1-WAERS</code>; GR-based IV → <code>LFM1-WEBRE</code></td><td>Grouping decides the number range; CVI creates the LFA1 supplier with the same or mapped number</td><td>300000 Steel Suppliers Ltd., recon. 21000000 (example), INR, WEBRE = X</td></tr>
+        <tr><td>Purchasing info record</td><td>Cockpit object "Purchasing info record"; in custom programs function module <code>ME_INFORECORD_MAINTAIN</code></td><td>Cockpit template (general data, purchasing org data, conditions)</td><td><code>EINA</code>, <code>EINE</code>; conditions <code>A017</code> / <code>A018</code> → <code>KONH</code>/<code>KONP</code></td><td><code>EINA</code>: <code>INFNR</code> (via <code>MATNR</code>+<code>LIFNR</code>); <code>EINE</code>: <code>INFNR</code>, <code>EKORG</code>, <code>ESOKZ</code>, <code>WERKS</code></td><td><code>EINE-ESOKZ</code> info category; <code>EINE-APLFZ</code> planned delivery time; <code>EINE-NORBM</code> standard quantity; <code>EINE-EKGRP</code>; price → <code>KONP-KBETR</code> (condition PB00 or your gross price type)</td><td>ESOKZ 0 = standard, 2 = consignment, 3 = subcontracting, P = pipeline. A017 = with plant, A018 = without plant</td><td>RAW001 / 300000 / 1000 / 0 / plant 1000: 10 days, INR 65 per KG</td></tr>
+        <tr><td>Open purchase order</td><td>Cockpit object "Purchase order (only open PO)" or BAPI <code>BAPI_PO_CREATE1</code></td><td><code>BAPIMEPOHEADER</code> (+X), <code>BAPIMEPOITEM</code> (+X)</td><td><code>EKKO</code>, <code>EKPO</code>, <code>EKET</code></td><td><code>EBELN</code>; + <code>EBELP</code></td><td><code>DOC_TYPE</code> → <code>EKKO-BSART</code>; <code>VENDOR</code> → <code>EKKO-LIFNR</code>; <code>PURCH_ORG</code> → <code>EKKO-EKORG</code>; <code>PUR_GROUP</code> → <code>EKKO-EKGRP</code>; item <code>MATERIAL</code>, <code>PLANT</code>, <code>QUANTITY</code> → <code>EKPO-MENGE</code>, <code>NET_PRICE</code> → <code>EKPO-NETPR</code></td><td>Only the <em>open</em> quantity is loaded. Document type controls the number range (internal, or external to keep legacy numbers)</td><td>NB, 300000, 1000, 001; RAW001 open 2,000 KG at INR 65</td></tr>
+        <tr><td>Initial stock (561)</td><td>Cockpit object "Material inventory balance", or BAPI <code>BAPI_GOODSMVT_CREATE</code></td><td><code>BAPI2017_GM_HEAD_01</code>, <code>BAPI2017_GM_CODE</code>, <code>BAPI2017_GM_ITEM_CREATE</code></td><td><code>MATDOC</code> (stock in <code>MARD</code>/<code>MCHB</code> and value in <code>MBEW</code> derived)</td><td>Material document number + year + item</td><td><code>GM_CODE</code> = 05 (other goods receipt); <code>MOVE_TYPE</code> = 561; <code>MATERIAL</code>, <code>PLANT</code>, <code>STGE_LOC</code>, <code>BATCH</code>, <code>ENTRY_QNT</code>, <code>ENTRY_UOM</code>; <code>AMOUNT_LC</code> value in local currency; <code>STCK_TYPE</code> stock type</td><td>561 posts Dr inventory / Cr initial-entry offset account (OBYC). Stock type blank = unrestricted, X = quality inspection, S = blocked</td><td>RAW001, 1000, RM01, 10,000 KG, INR 6,50,000</td></tr>
+      </tbody>
+    </table>
+    <div class="callout info"><span class="c-title">The "X structure" rule for BAPIs</span>For change-capable BAPIs, each data structure (<code>BAPI_MARC</code>) has a twin "X" structure (<code>BAPI_MARCX</code>) with the same field names as one-character flags. A value is written only if its X flag is set. Forgetting the X flag is the most common reason for "BAPI returned success but the field is empty".</div>
+    <div class="callout s4"><span class="c-title">ECC vs S/4HANA</span>In S/4HANA, material numbers can be up to 40 characters, and the BAPIs have long-format fields (for example <code>MATERIAL_LONG</code>) next to the old 18-character fields. Check which one your release expects. Suppliers must be loaded as Business Partners, which fills <code>BUT000</code> and, through CVI, <code>LFA1</code>/<code>LFB1</code>/<code>LFM1</code>. Stock loads end in <code>MATDOC</code>, not <code>MKPF</code>/<code>MSEG</code>.</div>
+
+    <h3>3A.2 Configuration and master data fields that make a load fail or succeed</h3>
+    <p>Read-only checks in <span class="tcode">SE16N</span> before every mock load.</p>
+    <table>
+      <thead><tr><th>Table</th><th>Field</th><th>What it controls in the load</th><th>Where it is maintained</th></tr></thead>
+      <tbody>
+        <tr><td><code>T134</code></td><td><code>MTART</code>; <code>PSTAT</code> allowed views</td><td>A view requested in the file but not allowed for the material type is rejected</td><td>OMS2</td></tr>
+        <tr><td><code>T130F</code></td><td>Field selection per field (required / optional / hidden)</td><td>A hidden field in a recording breaks the batch input. A required field missing in the file stops the record</td><td>SPRO → Logistics - General → Material Master → Field Selection</td></tr>
+        <tr><td><code>NRIV</code></td><td><code>OBJECT</code>, <code>NRRANGENR</code>, <code>EXTERNIND</code> external indicator</td><td>Whether legacy numbers can be kept (external range) for materials, BPs, POs</td><td>MMNR, BP number ranges, OMH6 (purchasing documents)</td></tr>
+        <tr><td><code>T024</code>, <code>T023</code>, <code>T006</code>, <code>T001W</code>, <code>T001L</code></td><td>Purchasing group, material group, unit, plant, storage location</td><td>Check tables: every mapped value must exist here, or the API returns an error</td><td>OME4, OMSF, CUNI, OX10, OX09</td></tr>
+        <tr><td><code>T161</code></td><td><code>BSART</code> PO document type</td><td>Document type used for migrated open POs (often a dedicated migration type)</td><td>SPRO Define document types</td></tr>
+        <tr><td><code>MARV</code> / <code>T001B</code></td><td><code>LFGJA</code>/<code>LFMON</code>; FI period intervals</td><td>The 561 posting date must be in an open MM and FI period</td><td>MMPV/MMRV, OB52</td></tr>
+        <tr><td><code>DD03L</code></td><td><code>TABNAME</code>, <code>FIELDNAME</code>, <code>ROLLNAME</code> data element, <code>LENG</code>, <code>DATATYPE</code></td><td>Field list, length and type of any table or structure (e.g. <code>BAPI_MARC</code>): basis of the mapping sheet</td><td>Dictionary (SE11), read only</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3A.3 How to find the target field and the intended value</h3>
+    <ol class="steps">
+      <li><strong>F1 → Technical Information</strong> on the field in MM01/ME21N. Example: Purchasing group in MM01 shows <code>MARC-EKGRP</code>, data element <code>EKGRP</code>. A recording shows the <em>screen</em> field, e.g. <code>RMMG1-MATNR</code>, <code>RMMG1-MTART</code> on the MM01 initial screen. Screen structures such as RMMG1 are not tables.</li>
+      <li><strong>SE11 on the BAPI structure</strong> (<code>BAPI_MARC</code>): search for the same data element (<code>EKGRP</code>) to find the BAPI field (<code>PUR_GROUP</code>). Matching by data element is more reliable than matching by name.</li>
+      <li><strong>SE11 → data element → domain → Value Range</strong> for fixed values, e.g. price control S/V, info category 0/2/3/P.</li>
+      <li><strong>F4 / SE16N on the check table</strong> (<code>T024</code>, <code>T023</code>, <code>T134</code>) for allowed values. This list becomes the target column of your value-mapping (translation) table.</li>
+      <li><strong>Compare with a reference record</strong>: create one material manually in QAS, read it in SE16N (<code>MARA</code>, <code>MARC</code>, <code>MBEW</code>), and compare it field by field with a migrated record.</li>
+      <li><strong>Read the documentation</strong>: BAPI documentation in <span class="tcode">SE37</span>, and the migration object documentation in the Cockpit (field list, mandatory fields, dependencies).</li>
+      <li><strong>Confirm with the data owner</strong> in the mapping sheet that the business meaning matches, not only the format.</li>
+    </ol>
+
+    <h3>3A.4 How to change the mapping and load safely</h3>
+    <ol class="steps">
+      <li>Change the mapping or conversion rule in DEV (LSMW object, or LTMOM for the Cockpit). Never "correct" migrated data with SE16N edit mode or SQL updates on <code>MARA</code>, <code>MBEW</code>, <code>EKKO</code> or <code>MATDOC</code>.</li>
+      <li>Move the objects to QAS and PRD in a controlled way: LSMW projects by export/import or transport (LSMW → Extras), Cockpit/LTMOM changes as your release supports. Supporting configuration (document types, number ranges, check table entries) goes in customizing requests (<span class="tcode">SE10</span>).</li>
+      <li>Test with simulation and a small file of 5 to 10 records, then a full mock load.</li>
+      <li>Check with <span class="tcode">SE16N</span> against the reference record and the reconciliation counts and values.</li>
+      <li>Repeat the mock in QAS. Only signed-off objects and mappings are used for the production load.</li>
+    </ol>
+    <div class="callout danger"><span class="c-title">Never do this</span>Never insert or update master or stock records directly in the database (SE16N edit, SQL, or a Z-program writing <code>MARA</code>/<code>MARC</code>/<code>MBEW</code>). This bypasses all checks, change documents and the link to FI. Valuation, the Material Ledger, CVI links and the number ranges become inconsistent, and auditors cannot trace the data.</div>
+    <div class="callout warn"><span class="c-title">Business impact</span>A wrong mapping of <strong>price control / price</strong> (<code>MBEW-VPRSV</code>, <code>VERPR</code>, <code>STPRS</code>) or of <strong>AMOUNT_LC</strong> on the 561 load posts the wrong opening inventory to FI, and fixing it needs revaluation postings. A wrong <strong>valuation class</strong> sends stock to the wrong G/L account. Reloading without duplicate checks creates double BPs or info records, and a wrong <strong>open quantity</strong> on POs leads MRP to plan wrongly from day one.</div>
+
+    <h3>3A.5 Worked example: mapping the legacy buyer code to MARC-EKGRP</h3>
+    <p>Legacy column BUYER contains "PUN-STL" for Pune steel buyers. Requirement: RAW001 in plant 1000 must get purchasing group 001.</p>
+    <table>
+      <thead><tr><th>Stage</th><th>Structure / table field</th><th>Before (mock 1, defect)</th><th>After (mock 2, fixed)</th></tr></thead>
+      <tbody>
+        <tr><td>Legacy file</td><td>Column BUYER</td><td>PUN-STL</td><td>PUN-STL</td></tr>
+        <tr><td>Conversion rule</td><td>Translation ZPURGRP (LSMW) / value mapping (Cockpit)</td><td>Missing; value passed unchanged</td><td>PUN-STL → 001</td></tr>
+        <tr><td>BAPI data</td><td><code>BAPI_MARC-PUR_GROUP</code></td><td>PUN (truncated to 3 characters)</td><td>001</td></tr>
+        <tr><td>BAPI X flag</td><td><code>BAPI_MARCX-PUR_GROUP</code></td><td>blank</td><td>X</td></tr>
+        <tr><td>Result</td><td><code>MARC-EKGRP</code> (RAW001 / 1000)</td><td>blank (field ignored; would have failed against <code>T024</code> anyway)</td><td>001</td></tr>
+        <tr><td>Effect</td><td>PR 10000010 from MRP</td><td>No purchasing group, buyer worklist empty</td><td>Purchasing group 001, shows up for the raw material buyer</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3A.6 Analysis queries (SE16N) for reconciliation</h3>
+    <table>
+      <thead><tr><th>Question</th><th>Table</th><th>Selection fields</th><th>What you learn</th></tr></thead>
+      <tbody>
+        <tr><td>How many raw materials were created in plant 1000?</td><td><code>MARC</code> (join idea: then <code>MARA</code>)</td><td><code>WERKS</code> = 1000; MARA <code>MTART</code> = ROH, <code>ERSDA</code> = load date</td><td>Count to compare with the cleansed legacy count</td></tr>
+        <tr><td>Did every supplier get a BP link?</td><td><code>CVI_VEND_LINK</code></td><td><code>VENDOR</code> = 300000–399999</td><td>Missing rows mean the supplier exists without a BP, or vice versa</td></tr>
+        <tr><td>Are info records complete per purchasing org?</td><td><code>EINE</code></td><td><code>EKORG</code> = 1000, <code>ESOKZ</code> = 0, <code>APLFZ</code> = 0</td><td>Records loaded without a planned delivery time (likely mapping gap)</td></tr>
+        <tr><td>Does the 561 load match the legacy value?</td><td><code>MATDOC</code></td><td><code>BWART</code> = 561, <code>WERKS</code> = 1000, <code>BUDAT</code> = 31.03.2026</td><td>Quantity and value totals per material to reconcile with the legacy stock report and FI</td></tr>
+        <tr><td>Which target fields and lengths does BAPI_MARC have?</td><td><code>DD03L</code></td><td><code>TABNAME</code> = BAPI_MARC</td><td>Field list with data elements to build or check the mapping sheet</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Migration Cockpit staging tables</span>With the staging approach, the Cockpit generates one database table per source structure of each migration object in your project. The system creates the names, and you see them in the Cockpit for that object. Your ETL tool fills these tables, and the Cockpit then runs the same mapping, value-mapping and API logic as for file uploads. Treat staging tables as an <em>inbox</em>: never point an ETL tool at the final SAP tables (<code>MARA</code>, <code>EKKO</code>…) instead.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>SAP S/4HANA UI Navigation</h2>
+
+    <h3>4.1 LSMW: creating material RAW001 via recording</h3>
+    <table>
+      <thead><tr><th>Screen</th><th>Field</th><th>Value</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>LSMW initial</td><td>Project / Subproject / Object</td><td>ZABC_MIG / MM / MAT_RAW</td><td>Container of this load</td></tr>
+        <tr><td>Recording MM01 initial</td><td>Industry sector, material type</td><td>M, ROH</td><td>Constants in mapping</td></tr>
+        <tr><td>Basic data 1</td><td>Description, base unit, material group</td><td>Steel Sheet, KG, 001</td><td>From file</td></tr>
+        <tr><td>Purchasing</td><td>Purchasing group</td><td>001</td><td>Raw material buyer</td></tr>
+        <tr><td>Accounting 1</td><td>Valuation class, price control, price</td><td>3000, V, 65.00</td><td>Drives stock G/L 13100000 (example)</td></tr>
+        <tr><td>Org levels</td><td>Plant / storage location</td><td>1000 / RM01</td><td>Where the material is extended</td></tr>
+      </tbody>
+    </table>
+    <p>Sample file (tab-delimited, first line headers):</p>
+    <table>
+      <thead><tr><th>MATNR</th><th>MAKTX</th><th>MEINS</th><th>MATKL</th><th>WERKS</th><th>EKGRP</th><th>BKLAS</th><th>PRICE</th></tr></thead>
+      <tbody>
+        <tr><td>RAW001</td><td>Steel Sheet</td><td>KGS</td><td>001</td><td>PUN</td><td>001</td><td>3000</td><td>65.00</td></tr>
+        <tr><td>RAW002</td><td>Steel Rod</td><td>KGS</td><td>001</td><td>PUN</td><td>001</td><td>3000</td><td>72.50</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> Enter <span class="tcode">LSMW</span>, create project ZABC_MIG, subproject MM, object MAT_RAW. (No Fiori tile; can be launched as SAP GUI transaction in the Launchpad if in your role.)</li>
+      <li><strong>Org data</strong> In step 1 choose Batch Input Recording and record MM01 for RAW-TEST at plant 1000, storage location RM01, views Basic data 1, Purchasing, Accounting 1. Do not save the test material, or delete it afterwards.</li>
+      <li><strong>Fields</strong> Steps 2–6: structure ZRAW_SRC, fields as in the sample file, relation, mapping (translation KGS → KG, PUN → 1000), constants M/ROH.</li>
+      <li><strong>Save / Execute</strong> Steps 7–13: specify and assign the file, read, convert, create session ZMAT_RAW_01. Step 14 / <span class="tcode">SM35</span>: process 2 records in foreground, rest in background.</li>
+      <li><strong>Verify</strong> SM35 log, <span class="tcode">MM03</span> RAW001 plant 1000 views, SE16N MARA/MARC/MBEW counts.</li>
+    </ol>
+
+    <h3>4.2 Migration Cockpit (Fiori "Migrate Your Data")</h3>
+    <table>
+      <thead><tr><th>Screen</th><th>Field / action</th><th>Example</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Project list</td><td>Create project</td><td>ZABC_MIG_2026</td><td>Container for all objects of this migration</td></tr>
+        <tr><td>Project</td><td>Company codes in scope</td><td>1000, 2000</td><td>Limits mapping and checks</td></tr>
+        <tr><td>Object list</td><td>Add migration objects</td><td>Product, Supplier, ...</td><td>Objects to load</td></tr>
+        <tr><td>Object</td><td>Download template / upload file or staging table status</td><td>Product template</td><td>Data input</td></tr>
+        <tr><td>Object</td><td>Prepare</td><td>-</td><td>Checks structure and proposes value mapping</td></tr>
+        <tr><td>Mapping tasks</td><td>Confirm values</td><td>Legacy UoM KGS → KG; plant PUN → 1000</td><td>Must be confirmed before simulation</td></tr>
+        <tr><td>Object</td><td>Simulate</td><td>-</td><td>Runs all checks without saving (test run)</td></tr>
+        <tr><td>Object</td><td>Migrate</td><td>-</td><td>Creates the data</td></tr>
+        <tr><td>Messages</td><td>Log per instance</td><td>Errors / warnings / created</td><td>Fix and retry only failed instances</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> Fiori Launchpad → <em>Migrate Your Data – Migration Cockpit</em> (older releases: <span class="tcode">LTMC</span>).</li>
+      <li><strong>Org data</strong> Create project, choose approach, select company codes and migration objects.</li>
+      <li><strong>Fields</strong> Fill the template (or staging tables), upload, then <em>Prepare</em> and confirm all mapping tasks.</li>
+      <li><strong>Save / Execute</strong> <em>Simulate</em>, review messages, then <em>Migrate</em>.</li>
+      <li><strong>Verify</strong> Migration results/messages; spot-check in MM03, BP, ME13, ME23N, MMBE; reconcile counts and values.</li>
+    </ol>
+
+    <h3>4.3 SHDB standalone</h3>
+    <p><span class="tcode">SHDB</span> records a transaction outside LSMW. Developers can generate a program or function module from it (classic BDC program). LSMW contains its own recordings, so for LSMW you normally record inside step 1.</p>
+
+    <h3>Alternative navigation</h3>
+    <ul>
+      <li>SM35 → select session → Log (for batch input errors).</li>
+      <li>LSMW → Goto → Object overview (print/document the whole object for the design document).</li>
+      <li>LTMOM for object modelling; Fiori app for execution.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>End-to-End Migration Process</h2>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Migration strategy and scope"] --> B["Data object list and owners"]
+  B --> C["Templates and mapping rules"]
+  C --> D["Extract from legacy"]
+  D --> E["Cleanse and enrich"]
+  E --> F["Mock load 1"]
+  F --> G["Reconcile and fix"]
+  G --> H["Mock load 2 and 3 timed"]
+  H --> I["Cutover: freeze legacy"]
+  I --> J["Production load"]
+  J --> K["Reconcile and sign-off"]
+  K --> L["Go-live"]
+</pre>
+      <div class="diagram-caption">Figure: Migration lifecycle from strategy to go-live.</div>
+    </div>
+    <table>
+      <thead><tr><th>Business activity</th><th>Tool / T-code</th><th>Responsible</th><th>Document generated</th><th>Next activity</th></tr></thead>
+      <tbody>
+        <tr><td>Define strategy (tools, scope, history rule)</td><td>Strategy document</td><td>Data migration lead, MM lead</td><td>Migration strategy</td><td>Object list</td></tr>
+        <tr><td>Object list and ownership</td><td>Tracker</td><td>Business data owners</td><td>Object inventory with volumes</td><td>Mapping</td></tr>
+        <tr><td>Mapping and rules</td><td>Mapping workbook</td><td>MM consultant + business</td><td>Field mapping sheet</td><td>Extraction</td></tr>
+        <tr><td>Extract</td><td>Legacy reports / ETL</td><td>Legacy IT</td><td>Extract files</td><td>Cleansing</td></tr>
+        <tr><td>Cleanse</td><td>Excel / data quality tools</td><td>Business data owners</td><td>Cleansed files, de-dup log</td><td>Mock load</td></tr>
+        <tr><td>Mock loads</td><td>Migration Cockpit / LSMW in QAS or mock system</td><td>Migration team</td><td>Load logs, timings</td><td>Reconciliation</td></tr>
+        <tr><td>Reconcile</td><td>SE16N, MB52, MMBE, ME2N, FI reports</td><td>Consultant + business + FI</td><td>Reconciliation report</td><td>Sign-off</td></tr>
+        <tr><td>Production load</td><td>Same tools in PRD</td><td>Migration team</td><td>Material docs (561), POs, master data</td><td>Final reconciliation</td></tr>
+        <tr><td>Sign-off</td><td>Sign-off form</td><td>Data owners, finance controller</td><td>Signed migration sign-off</td><td>Go-live</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Migration strategy decisions for MM</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Typical answer</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td>History of closed POs?</td><td>Not migrated; stays in legacy/archive</td><td>Complex, little value, high effort</td></tr>
+        <tr><td>Open POs: full or open quantity?</td><td>Open quantity only, GR-based IV considered</td><td>Received part already in stock and GR/IR balance</td></tr>
+        <tr><td>Partially invoiced / received POs</td><td>Agree with FI how GR/IR and AP are migrated</td><td>Avoid double liabilities</td></tr>
+        <tr><td>Inactive materials and suppliers</td><td>Exclude (e.g. no movement in 24 months)</td><td>Clean start</td></tr>
+        <tr><td>Stock valuation</td><td>Load at legacy value; reconcile to G/L</td><td>Opening balance must match</td></tr>
+        <tr><td>Document numbering for open POs</td><td>New SAP numbers + legacy reference field</td><td>Avoid clashes; traceability</td></tr>
+        <tr><td>Release strategy on migrated POs</td><td>Avoid re-approval (load as released per agreed approach)</td><td>Business continuity</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-Time Industry Scenario</h2>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Company code</div><div class="v">1000 ABC Manufacturing</div></div>
+      <div class="data-card"><div class="k">Plants</div><div class="v">1000 Pune, 1100 Chennai</div></div>
+      <div class="data-card"><div class="k">Cutover date</div><div class="v">31 Mar (go-live 1 Apr)</div></div>
+      <div class="data-card"><div class="k">Products</div><div class="v">18,000</div></div>
+      <div class="data-card"><div class="k">Suppliers</div><div class="v">2,400 (e.g. 300000)</div></div>
+      <div class="data-card"><div class="k">Open POs</div><div class="v">900</div></div>
+      <div class="data-card"><div class="k">Stock value</div><div class="v">INR 4.2 crore</div></div>
+      <div class="data-card"><div class="k">Sample material</div><div class="v">RAW001 Steel Sheet</div></div>
+    </div>
+
+    <h3>1. Business requirement</h3>
+    <p>Go live on 1 April (start of fiscal year, variant V3) with all active materials, suppliers, info records, source lists, open POs and stock. Stock value in SAP must equal the legacy closing value per plant and valuation class.</p>
+
+    <h3>2. What procurement does</h3>
+    <ul>
+      <li>Cleanses suppliers: merges duplicates (e.g. "Steel Suppliers Ltd" and "Steel Supplier Limited" → one BP 300000).</li>
+      <li>Confirms which info record prices are valid from 1 April.</li>
+      <li>Provides the open PO list, confirmed by buyers 001/002, with open quantities.</li>
+      <li>Performs physical count before cutover so stock figures are reliable.</li>
+    </ul>
+
+    <h3>3. What the consultant configures / builds</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Migration project</td><td>Cockpit project ZABC_MIG_2026 with Product, Supplier, Purchasing info record, Source list, Purchase order (only open PO), Material inventory balance</td></tr>
+        <tr><td>Extension</td><td>LTMOM: custom field ZZ_STORAGE_TEMP on Product</td></tr>
+        <tr><td>Value mapping</td><td>Plants PUN → 1000, CHN → 1100; UoM KGS → KG; legacy buyer codes → 001/002</td></tr>
+        <tr><td>Exception load</td><td>One LSMW recording for a plant-specific legacy flag not covered by a standard object (documented decision)</td></tr>
+        <tr><td>Supporting config</td><td>Posting period open for March (MMPV/OB52), output suppressed for migrated POs, offset account for 561 in OBYC (GBB/BSA)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>4. How the end user / migration team executes</h3>
+    <ol class="steps">
+      <li><strong>Suppliers</strong> Upload Supplier template → Prepare → confirm mapping → Simulate → Migrate. Result: BP 300000–302399 with supplier role.</li>
+      <li><strong>Products</strong> Same flow for Product. Result: RAW001 etc. with plant/valuation data.</li>
+      <li><strong>Info records and source lists</strong> Load after suppliers and products.</li>
+      <li><strong>Open POs</strong> Load open quantities only, with legacy PO number in a reference field.</li>
+      <li><strong>Stock</strong> Material inventory balance with posting date 31 March, movement type 561.</li>
+    </ol>
+
+    <h3>5. Expected documents and accounting</h3>
+    <table>
+      <thead><tr><th>Object</th><th>Sample result</th></tr></thead>
+      <tbody>
+        <tr><td>Supplier</td><td>BP 300000 Steel Suppliers Ltd., company code 1000, purchasing org 1000</td></tr>
+        <tr><td>Product</td><td>RAW001, ROH, KG, valuation class 3000, plant 1000</td></tr>
+        <tr><td>Info record</td><td>RAW001 / 300000 / purch. org 1000, price INR 65 per KG valid from 1 Apr</td></tr>
+        <tr><td>Open PO</td><td>4500000101 for 300000, RAW001 2,000 KG open, legacy ref "LP-7781"</td></tr>
+        <tr><td>Stock</td><td>Material document 5000000101, movement 561, RAW001 10,000 KG in plant 1000 / RM01 at INR 65 = INR 6,50,000</td></tr>
+      </tbody>
+    </table>
+    <p>Accounting entry of the stock load (G/L numbers are examples; the offset account is whatever OBYC GBB/BSA points to):</p>
+    <table>
+      <thead><tr><th>Dr / Cr</th><th>G/L</th><th>Description</th><th>Amount INR</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>13100000</td><td>Inventory raw material (BSX)</td><td>6,50,000</td></tr>
+        <tr><td>Cr</td><td>Initial-entry offset account (example)</td><td>Stock initial entry (GBB / BSA)</td><td>6,50,000</td></tr>
+      </tbody>
+    </table>
+    <div class="callout info"><span class="c-title">Why an offset account?</span>The stock already existed in legacy. FI loads the legacy G/L balances against the same offset (migration clearing) accounts, so after both loads the offset account nets to zero. A non-zero balance is your first reconciliation alarm.</div>
+
+    <h3>6. How to validate</h3>
+    <table>
+      <thead><tr><th>Check</th><th>SAP report</th><th>Pass criterion</th></tr></thead>
+      <tbody>
+        <tr><td>Supplier count</td><td>SE16N BUT000 / LFA1 by number range, or BP report</td><td>2,400 = legacy cleansed count</td></tr>
+        <tr><td>Product count per plant</td><td>SE16N MARC by WERKS</td><td>Matches extract</td></tr>
+        <tr><td>Open PO quantity</td><td>ME2N / ME2L with selection "open"</td><td>Equal to legacy open list per supplier</td></tr>
+        <tr><td>Stock quantity and value</td><td>MB52 / MMBE; MB5L or stock value reports</td><td>Per plant and valuation class equals legacy</td></tr>
+        <tr><td>G/L</td><td>FAGLB03 for 13100000 and offset account</td><td>Inventory = legacy; offset nets to zero after FI load</td></tr>
+        <tr><td>Field-level sample</td><td>MM03 / BP / ME13 for 25 random records</td><td>Every mapped field correct</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Integration with Other SAP Modules</h2>
+    <table>
+      <thead><tr><th>Module</th><th>Trigger</th><th>SAP activity</th><th>Accounting / document impact</th><th>Business result</th></tr></thead>
+      <tbody>
+        <tr><td>FI</td><td>Stock balance load</td><td>561 posting via Cockpit/MIGO</td><td>Dr inventory, Cr initial-entry offset account</td><td>Opening inventory on the balance sheet</td></tr>
+        <tr><td>FI-AP</td><td>Open supplier invoices</td><td>FI open item migration object</td><td>Cr vendor reconciliation 21000000 (example), Dr migration clearing</td><td>Correct supplier liabilities on day 1</td></tr>
+        <tr><td>FI</td><td>Partially received open POs</td><td>GR/IR strategy agreed with FI</td><td>GR/IR clearing 21100000 balance treatment</td><td>No double liabilities</td></tr>
+        <tr><td>CO</td><td>Account-assigned open POs</td><td>Open PO with cost center CC1000</td><td>Commitments on CC1000 after load</td><td>Budget visibility</td></tr>
+        <tr><td>PP</td><td>Product MRP views, BOMs</td><td>Product load then BOM/routing objects</td><td>None</td><td>MRP can run after go-live</td></tr>
+        <tr><td>QM</td><td>Stock in quality inspection</td><td>561 into quality stock type where needed</td><td>Valued stock, blocked for use</td><td>Inspection continues after go-live</td></tr>
+        <tr><td>SD</td><td>Customers, sales views</td><td>Customer and product objects</td><td>None</td><td>Order taking from day 1</td></tr>
+      </tbody>
+    </table>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  MIG["Migration Cockpit"] --> MM["MM: products, suppliers, POs"]
+  MIG --> FI["FI: G/L, AP open items"]
+  MM --> ST["Stock 561"]
+  ST --> FI
+  MM --> CO["CO commitments"]
+  MM --> PP["PP MRP data"]
+  MM --> QM["QM stock and setup"]
+  FI --> REC["Reconciliation"]
+  ST --> REC
+</pre>
+      <div class="diagram-caption">Figure: MM migration feeds FI, CO, PP and QM; reconciliation joins them.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Error Handling &amp; Troubleshooting</h2>
+
+    <h3>Error 1: Field does not exist on the screen (batch input)</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>"Field MARC-EKGRP. does not exist in the screen SAPLMGMM ..."</td></tr>
+        <tr><td>Message number</td><td><code>00 349</code></td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>The record follows a different screen sequence than the recording (different material type, views, or field selection makes the field hidden)</td></tr>
+        <tr><td>Why 1–5</td><td>1 Field not found → 2 Screen differs → 3 Material type/field selection differs from recorded case → 4 Recording made with one material type only → 5 Data variety not analysed</td></tr>
+        <tr><td>Resolution</td><td>Split the file by material type with one recording each, or switch to BAPI/Cockpit. If field selection hides the field, check with MM lead before changing field selection (it affects all users)</td></tr>
+        <tr><td>T-code</td><td>SM35 (log, foreground replay), LSMW step 1</td></tr>
+        <tr><td>Validation</td><td>Foreground run of a failed record passes</td></tr>
+        <tr><td>Prevention</td><td>Profile data before recording; prefer screen-independent methods</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 2: No batch input data for screen</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>"No batch input data for screen SAPLMGMM ..."</td></tr>
+        <tr><td>Message number</td><td><code>00 344</code></td></tr>
+        <tr><td>Category</td><td><span class="badge enduser">Transaction data</span></td></tr>
+        <tr><td>Root cause</td><td>An unexpected screen or popup appeared (e.g. a warning, an extra org-level popup, material already exists in this view)</td></tr>
+        <tr><td>Why 1–5</td><td>1 Unexpected screen → 2 Popup not in recording → 3 Record already partially created in earlier run → 4 Re-run of full file → 5 No restart logic (only failed records)</td></tr>
+        <tr><td>Resolution</td><td>Run the record in foreground to see the screen; remove already-created records from the file; re-record if needed</td></tr>
+        <tr><td>T-code</td><td>SM35</td></tr>
+        <tr><td>Validation</td><td>Session completes with 0 errors</td></tr>
+        <tr><td>Prevention</td><td>Re-load only failed records; keep a "loaded keys" list</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 3: Posting period not open for stock load</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>"Posting only possible in periods 2027/01 and 2026/12 in company code 1000"</td></tr>
+        <tr><td>Message number</td><td><code>M7 053</code></td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>The posting date 31 March falls in a period that is not open in MM (MMPV) for company code 1000</td></tr>
+        <tr><td>Why 1–5</td><td>1 Posting rejected → 2 MM period differs → 3 MMPV not run to cutover period → 4 Period handling not in cutover plan → 5 Mock load used different dates</td></tr>
+        <tr><td>Resolution</td><td>Set MM period correctly (MMPV/MMRV in a new system) and ensure FI period (OB52) is open; business impact: opening a period allows postings by all users, so control it in the cutover window</td></tr>
+        <tr><td>T-code</td><td>MMRV, MMPV, OB52</td></tr>
+        <tr><td>Validation</td><td>Simulation passes; 561 documents posted on 31 March</td></tr>
+        <tr><td>Prevention</td><td>Period check is a cutover checklist item before stock load</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 4: Info record load fails: supplier or material missing</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Cockpit messages stating the supplier / material does not exist or is not maintained for the purchasing organization or plant</td></tr>
+        <tr><td>Message number</td><td>See message details in the migration log</td></tr>
+        <tr><td>Category</td><td><span class="badge md">Master data</span></td></tr>
+        <tr><td>Root cause</td><td>Load sequence broken, or supplier not extended to purchasing org 1000, or legacy supplier key not mapped to the new BP number</td></tr>
+        <tr><td>Why 1–5</td><td>1 Info record rejected → 2 Supplier missing for purch. org → 3 Supplier load had errors → 4 Errors not fixed before next object → 5 No gate between objects</td></tr>
+        <tr><td>Resolution</td><td>Fix and load missing suppliers (or extend to purch. org), then retry only failed info records</td></tr>
+        <tr><td>T-code</td><td>Migration Cockpit, BP, ME13</td></tr>
+        <tr><td>Validation</td><td>All instances status "migrated"</td></tr>
+        <tr><td>Prevention</td><td>Quality gate: object N+1 starts only when object N has zero open errors</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 5: Mapping tasks not confirmed</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Simulation/migration cannot proceed because open mapping tasks exist (or values not mapped)</td></tr>
+        <tr><td>Message number</td><td>Shown in the Cockpit; release-dependent</td></tr>
+        <tr><td>Category</td><td><span class="badge enduser">Transaction data</span></td></tr>
+        <tr><td>Root cause</td><td>New legacy values (e.g. unit "MTR") appeared in the file; mapping not confirmed</td></tr>
+        <tr><td>Why 1–5</td><td>1 Blocked → 2 Unmapped value → 3 New value in extract → 4 Cleansing missed it → 5 No value list agreed</td></tr>
+        <tr><td>Resolution</td><td>Confirm mapping (MTR → M) with the business, then prepare/simulate again</td></tr>
+        <tr><td>T-code</td><td>Migration Cockpit mapping tasks</td></tr>
+        <tr><td>Validation</td><td>No open mapping tasks</td></tr>
+        <tr><td>Prevention</td><td>Agree value lists early; export/reuse mappings between mock loads</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 6: Stock value does not reconcile</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>No system error; SAP inventory G/L differs from legacy by INR 1,82,400</td></tr>
+        <tr><td>Message number</td><td>None</td></tr>
+        <tr><td>Category</td><td><span class="badge optional">Integration</span></td></tr>
+        <tr><td>Root cause</td><td>Some materials loaded with standard price from master instead of legacy value; or wrong valuation class</td></tr>
+        <tr><td>Why 1–5</td><td>1 Value gap → 2 Price differs for 140 materials → 3 Price control S loaded with outdated standard price → 4 Price not refreshed in product file → 5 No value check after mock 2</td></tr>
+        <tr><td>Resolution</td><td>Correct with FI (price change or revaluation approach agreed with controller); re-check by valuation class</td></tr>
+        <tr><td>T-code</td><td>MB52, MMBE, FAGLB03, CKMLCP-related checks with CO if Material Ledger actual costing used</td></tr>
+        <tr><td>Validation</td><td>Inventory and offset accounts reconcile</td></tr>
+        <tr><td>Prevention</td><td>Value reconciliation in every mock load, per valuation class</td></tr>
+      </tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Load error"] --> B{"Which tool?"}
+  B -- LSMW --> C{"Read count equals file?"}
+  C -- No --> D["Fix delimiter or field order"]
+  C -- Yes --> E{"Converted values correct?"}
+  E -- No --> F["Fix mapping or translation"]
+  E -- Yes --> G["SM35 foreground for failed record"]
+  B -- Cockpit --> H{"Open mapping tasks?"}
+  H -- Yes --> I["Confirm mappings"]
+  H -- No --> J{"Referenced object missing?"}
+  J -- Yes --> K["Load prerequisite object first"]
+  J -- No --> L["Check config: periods, field status"]
+</pre>
+      <div class="diagram-caption">Figure: Migration troubleshooting decision tree.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>Consultant-Level Knowledge</h2>
+    <h3>MM consultant responsibilities in migration</h3>
+    <ul>
+      <li>Define MM object scope, field mapping and rules with the business.</li>
+      <li>Ensure configuration supports the data (material types, field selection, valuation).</li>
+      <li>Coach data owners on cleansing; never "fix" business data silently.</li>
+      <li>Run or support mock loads; analyse errors; maintain the error log.</li>
+      <li>Own MM reconciliation and get sign-off.</li>
+      <li>Write the cutover steps for MM objects.</li>
+    </ul>
+
+    <h3>Questions to ask the client</h3>
+    <ol>
+      <li>Which materials and suppliers are active? What is the inactivity rule?</li>
+      <li>How many open POs exist, and how are partially received or invoiced ones handled?</li>
+      <li>Which legacy codes map to which SAP org units, units and groups?</li>
+      <li>Is a physical count planned before cutover? What is the legacy freeze time?</li>
+      <li>Who signs off each object and on what evidence?</li>
+      <li>Is purchase history needed for reporting? If yes, where will it live?</li>
+      <li>Are there custom fields with no standard migration field?</li>
+      <li>What is the cutover window (hours) available for loads?</li>
+    </ol>
+
+    <h3>AS-IS vs TO-BE</h3>
+    <table>
+      <thead><tr><th>AS-IS (legacy)</th><th>TO-BE (S/4HANA)</th></tr></thead>
+      <tbody>
+        <tr><td>Vendor and customer separate, duplicates</td><td>One BP, cleansed, with roles</td></tr>
+        <tr><td>Free-text units ("kgs", "Kg.")</td><td>ISO-based UoM KG via value mapping</td></tr>
+        <tr><td>Material code 8 digits</td><td>Agreed numbering (internal/external), up to 40 characters supported</td></tr>
+        <tr><td>Excel price lists</td><td>Info records with conditions</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Fit-gap</h3>
+    <table>
+      <thead><tr><th>Requirement</th><th>Fit / Gap</th><th>Solution</th></tr></thead>
+      <tbody>
+        <tr><td>Load products, suppliers, info records, open POs, stock</td><td>Fit</td><td>Standard Cockpit objects</td></tr>
+        <tr><td>Load custom Z-field on product</td><td>Fit with extension</td><td>LTMOM</td></tr>
+        <tr><td>Load custom Z-table</td><td>Gap</td><td>Custom migration object in LTMOM or custom program (RICEFW: Conversion)</td></tr>
+        <tr><td>Migrate closed PO history</td><td>Gap (not recommended)</td><td>Archive/reporting solution</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Functional specification for a Conversion (C in RICEFW)</h3>
+    <table>
+      <thead><tr><th>FS section</th><th>Content example</th></tr></thead>
+      <tbody>
+        <tr><td>Object</td><td>Custom table ZMM_PLANT_FLAGS conversion</td></tr>
+        <tr><td>Source</td><td>Legacy extract file layout with field list</td></tr>
+        <tr><td>Mapping</td><td>Source → target field, rules, value mappings</td></tr>
+        <tr><td>Validation</td><td>Material/plant must exist in MARC; reject otherwise</td></tr>
+        <tr><td>Load method</td><td>LTMOM custom object or program with test mode and log</td></tr>
+        <tr><td>Reconciliation</td><td>Record counts, error report</td></tr>
+        <tr><td>Volume and timing</td><td>12,000 records, under 30 minutes</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Test cases (mock load)</h3>
+    <table>
+      <thead><tr><th>ID</th><th>Test</th><th>Expected</th></tr></thead>
+      <tbody>
+        <tr><td>MIG-01</td><td>Simulate Product with 100 records</td><td>0 errors</td></tr>
+        <tr><td>MIG-02</td><td>Migrate Supplier full volume</td><td>Count equals extract</td></tr>
+        <tr><td>MIG-03</td><td>Create PO for migrated info record</td><td>Price INR 65 determined</td></tr>
+        <tr><td>MIG-04</td><td>GR for migrated open PO 4500000101</td><td>GR posts against open qty</td></tr>
+        <tr><td>MIG-05</td><td>Stock value reconciliation</td><td>Difference zero</td></tr>
+        <tr><td>MIG-06</td><td>Goods issue from migrated stock</td><td>Issue posts at migrated value</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Mock loads, cutover, production support</h3>
+    <ul>
+      <li><strong>Mock 1:</strong> technical (does it load?). <strong>Mock 2:</strong> full volume, reconciliation. <strong>Mock 3 / dress rehearsal:</strong> timed, exactly like cutover.</li>
+      <li><strong>Transports:</strong> LTMOM changes and LSMW objects must be in PRD (LSMW via export/import or transport function) before loads.</li>
+      <li><strong>Cutover:</strong> legacy freeze → final extract → loads in sequence → reconciliation → sign-off → go/no-go.</li>
+      <li><strong>Hypercare:</strong> missing views, wrong prices, missing source lists are the classic first-week tickets.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Practical Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is LSMW?</summary><div class="answer"><p>Legacy System Migration Workbench: a tool to load data from files into SAP via batch input recording, standard batch/direct input, BAPI or IDoc, using a guided list of steps.</p></div></details>
+    <details class="qa"><summary>Q2. Name the main LSMW steps.</summary><div class="answer"><p>Object attributes, source structures, source fields, structure relations, field mapping and conversion rules, fixed values/translations, specify files, assign files, read data, display read data, convert data, display converted data, create batch input session, run batch input session.</p></div></details>
+    <details class="qa"><summary>Q3. What is SHDB used for?</summary><div class="answer"><p>Recording a transaction's screens and fields so they can be replayed automatically (batch input / BDC).</p></div></details>
+    <details class="qa"><summary>Q4. Which tool does SAP recommend for S/4HANA migration?</summary><div class="answer"><p>The SAP S/4HANA Migration Cockpit (LTMC in older releases, Fiori app "Migrate Your Data" in newer releases), with LTMOM for modelling.</p></div></details>
+    <details class="qa"><summary>Q5. Which movement type loads initial stock?</summary><div class="answer"><p>561 (initial entry of stock balances); in the Cockpit via the material inventory balance object.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. The client asks to use LSMW for all S/4HANA loads because the team knows it. Your response?</summary><div class="answer"><p>Explain SAP's position (Note 2287723): LSMW is available but not recommended; standard objects like vendor no longer fit (BP). Propose the Cockpit for standard objects and LSMW only for documented exceptions after testing.</p></div></details>
+    <details class="qa"><summary>Q7. How do you migrate a PO with 1,000 KG ordered and 400 KG received?</summary><div class="answer"><p>Load the PO with open quantity 600 KG; the 400 KG is already in the stock balance. Agree with FI how any GR/IR or invoice balance is handled to avoid double liabilities.</p></div></details>
+    <details class="qa"><summary>Q8. Volumes are 2 million records. File or staging?</summary><div class="answer"><p>Staging tables filled by an ETL tool or SQL, because files are limited in size and manual handling; staging allows automation and repeatable mock loads.</p></div></details>
+    <details class="qa"><summary>Q9. How do you prove migration is complete?</summary><div class="answer"><p>Reconciliation: counts per object, key field samples, quantities and values per plant/valuation class, G/L balances, offset account nets to zero, business sign-off.</p></div></details>
+    <details class="qa"><summary>Q10. A product needs a custom field that the standard template lacks.</summary><div class="answer"><p>Extend the migration object in LTMOM (source structure field + mapping), regenerate template/staging table, test in a mock load.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. SM35 shows "Field ... does not exist in the screen" (00 349). Cause?</summary><div class="answer"><p>The record took a different screen path than the recording (other material type, views, field selection). Split data by type, re-record, or switch to BAPI/Cockpit.</p></div></details>
+    <details class="qa"><summary>Q12. Stock load fails with M7 053. What do you do?</summary><div class="answer"><p>The MM posting period is not the one required. Set the MM period (MMPV/MMRV) and check FI periods in OB52 within the controlled cutover window.</p></div></details>
+    <details class="qa"><summary>Q13. Info records fail because supplier is missing although suppliers were loaded.</summary><div class="answer"><p>Check failed supplier instances, purchasing org extension and key mapping legacy → new BP number; fix and retry failed info records only.</p></div></details>
+
+    <h3>Configuration</h3>
+    <details class="qa"><summary>Q14. Which configuration must be checked before the stock load?</summary><div class="answer"><p>Open MM and FI periods, valuation classes on products, OBYC BSX and GBB/BSA accounts, storage locations, batch management settings where relevant.</p></div></details>
+    <details class="qa"><summary>Q15. How do you stop migrated POs from being sent to suppliers?</summary><div class="answer"><p>Suppress output for the migration (e.g. condition/ output setting excluded for the migration document type or user, or output switched off for the load window), agreed with procurement and tested in mock loads.</p></div></details>
+
+    <h3>Real-time client scenario</h3>
+    <details class="qa"><summary>Q16. During cutover the product load fails for 600 of 18,000 records two hours before the stock load is due. What do you do?</summary><div class="answer"><p>Group errors by message; fix mapping/config issues centrally, data issues with owners; retry failed instances only; decide with the cutover manager whether the stock load starts for the clean materials and the 600 follow (stock load can be split), keep the reconciliation sheet updated, escalate per go/no-go criteria.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">O-S-S-S-F · F-A · R-D-C-D · C-R</div>
+      <p><strong>LSMW steps:</strong> <strong>O</strong>bject attributes, <strong>S</strong>ource structures, <strong>S</strong>ource fields, <strong>S</strong>tructure relations, <strong>F</strong>ield mapping (+ fixed values); <strong>F</strong>iles specify, <strong>A</strong>ssign; <strong>R</strong>ead, <strong>D</strong>isplay, <strong>C</strong>onvert, <strong>D</strong>isplay; <strong>C</strong>reate session, <strong>R</strong>un session.</p>
+      <p><strong>One-line trick:</strong> "Describe the file, map the file, read the file, load the file."</p>
+      <p><strong>Analogy:</strong> LSMW is a skilled typist copying from paper into SAP screens; the Migration Cockpit is a moving company with standard boxes for each kind of furniture.</p>
+      <div class="flow-line"><span>Supplier</span><i>→</i><span>Product</span><i>→</i><span>Info record</span><i>→</i><span>Source list</span><i>→</i><span>Open PO</span><i>→</i><span>Stock 561</span><i>→</i><span>Reconcile</span></div>
+      <div class="flow-line"><span>Upload</span><i>→</i><span>Prepare</span><i>→</i><span>Mapping</span><i>→</i><span>Simulate</span><i>→</i><span>Migrate</span></div>
+    </div>
+    <table>
+      <thead><tr><th>T-code / app</th><th>Remember as</th></tr></thead>
+      <tbody>
+        <tr><td>LSMW</td><td>Legacy System Migration Workbench</td></tr>
+        <tr><td>SHDB</td><td>Recorder</td></tr>
+        <tr><td>SM35</td><td>Batch input session monitor</td></tr>
+        <tr><td>LTMC</td><td>Migration Cockpit (older releases)</td></tr>
+        <tr><td>Migrate Your Data</td><td>Migration Cockpit Fiori app (newer releases)</td></tr>
+        <tr><td>LTMOM</td><td>Migration Object Modeler</td></tr>
+        <tr><td>MMPV / OB52</td><td>MM / FI posting periods for loads</td></tr>
+        <tr><td>MB52 / MMBE</td><td>Stock reconciliation</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>LSMW &amp; Data Migration — 3-minute revision</span><span>Topic 36</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Extract, cleanse, transform, load, reconcile legacy data. LSMW = classic file-to-SAP tool; Migration Cockpit = SAP-recommended S/4HANA tool.</td></tr>
+          <tr><td>Business purpose</td><td>Day-1 readiness: materials, suppliers, prices, open POs, stock that match legacy and finance.</td></tr>
+          <tr><td>Prerequisites</td><td>Config and org complete, number ranges, valuation/OBYC, BP/CVI, open periods, output suppressed, data owners.</td></tr>
+          <tr><td>SPRO path</td><td>None; tool menus: LSMW step list; Cockpit project → objects → Prepare/Mapping/Simulate/Migrate; LTMOM for modelling.</td></tr>
+          <tr><td>T-codes</td><td>LSMW, SHDB, SM35, LTMC, LTMOM, Migrate Your Data app, MMPV, OB52, MB52, MMBE, ME2N.</td></tr>
+          <tr><td>Process flow</td><td>Strategy → mapping → extract → cleanse → mock loads → cutover load → reconcile → sign-off.</td></tr>
+          <tr><td>Integration</td><td>FI (561: Dr inventory / Cr offset; AP open items), CO commitments, PP/QM data.</td></tr>
+          <tr><td>Common errors</td><td>00 349 field not on screen, 00 344 no BI data for screen, M7 053 period, missing referenced object, open mapping tasks, value mismatch.</td></tr>
+          <tr><td>Memory trick</td><td>"Describe, map, read, load"; load order Supplier → Product → Info record → Source list → Open PO → Stock.</td></tr>
+          <tr><td>Consultant tip</td><td>Use the Cockpit by default; LSMW only for documented exceptions; reconcile values every mock load.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Self-Test</span>Check Your Understanding</h2>
+    <details class="qa"><summary>Q1. Which LSMW step checks that columns were read correctly?</summary><div class="answer"><p>Display Read Data (after Read Data).</p></div></details>
+    <details class="qa"><summary>Q2. Why must suppliers be loaded before info records?</summary><div class="answer"><p>An info record references the supplier (and material); it cannot be created if they do not exist for the purchasing org/plant.</p></div></details>
+    <details class="qa"><summary>Q3. What is the difference between the file and staging table approach?</summary><div class="answer"><p>File: download template, fill, upload (smaller volumes). Staging: generated DB tables filled by ETL/SQL (large volumes, automation).</p></div></details>
+    <details class="qa"><summary>Q4. What does LTMOM do?</summary><div class="answer"><p>Models migration objects: adds fields, changes mapping/rules and creates custom objects for the Migration Cockpit.</p></div></details>
+    <details class="qa"><summary>Q5. After the stock load, the initial-entry offset account has a balance. What does it mean?</summary><div class="answer"><p>Stock value and FI legacy balance load do not match (or one is missing). Reconcile per valuation class and material before sign-off.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Practical exercise</span>
+      <p><strong>Task:</strong> In a training system build a LSMW object with batch input recording of MM01 to create raw materials in plant 1000 / RM01 (views Basic data 1, Purchasing, Accounting 1). Use a tab-delimited file with RAW901 and RAW902, translation KGS → KG, constants M and ROH, valuation class 3000. Process the session in SM35 (first record in foreground).</p>
+      <p><strong>Expected result:</strong> Read and converted counts = 2; SM35 log shows 2 transactions processed without errors; MM03 RAW901 shows base unit KG, purchasing group 001, valuation class 3000 in plant 1000.</p>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../assets/nav.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

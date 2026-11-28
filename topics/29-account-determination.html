@@ -1,0 +1,1239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Account Determination (MM-FI) · SAP MM Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../" data-topic="29-account-determination.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 29 · Advanced</div>
+    <h1>Account Determination (MM-FI)</h1>
+    <p>How SAP automatically finds the right G/L account for every goods movement and invoice, using valuation classes, transaction keys, account modifiers and the OBYC table.</p>
+    <div class="hero-chips"><span>OBYC</span><span>OMWB</span><span>OMSK</span><span>OMWD</span><span>OMWM</span><span>OMWN</span><span>OX14</span><span>MIGO</span><span>MIRO</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Business Understanding</h2>
+
+    <p>Every time a storekeeper posts a goods receipt, a goods issue, a scrap or a transfer, and every time accounts payable posts a vendor invoice, SAP creates an <strong>accounting document</strong> in Financial Accounting. Nobody types the G/L account. The system finds it on its own. The set of rules that tells SAP <em>which</em> G/L account to debit and credit is called <strong>automatic account determination</strong> (MM-FI integration).</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Account determination is a lookup table. SAP asks four questions: <strong>Which chart of accounts?</strong> (from the company code) · <strong>Which group of plants?</strong> (valuation grouping code) · <strong>What kind of posting?</strong> (transaction key such as BSX, WRX, GBB, plus an account modifier such as VBR) · <strong>What kind of material?</strong> (valuation class such as 3000). The answer is one G/L account.</div>
+
+    <h3>Why companies need it</h3>
+    <ul>
+      <li><strong>Correct financial statements:</strong> inventory must sit on the balance sheet, consumption must hit the P&amp;L, and GR/IR must clear. Wrong mapping means wrong books.</li>
+      <li><strong>No manual journal entries:</strong> thousands of goods movements per day post to FI automatically and in real time.</li>
+      <li><strong>Segregation by material type:</strong> raw material, packaging, spares, semi-finished and finished goods each go to separate inventory accounts, so finance can report stock values by category.</li>
+      <li><strong>Controlling:</strong> consumption accounts are cost elements, so costs flow automatically to cost centers, orders and projects.</li>
+      <li><strong>Audit trail:</strong> every material document has a linked accounting document, so auditors can trace stock value back to physical movements.</li>
+    </ul>
+
+    <h3>The business problem it solves</h3>
+    <p>Without automatic account determination, the warehouse would post quantities and finance would separately post values. The two would never match. SAP links them: <strong>quantity and value are updated in the same transaction</strong>. The configuration consultant only decides the mapping once; after that every posting is consistent.</p>
+
+    <h3>Where it fits in Procure-to-Pay</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A[Purchase Requisition] --> B[Purchase Order]
+  B --> C["Goods Receipt (MIGO 101)"]
+  C --> D["Invoice (MIRO)"]
+  D --> E["Payment (F110)"]
+  C -.-> F["FI doc: Dr BSX / Cr WRX"]
+  D -.-> G["FI doc: Dr WRX / Cr Vendor"]
+  H["Goods Issue (201/261)"] -.-> I["FI doc: Dr GBB / Cr BSX"]
+</pre>
+      <div class="diagram-caption">Figure 1: PR and PO create no accounting entry. GR, GI and invoice do, and each needs account determination.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Valuation area</td><td>The organizational level at which stock is valued: either the plant or the company code (decided once in OX14). Plant level is standard and recommended.</td></tr>
+        <tr><td>Valuation level</td><td>The decision "value stock per plant or per company code". Cannot practically be changed after go-live.</td></tr>
+        <tr><td>Valuation grouping code</td><td>A label (e.g. 0001) given to valuation areas (plants) that should use the same G/L accounts. Saves maintaining OBYC per plant.</td></tr>
+        <tr><td>Valuation class</td><td>A 4-digit key in the material master (Accounting 1 view) that groups materials for G/L account purposes, e.g. 3000 raw materials, 7920 finished goods.</td></tr>
+        <tr><td>Account category reference</td><td>The bridge between material type and valuation class. It controls which valuation classes are allowed for which material type.</td></tr>
+        <tr><td>Transaction key (event key)</td><td>A 3-letter code for the type of posting line: BSX inventory, WRX GR/IR, GBB offsetting entry, PRD price difference, etc. Fixed by SAP; you cannot create new ones.</td></tr>
+        <tr><td>Account modifier (account grouping / general modification)</td><td>A sub-key that splits a transaction key further. GBB is split into VBR (consumption), VNG (scrapping), INV (inventory difference) etc.</td></tr>
+        <tr><td>Value string</td><td>A list of transaction keys assigned to a movement type (in OMJJ), e.g. WE01 for GR against PO. It tells SAP which posting lines this movement can create.</td></tr>
+        <tr><td>OBYC</td><td>The transaction (and table T030) where you assign G/L accounts to transaction keys per chart of accounts, valuation grouping code, modifier and valuation class.</td></tr>
+        <tr><td>OMWB</td><td>"Configure Automatic Postings": entry point to the same account table, with a very useful <strong>Simulation</strong> function.</td></tr>
+        <tr><td>Price control S / V</td><td>S = standard price (fixed, differences go to PRD). V = moving average price (differences adjust stock value where possible).</td></tr>
+        <tr><td>GR/IR clearing account</td><td>A temporary balance sheet account credited at GR and debited at invoice. Open balance = goods received but not invoiced, or invoiced but not received.</td></tr>
+        <tr><td>Posting key</td><td>2-digit FI key controlling debit/credit and account type. MM uses fixed ones per transaction key, e.g. 89/99 for stock, 86/96 for GR/IR, 81/91 for costs, 83/93 for price differences.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Real-world example</h3>
+    <p>ABC Manufacturing receives 1,000 KG of steel sheet RAW001 against PO 4500000101 at INR 100/KG. The storekeeper posts MIGO 101 into storage location RM01, plant 1000. SAP reads company code 1000 → chart of accounts YCOA, plant 1000 → valuation grouping code 0001, movement 101 → value string WE01 → keys BSX and WRX, material RAW001 → valuation class 3000. It finds <strong>13100000 Inventory raw material</strong> for BSX and <strong>21100000 GR/IR clearing</strong> for WRX and posts Dr 13100000 INR 100,000 / Cr 21100000 INR 100,000. No one touched FI.</p>
+
+    <div class="callout warn"><span class="c-title">Note on G/L numbers</span>All G/L numbers on this page (13100000, 21100000, 51100000, 21000000 and others such as 52000000 or 53100000) are <strong>example numbers</strong> for training. Your client's chart of accounts will differ.</div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites &amp; Dependencies</h2>
+
+    <p>Account determination sits at the end of a long chain. If any link is missing, the posting stops with "Account determination ... not possible". Understand the chain before touching OBYC.</p>
+
+    <h3>Org structure</h3>
+    <ul>
+      <li>Company code 1000 assigned to chart of accounts YCOA (FI: OB62).</li>
+      <li>Plants 1000 and 1100 assigned to company code 1000 (OX18).</li>
+      <li>Valuation level defined (OX14), normally plant.</li>
+      <li>Controlling area 1000 assigned to company code 1000 (needed because consumption accounts post to CO objects).</li>
+    </ul>
+
+    <h3>FI prerequisites</h3>
+    <ul>
+      <li>G/L accounts exist in the chart of accounts AND in company code 1000 (FS00).</li>
+      <li>Inventory accounts (BSX) flagged <strong>Post automatically only</strong>, so nobody posts manual journals into stock and breaks the stock/G-L reconciliation.</li>
+      <li>Consumption and scrap accounts created with G/L account type <strong>Primary Costs or Revenue</strong> and a cost element category (S/4HANA), so they require a CO object.</li>
+      <li>GR/IR account set as balance sheet account, open item managed, line item display, post automatically only.</li>
+      <li>Field status group of each account allows the fields MM sends (cost center, order, material, plant).</li>
+      <li>Posting period open in FI (OB52) and MM period open (MMPV / MMRV).</li>
+    </ul>
+
+    <h3>MM prerequisites</h3>
+    <ul>
+      <li>Material types (OMS2) set to value update for the plant (valuated material). Non-valuated types such as UNBW or NLAG do not use BSX.</li>
+      <li>Material master Accounting 1 view: valuation class, price control, price.</li>
+      <li>Movement types (OMJJ) carry a value string.</li>
+    </ul>
+
+    <h3>Related modules</h3>
+    <table>
+      <thead><tr><th>Module</th><th>Why it matters</th></tr></thead>
+      <tbody>
+        <tr><td>FI-GL</td><td>Owns the G/L accounts, field status, posting keys and periods.</td></tr>
+        <tr><td>CO</td><td>Consumption accounts are cost elements; default cost centers may come from OKB9.</td></tr>
+        <tr><td>SD</td><td>Delivery goods issue (601) uses GBB-VAX / VAY for cost of goods sold. Revenue accounts are SD account determination (VKOA), not OBYC.</td></tr>
+        <tr><td>PP</td><td>Component issues (261) use GBB-VBR; GR from production order uses GBB-AUF; order variances use PRD-PRF.</td></tr>
+        <tr><td>CO-PC / Material Ledger</td><td>Price changes (MR21) use UMB; actual costing uses PRY and related keys.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Readiness checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>T-code</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Chart of accounts assigned to company code</td><td><span class="tcode">OB62</span></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Valuation level defined</td><td><span class="tcode">OX14</span></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>G/L accounts created in COA and company code</td><td><span class="tcode">FS00</span></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Valuation grouping code active</td><td><span class="tcode">OMWM</span></td><td><span class="badge optional">Optional</span> (strongly recommended)</td></tr>
+        <tr><td>Plants assigned to valuation grouping codes</td><td><span class="tcode">OMWD</span></td><td><span class="badge mandatory">Mandatory</span> once active</td></tr>
+        <tr><td>Valuation classes and account category references</td><td><span class="tcode">OMSK</span></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Account category reference in material type</td><td><span class="tcode">OMS2</span></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Account grouping for movement types</td><td><span class="tcode">OMWN</span></td><td><span class="badge mandatory">Mandatory</span> (standard delivered; change only for custom needs)</td></tr>
+        <tr><td>G/L accounts per transaction key</td><td><span class="tcode">OBYC</span></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Default account assignment (cost center per G/L)</td><td><span class="tcode">OKB9</span></td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Purchase account management</td><td>SPRO</td><td><span class="badge optional">Optional</span> (legal requirement in some countries)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>SAP Configuration (SPRO)</h2>
+
+    <p>The configuration happens in a fixed order. Each step feeds a "key field" of the final OBYC lookup. The account determination key is:</p>
+    <div class="flow-line"><span>Chart of accounts</span><i>+</i><span>Valuation grouping code</span><i>+</i><span>Transaction key</span><i>+</i><span>Account modifier</span><i>+</i><span>Valuation class</span><i>=</i><span>G/L account</span></div>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Company code 1000"] --> B["Chart of accounts YCOA"]
+  C["Plant 1000"] --> D["Valuation area 1000 (OX14)"]
+  D --> E["Valuation grouping code 0001 (OMWD)"]
+  F["Movement type 201 (OMJJ)"] --> G["Value string WA01"]
+  G --> H["Transaction keys BSX, GBB"]
+  F --> I["Account modifier VBR (OMWN)"]
+  J["Material RAW001"] --> K["Valuation class 3000"]
+  L["Material type ROH (OMS2)"] --> M["Account category ref. (OMSK)"]
+  M --> K
+  B --> N["OBYC lookup T030"]
+  E --> N
+  H --> N
+  I --> N
+  K --> N
+  N --> O["G/L account found"]
+</pre>
+      <div class="diagram-caption">Figure 2: Dependency of settings. Every arrow into the OBYC lookup is one key field.</div>
+    </div>
+
+    <h3>3.1 Define valuation level</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define valuation level</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Enterprise Structure → Definition → Logistics - General → Define valuation level</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OX14</span></td></tr>
+        <tr><td>Purpose</td><td>Decides whether the valuation area is the plant or the company code. With plant level, each plant can have its own price for the same material and its own account grouping.</td></tr>
+        <tr><td>Example</td><td>Valuation level = <strong>Plant</strong> for client ABC. Plants 1000 and 1100 are separate valuation areas.</td></tr>
+        <tr><td>Validation</td><td>Material RAW001 shows different Accounting 1 data per plant in MM03. MBEW has one row per plant.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout danger"><span class="c-title">Never do this</span>Do not change the valuation level once materials and stock exist. It is effectively a one-time decision. Plant level is mandatory if you use PP, Material Ledger actual costing at plant level, or retail functions. Choose plant level by default.</div>
+
+    <h3>3.2 Activate valuation grouping code (valuation control)</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define Valuation Control</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Valuation and Account Assignment → Account Determination → Account Determination Without Wizard → Define Valuation Control</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMWM</span></td></tr>
+        <tr><td>Purpose</td><td>Switches on the valuation grouping code for the whole client. Without it, the OBYC key has no grouping code field and accounts cannot differ by plant group.</td></tr>
+        <tr><td>Example</td><td>Valuation grouping code: <strong>Active</strong></td></tr>
+        <tr><td>Validation</td><td>OBYC → BSX → Rules shows the "Valuation modif." checkbox available; the OBYC entry screen shows the column "Valuation modif."</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 Group together valuation areas</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Group Together Valuation Areas</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Valuation and Account Assignment → Account Determination → Account Determination Without Wizard → Group Together Valuation Areas</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMWD</span></td></tr>
+        <tr><td>Purpose</td><td>Assigns each valuation area (plant) to a valuation grouping code and shows its chart of accounts. Plants with the same code share OBYC entries.</td></tr>
+        <tr><td>Example</td><td>Plant 1000 → company code 1000 → YCOA → grouping code <strong>0001</strong>. Plant 1100 → 1000 → YCOA → <strong>0001</strong>. Plant 2000 (company code 2000) → YCOA → <strong>0001</strong> as well, if the trading company uses the same accounts.</td></tr>
+        <tr><td>Validation</td><td>The OMWD table shows every plant with a code; no plant left blank. Simulation in OMWB for plant 1100 returns the same accounts as plant 1000.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Tip</span>Give a different grouping code (e.g. 0002) only when a plant genuinely needs different accounts, for example a toll-manufacturing plant whose stock must post to a separate inventory account. Every extra code means another full set of OBYC entries to maintain.</div>
+
+    <h3>3.4 Define valuation classes and account category references</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define Valuation Classes</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Valuation and Account Assignment → Account Determination → Account Determination Without Wizard → Define Valuation Classes</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMSK</span></td></tr>
+        <tr><td>Purpose</td><td>Three linked tables: (1) <strong>Account category reference</strong>: define the keys. (2) <strong>Valuation class</strong>: define the class and link it to one account category reference. (3) <strong>Material type / account category reference</strong>: link material types to the reference.</td></tr>
+        <tr><td>Example</td><td>Account category reference 0001 "Raw materials" → valuation classes 3000 and 3001 → material type ROH. Reference for packaging → valuation class 3050 → material type VERP. Reference for finished goods → 7920 → FERT.</td></tr>
+        <tr><td>Validation</td><td>In MM01 for an ROH material, the F4 help on valuation class lists only 3000/3001. Entering 7920 gives an error that the valuation class is not allowed for this material type.</td></tr>
+      </tbody>
+    </table>
+
+    <table>
+      <thead><tr><th>Material type</th><th>Account category reference (example)</th><th>Typical standard valuation class</th><th>Inventory G/L (example)</th></tr></thead>
+      <tbody>
+        <tr><td>ROH Raw material (RAW001)</td><td>0001</td><td>3000</td><td>13100000 Inventory raw material</td></tr>
+        <tr><td>VERP Packaging (PACK01)</td><td>Packaging reference</td><td>3050</td><td>13300000 Inventory packaging (example)</td></tr>
+        <tr><td>ERSA Spare parts (SPR01)</td><td>Spare parts reference</td><td>3040</td><td>13400000 Inventory spares (example)</td></tr>
+        <tr><td>HALB Semi-finished</td><td>Semi-finished reference</td><td>7900</td><td>13500000 Inventory WIP/semi-finished (example)</td></tr>
+        <tr><td>FERT Finished (FG100)</td><td>Finished goods reference</td><td>7920</td><td>13600000 Inventory finished goods (example)</td></tr>
+        <tr><td>HAWA Trading goods</td><td>Trading goods reference</td><td>3100</td><td>13700000 Inventory trading goods (example)</td></tr>
+      </tbody>
+    </table>
+    <p>Account category reference numbers differ between systems; always read them in OMSK rather than memorising them. The valuation class numbers above are the common SAP standard ones.</p>
+
+    <h3>3.5 Assign account category reference to material type</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define attributes of material types (quantity/value updating and account category reference)</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Logistics - General → Material Master → Basic Settings → Material Types → Define Attributes of Material Types</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMS2</span></td></tr>
+        <tr><td>Purpose</td><td>Each material type carries one account category reference (the same link can also be maintained in the third table of OMSK). It also controls whether the type is value-updated per valuation area.</td></tr>
+        <tr><td>Example</td><td>ROH: account category reference 0001, quantity update and value update active for all valuation areas.</td></tr>
+        <tr><td>Validation</td><td>OMS2 → ROH → Quantity/value updating: plant 1000 and 1100 both value-updated. MM01 ROH proposes only valid classes.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.6 Movement type and value string</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Copy, Change Movement Types (field "Value string" under Account grouping)</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Inventory Management and Physical Inventory → Movement Types → Copy, Change Movement Types</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMJJ</span></td></tr>
+        <tr><td>Purpose</td><td>The value string (posting string) bundles the transaction keys that a movement can generate. SAP delivers them; you assign them when you copy a movement type (e.g. Z01 copied from 201 keeps WA01).</td></tr>
+        <tr><td>Example</td><td>101 → value string WE01 (BSX, WRX, PRD, KDM, and others). 201 / 261 → value string WA01 (BSX, GBB, PRD).</td></tr>
+        <tr><td>Validation</td><td>OMJJ → select 201 → "Account grouping" folder shows the value string and modifiers; OMWN shows the same values.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Watch out</span>Never invent or edit SAP value strings. They are delivered and internally coded. When you need a custom movement (e.g. Z51 "scrap with approval"), copy a standard movement type so it inherits the correct value string, then decide the account modifier in OMWN.</div>
+
+    <h3>3.7 Define account grouping for movement types (account modifiers)</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define Account Grouping for Movement Types</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Valuation and Account Assignment → Account Determination → Account Determination Without Wizard → Define Account Grouping for Movement Types</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMWN</span></td></tr>
+        <tr><td>Purpose</td><td>For each combination of movement type, special stock, value update, quantity update, movement indicator and consumption indicator, it lists the value string, counter, transaction key and the <strong>account modifier</strong> (column "Acct modif."). This is where GBB becomes GBB-VBR, GBB-VNG and so on.</td></tr>
+        <tr><td>Example</td><td>Mvt 551, value string WA01, counter 2, key GBB, modifier <strong>VNG</strong>. Mvt Z51 (copy of 551) → modifier VNG, or a custom modifier ZSC if a separate scrap account is needed.</td></tr>
+        <tr><td>Validation</td><td>Post a test 551 in MIGO; the simulated FI document shows the scrap G/L maintained for GBB-VNG.</td></tr>
+      </tbody>
+    </table>
+
+    <p>Reading an OMWN line:</p>
+    <table>
+      <thead><tr><th>MvT</th><th>S</th><th>Val.upd</th><th>Qty upd</th><th>Mvt ind.</th><th>Cns</th><th>Val.string</th><th>Cnt</th><th>TEKey</th><th>Acct modif.</th></tr></thead>
+      <tbody>
+        <tr><td>101</td><td></td><td>X</td><td>X</td><td>B</td><td></td><td>WE01</td><td>1</td><td>BSX</td><td></td></tr>
+        <tr><td>101</td><td></td><td>X</td><td>X</td><td>B</td><td></td><td>WE01</td><td>2</td><td>WRX</td><td></td></tr>
+        <tr><td>101</td><td></td><td>X</td><td>X</td><td>B</td><td></td><td>WE01</td><td>3</td><td>PRD</td><td></td></tr>
+        <tr><td>201</td><td></td><td>X</td><td>X</td><td></td><td></td><td>WA01</td><td>2</td><td>GBB</td><td>VBR</td></tr>
+        <tr><td>551</td><td></td><td>X</td><td>X</td><td></td><td></td><td>WA01</td><td>2</td><td>GBB</td><td>VNG</td></tr>
+      </tbody>
+    </table>
+    <p>Movement indicator: B = GR against purchase order, F = GR against production order, blank = no reference. Consumption indicator: V = consumption to cost center type account assignment, A = asset, P = project, E = sales order, blank = to stock. The illustrative rows above are simplified; open OMWN in your system for the exact rows.</p>
+
+    <h3>3.8 Configure automatic postings (assign G/L accounts)</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Configure Automatic Postings</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Valuation and Account Assignment → Account Determination → Account Determination Without Wizard → Configure Automatic Postings</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMWB</span> (with Simulation, G/L Accounts and Account Assignment buttons) or directly <span class="tcode">OBYC</span></td></tr>
+        <tr><td>Purpose</td><td>Maintain table T030: for each transaction key, define <strong>Rules</strong> (which key fields are used: debit/credit, general modification, valuation modification, valuation class), the <strong>Posting keys</strong>, and the <strong>Accounts</strong>.</td></tr>
+        <tr><td>Example</td><td>YCOA · BSX · grouping 0001 · valuation class 3000 → 13100000. YCOA · WRX → 21100000. YCOA · GBB · 0001 · VBR · 3000 → 51100000.</td></tr>
+        <tr><td>Validation</td><td>OMWB → Simulation → plant 1000, material RAW001, movement 201 → all lines show accounts with no red entries. Then a real test posting in QA.</td></tr>
+      </tbody>
+    </table>
+
+    <h4>OBYC: the three buttons on each transaction key</h4>
+    <table>
+      <thead><tr><th>Button</th><th>What you set</th><th>Example for GBB</th></tr></thead>
+      <tbody>
+        <tr><td>Rules</td><td>Which fields form the key: Debit/Credit, General modification (modifier), Valuation modif. (grouping code), Valuation class</td><td>All of: General modification, Valuation modif., Valuation class ticked</td></tr>
+        <tr><td>Posting key</td><td>FI posting key for debit and credit</td><td>81 debit / 91 credit</td></tr>
+        <tr><td>Accounts</td><td>The G/L account (separate debit and credit accounts possible if Debit/Credit rule ticked)</td><td>0001 · VBR · 3000 → 51100000</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Standard posting keys used by MM</h4>
+    <table>
+      <thead><tr><th>Transaction key</th><th>Debit</th><th>Credit</th></tr></thead>
+      <tbody>
+        <tr><td>BSX Inventory</td><td>89</td><td>99</td></tr>
+        <tr><td>WRX GR/IR clearing</td><td>86</td><td>96</td></tr>
+        <tr><td>GBB Offsetting entry</td><td>81</td><td>91</td></tr>
+        <tr><td>PRD Price differences</td><td>83</td><td>93</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.9 The transaction keys you must know</h3>
+    <table>
+      <thead><tr><th>Key</th><th>Name</th><th>When it posts</th><th>Typical account type</th><th>Modifier in use</th></tr></thead>
+      <tbody>
+        <tr><td><strong>BSX</strong></td><td>Inventory posting</td><td>Every movement that changes the value of valuated stock (GR, GI, transfer, scrap, revaluation of stock in MIRO)</td><td>Balance sheet, auto only</td><td>None. Key = grouping code + valuation class</td></tr>
+        <tr><td><strong>WRX</strong></td><td>GR/IR clearing</td><td>GR against PO (credit) and invoice against PO (debit). Also GR for account-assigned PO with GR-based valuation</td><td>Balance sheet, open item</td><td>Normally none; usually one account</td></tr>
+        <tr><td><strong>GBB</strong></td><td>Offsetting entry for inventory posting</td><td>The "other side" of BSX when there is no vendor/GR-IR: consumption, scrap, initial stock, inventory differences, GR without PO</td><td>P&amp;L (cost element) or balance sheet depending on modifier</td><td>VBR, VAX, VAY, VKA, VNG, VQP, BSA, INV, ZOB, ZOF, AUF, VBO and others</td></tr>
+        <tr><td><strong>PRD</strong></td><td>Price differences</td><td>S-price material: difference between PO/invoice value and standard value. V-price: when stock is insufficient to absorb the difference</td><td>P&amp;L</td><td>Blank (PO/invoice), PRF (production orders), PRA (goods issues and other movements)</td></tr>
+        <tr><td><strong>KDM</strong></td><td>Exchange rate differences (MM)</td><td>Foreign-currency PO where the rate at invoice differs from the rate at GR, for stock materials</td><td>P&amp;L</td><td>None</td></tr>
+        <tr><td><strong>UMB</strong></td><td>Revaluation gain/loss</td><td>Standard price change in a previous period, or revaluation of stock where the difference cannot go to the current price; also MR21-type revaluations in some cases</td><td>P&amp;L</td><td>None</td></tr>
+        <tr><td><strong>AUM</strong></td><td>Expense/revenue from stock transfer</td><td>Transfer between valuation areas (e.g. 301) when the receiving material has a standard price different from the issuing value</td><td>P&amp;L</td><td>None</td></tr>
+        <tr><td><strong>FRL</strong></td><td>External activity (subcontracting)</td><td>GR of a subcontracted material: the subcontractor's processing fee</td><td>P&amp;L</td><td>None</td></tr>
+        <tr><td><strong>FR1 / FR2 / FR3 / FR4</strong></td><td>Freight clearing / freight provision / customs clearing / customs provision</td><td>Planned delivery costs in the PO (see Topic 31): credited at GR, debited at freight invoice</td><td>Balance sheet clearing</td><td>None</td></tr>
+        <tr><td><strong>FRE</strong></td><td>Purchase freight account</td><td>Only with purchase account management: freight part of the purchase value</td><td>P&amp;L</td><td>None</td></tr>
+        <tr><td><strong>KON</strong></td><td>Consignment payables</td><td>Withdrawal of vendor consignment stock (411 K, 201 K etc.): credit liability to the vendor</td><td>Balance sheet</td><td>Blank for consignment, PIP for pipeline</td></tr>
+        <tr><td><strong>AKO</strong></td><td>Expense/revenue from consignment material consumption</td><td>Consignment withdrawal when the consignment price differs from the valuation price of the material in own stock</td><td>P&amp;L</td><td>None</td></tr>
+        <tr><td><strong>EIN / EKG</strong></td><td>Purchase account / purchase offsetting account</td><td>Only with purchase account management (legal requirement in some countries). EIN debited, EKG credited at GR in addition to the normal entries</td><td>P&amp;L</td><td>None</td></tr>
+        <tr><td><strong>DIF</strong></td><td>Small differences, MM</td><td>MIRO small-difference tolerance: a small unexplained balance is written off</td><td>P&amp;L</td><td>None</td></tr>
+        <tr><td><strong>UPF</strong></td><td>Unplanned delivery costs</td><td>MIRO unplanned delivery costs when configured to post to a separate G/L account</td><td>P&amp;L</td><td>None</td></tr>
+        <tr><td><strong>BSV</strong></td><td>Change in stock account</td><td>Subcontracting / purchase account management related entries (when configured)</td><td>P&amp;L</td><td>None</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.10 GBB account modifiers: the most-asked interview table</h3>
+    <table>
+      <thead><tr><th>Modifier</th><th>Meaning</th><th>Typical movement types</th><th>Example G/L</th></tr></thead>
+      <tbody>
+        <tr><td><strong>VBR</strong></td><td>Consumption for internal goods issues (cost center, order)</td><td>201, 261, 221 (project)</td><td>51100000 Consumption raw material</td></tr>
+        <tr><td><strong>VAX</strong></td><td>Goods issue for sales order <em>without</em> CO account assignment (cost of goods sold)</td><td>601 (delivery), no CO object</td><td>54000000 COGS (example)</td></tr>
+        <tr><td><strong>VAY</strong></td><td>Goods issue for sales order <em>with</em> CO account assignment</td><td>601 when the account is a cost element posting to a CO object</td><td>54000000 COGS (example)</td></tr>
+        <tr><td><strong>VKA</strong></td><td>Consumption for sales order account assignment</td><td>201 E / 231 type issues to a sales order</td><td>51100000 or separate</td></tr>
+        <tr><td><strong>VNG</strong></td><td>Scrapping / destruction</td><td>551, 553, 555</td><td>52000000 Scrap expense (example)</td></tr>
+        <tr><td><strong>VQP</strong></td><td>Sampling (quality samples consumed)</td><td>333 (goods issue for sampling), QM sample usage</td><td>52100000 Sample expense (example)</td></tr>
+        <tr><td><strong>VBO</strong></td><td>Consumption from stock of material provided to vendor (subcontracting)</td><td>543</td><td>51100000 or separate</td></tr>
+        <tr><td><strong>BSA</strong></td><td>Initial entry of stock balances (data migration)</td><td>561, 562</td><td>19900000 Migration clearing (example, balance sheet)</td></tr>
+        <tr><td><strong>INV</strong></td><td>Inventory differences (physical inventory)</td><td>701, 702, 711, 712</td><td>53100000 Inventory differences (example)</td></tr>
+        <tr><td><strong>ZOB</strong></td><td>Goods receipt without purchase order</td><td>501, 502</td><td>19910000 GR without PO clearing (example)</td></tr>
+        <tr><td><strong>ZOF</strong></td><td>Goods receipt without production order</td><td>521, 522</td><td>55100000 Production output w/o order (example)</td></tr>
+        <tr><td><strong>AUF</strong></td><td>Goods receipt for (production/process) orders</td><td>101 with movement indicator F</td><td>55000000 Factory output (example)</td></tr>
+        <tr><td><em>blank</em></td><td>Fallback when no specific modifier applies (also used for some other receipts)</td><td>Various</td><td>Define only if the client wants a catch-all</td></tr>
+      </tbody>
+    </table>
+    <div class="callout interview"><span class="c-title">Interview point</span>"Why does 201 post to 51100000 while 551 posts to 52000000 for the same material?" Because OMWN gives 201 the GBB modifier <strong>VBR</strong> and 551 the GBB modifier <strong>VNG</strong>. Same valuation class 3000, different modifier, different OBYC row.</div>
+
+    <h3>3.11 PRD modifiers</h3>
+    <table>
+      <thead><tr><th>Modifier</th><th>Used for</th></tr></thead>
+      <tbody>
+        <tr><td><em>blank</em></td><td>Price differences from purchase orders: GR and invoice (MIGO 101, MIRO)</td></tr>
+        <tr><td><strong>PRF</strong></td><td>Price differences for production orders: GR from order and order settlement variances (S-price FERT/HALB)</td></tr>
+        <tr><td><strong>PRA</strong></td><td>Price differences for goods issues and other movements (e.g. transfer of S-price material)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.12 Account assignment category and consumption account proposal</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Maintain Account Assignment Categories (field "Acct modification")</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Account Assignment → Maintain Account Assignment Categories</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OME9</span></td></tr>
+        <tr><td>Purpose</td><td>For a PO item with account assignment (K, F, P...) and a material with valuation class, SAP can propose the consumption G/L from OBYC GBB using the modifier entered here (standard VBR). Without a material, the G/L comes from the material group (OMQW) or manual entry.</td></tr>
+        <tr><td>Example</td><td>Account assignment category K: Acct modification VBR, cost center mandatory, G/L mandatory.</td></tr>
+        <tr><td>Validation</td><td>ME21N with K and SPR01 → Account Assignment tab proposes the G/L maintained for GBB-VBR-3040.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.13 Optional: Account Determination Wizard and purchase account management</h3>
+    <p>SPRO also offers <span class="path">Account Determination → Account Determination Wizard</span>, a guided version of the same tables. Most consultants maintain tables directly because the wizard is slower and hides the rules. Purchase account management (keys EIN, EKG, FRE and related) is activated per company code under <span class="path">Valuation and Account Assignment → Account Determination → Define Purchase Account Management</span> only where local GAAP requires purchases to be shown separately.</p>
+
+    <div class="callout s4"><span class="c-title">ECC vs S/4HANA</span>
+      <ul>
+        <li>The OBYC logic (T030, transaction keys, modifiers, valuation classes) is <strong>unchanged</strong> in S/4HANA. Your ECC knowledge transfers fully.</li>
+        <li>G/L accounts and cost elements are merged: consumption accounts are created in FS00 with G/L account type "Primary Costs or Revenue". KA01/KA02 are no longer used.</li>
+        <li>All postings land in the Universal Journal <strong>ACDOCA</strong>; material documents are stored in <strong>MATDOC</strong> (MKPF/MSEG are compatibility views).</li>
+        <li>Material Ledger is mandatory, so inventory is valued in multiple currencies/valuations. Actual costing remains optional.</li>
+        <li>Inventory postings must use MIGO (MB01, MB1A, MB1B, MB1C, MB31 are not available).</li>
+        <li>Public cloud: no SPRO and no OBYC; account determination is maintained through SSCUI configuration apps in "Manage Your Solution" with fewer options.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 3A ============ -->
+  <section class="chapter" id="tables">
+    <h2><span class="ch-num">Chapter 3A</span>Table-Level Configuration: Tables, Fields &amp; Values</h2>
+
+    <p>Every OBYC, OMWD, OMSK and OMWN screen you saw in Chapter 3 is only a window onto a handful of customizing tables. When a posting goes to the wrong G/L, or MIGO says "account determination not possible", a senior consultant does not guess: they read the tables in the order SAP reads them. This chapter shows which table and field sits behind each setting, and how to trace "which G/L will this movement hit" yourself with SE16N.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["SPRO activity (OMWD, OMSK, OMWN, OBYC)"] --> B["Maintenance view / screen"]
+  B --> C["Customizing tables T001K, T025, T156X, T030"]
+  C --> D["Key fields BWMOD, BKLAS, KOMOK, KTOSL"]
+  D --> E["Runtime: MIGO / MIRO builds the T030 key"]
+  E --> F["G/L account in the FI document"]
+</pre>
+      <div class="diagram-caption">Figure 3A-1: From an SPRO activity to the G/L account that appears in the accounting document.</div>
+    </div>
+
+    <h3>3A.1 How SAP builds the T030 key at posting time</h3>
+    <p>For each line of a goods movement SAP fills the five key fields of <code>T030</code> from five different places. Learn this chain once and every account determination issue becomes a lookup exercise.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Company code 1000 (T001-KTOPL)"] --> K1["KTOPL = YCOA"]
+  B["Plant 1000 = valuation area (T001W-BWKEY)"] --> C["T001K-BWMOD = 0001"]
+  C --> K2["BWMOD = 0001"]
+  D["Movement 201 + indicators (T156SY)"] --> E["Value string BUSTW = WA01"]
+  E --> K3["KTOSL = BSX, GBB"]
+  D --> F["T156X account modifier"]
+  F --> K4["KOMOK = VBR"]
+  G["Material RAW001 (MBEW-BKLAS)"] --> K5["BKLAS = 3000"]
+  K1 --> T["T030 row found"]
+  K2 --> T
+  K3 --> T
+  K4 --> T
+  K5 --> T
+  T --> R["KONTS / KONTH = G/L account"]
+</pre>
+      <div class="diagram-caption">Figure 3A-2: Each key field of T030 comes from a different table. The T030R rules decide which of them are actually used for a given transaction key.</div>
+    </div>
+
+    <h3>3A.2 Config table map</h3>
+    <table>
+      <thead><tr><th>Setting / business need</th><th>SPRO activity / T-code</th><th>Maintenance view (SM30)</th><th>Table</th><th>Key fields</th><th>Field to change (technical name + label)</th><th>Values &amp; meaning</th><th>Example value for ABC Manufacturing</th></tr></thead>
+      <tbody>
+        <tr><td>Valuation at plant or company code level</td><td>Define valuation level / <span class="tcode">OX14</span></td><td>No SM30 view; maintained only via OX14</td><td><code>TCURM</code></td><td>None (one client-wide record)</td><td>Valuation level (confirm field name via F1 → Technical Information)</td><td>Plant or company code. One-time decision; SAP blocks change once stock exists</td><td>Plant level</td></tr>
+        <tr><td>Switch on valuation grouping code</td><td>Define Valuation Control / <span class="tcode">OMWM</span></td><td>Maintained via OMWM</td><td>Client-wide MM valuation control setting (confirm table/field via F1)</td><td>None</td><td>"Valuation grouping code active" checkbox</td><td>Active = BWMOD becomes part of the T030 key; inactive = BWMOD always blank</td><td>Active</td></tr>
+        <tr><td>Group plants that share the same accounts</td><td>Group Together Valuation Areas / <span class="tcode">OMWD</span></td><td>Maintained via OMWD</td><td><code>T001K</code></td><td><code>BWKEY</code> (valuation area = plant)</td><td><code>BWMOD</code> Valuation grouping code</td><td>4-character free code. Same code = same OBYC rows. Blank = rows with blank BWMOD are used</td><td>1000 → 0001, 1100 → 0001, 2000 → 0001</td></tr>
+        <tr><td>Define account category references</td><td>Define Valuation Classes / <span class="tcode">OMSK</span> (first table)</td><td>Maintained via OMSK</td><td><code>T025K</code></td><td><code>KKREF</code></td><td>Description of the account category reference</td><td>Groups valuation classes and links them to material types</td><td>0001 Raw materials</td></tr>
+        <tr><td>Define valuation classes</td><td>Define Valuation Classes / <span class="tcode">OMSK</span> (second table)</td><td>Maintained via OMSK</td><td><code>T025</code></td><td><code>BKLAS</code></td><td><code>KKREF</code> Account category reference</td><td>Which reference the class belongs to; controls which material types may use it</td><td>3000 → 0001; 3001 → 0001</td></tr>
+        <tr><td>Link material type to valuation classes</td><td>Define Valuation Classes / <span class="tcode">OMSK</span> (third table) or <span class="tcode">OMS2</span></td><td>Maintained via OMSK / OMS2</td><td><code>T134</code></td><td><code>MTART</code></td><td><code>KKREF</code> Account category reference</td><td>Restricts the F4 list of valuation classes in MM01 Accounting 1</td><td>ROH → 0001</td></tr>
+        <tr><td>Which transaction keys a movement can generate</td><td>Copy, Change Movement Types / <span class="tcode">OMJJ</span> (folder Account grouping); also shown in <span class="tcode">OMWN</span></td><td>Read-only for value strings (SAP-delivered)</td><td><code>T156SY</code></td><td><code>BWART</code>, <code>SOBKZ</code>, <code>KZBEW</code>, <code>KZZUG</code>, <code>KZVBR</code> and the value/quantity update indicators</td><td><code>BUSTW</code> Posting string for values</td><td>SAP value string, e.g. WE01 (GR for PO), WA01 (goods issue). Copy, never edit</td><td>201 / 261 / 551 → WA01; 101 (B) → WE01</td></tr>
+        <tr><td>Account modifier per movement type</td><td>Define Account Grouping for Movement Types / <span class="tcode">OMWN</span></td><td>Maintained via OMWN</td><td><code>T156X</code></td><td>Movement type, special stock, indicators, value string, counter, transaction key (as columns in OMWN)</td><td><code>KOMOK</code> Account modifier (column "Acct modif.")</td><td>VBR, VNG, VAX, VAY, VKA, VQP, BSA, INV, ZOB, ZOF, AUF, PRF, PRA or a Z modifier; blank = no modifier</td><td>201 GBB → VBR; 551 GBB → VNG; 561 GBB → BSA</td></tr>
+        <tr><td>Which key fields a transaction key uses</td><td>Configure Automatic Postings / <span class="tcode">OBYC</span> → Rules</td><td>Maintained via OBYC</td><td><code>T030R</code></td><td><code>KTOPL</code>, <code>KTOSL</code></td><td>Rule switches: "Debit/Credit", "General modification", "Valuation modif.", "Valuation class" (confirm technical names via F1)</td><td>Ticked = field is part of the key. Debit/Credit ticked = separate debit and credit G/L allowed</td><td>BSX: Valuation modif. + Valuation class. GBB: all except Debit/Credit. WRX: none</td></tr>
+        <tr><td>Posting keys used for MM automatic lines</td><td><span class="tcode">OBYC</span> → Posting Key</td><td>Maintained via OBYC</td><td><code>T030B</code> (confirm via F1)</td><td><code>KTOSL</code></td><td>Debit posting key and credit posting key</td><td>SAP standard: BSX 89/99, WRX 86/96, GBB 81/91, PRD 83/93. Change only with FI agreement</td><td>Keep SAP standard</td></tr>
+        <tr><td>Actual G/L per key combination</td><td>Configure Automatic Postings / <span class="tcode">OBYC</span> (or <span class="tcode">OMWB</span> → G/L Accounts)</td><td>Maintained via OBYC</td><td><code>T030</code></td><td><code>KTOPL</code>, <code>KTOSL</code>, <code>BWMOD</code>, <code>KOMOK</code>, <code>BKLAS</code></td><td><code>KONTS</code> Debit account; <code>KONTH</code> Credit account</td><td>G/L account number from the chart of accounts. KONTH filled only when Debit/Credit rule is ticked; otherwise both sides use the same account</td><td>YCOA · BSX · 0001 · blank · 3000 → 13100000; YCOA · GBB · 0001 · VBR · 3000 → 51100000; YCOA · GBB · 0001 · VNG · 3000 → 52000000</td></tr>
+        <tr><td>Price differences and exchange rate differences</td><td><span class="tcode">OBYC</span> → PRD, KDM</td><td>Maintained via OBYC</td><td><code>T030</code></td><td>KTOSL = PRD (KOMOK blank / PRF / PRA); KTOSL = KDM</td><td><code>KONTS</code> / <code>KONTH</code></td><td>PRD blank = PO-related (GR, MIRO); PRF = production orders; PRA = other movements. KDM = rate difference GR vs invoice on foreign-currency POs</td><td>PRD · 0001 · blank · 3000 → 52500000 (example); KDM → 52600000 Exchange rate differences MM (example)</td></tr>
+        <tr><td>G/L protected from manual postings</td><td>G/L master (FI) / <span class="tcode">FS00</span> → Create/bank/interest tab</td><td>Master data, not SM30</td><td><code>SKB1</code></td><td><code>BUKRS</code>, <code>SAKNR</code></td><td><code>XINTB</code> Post automatically only</td><td>X = only automatic postings (BSX, WRX) allowed; manual FB50 blocked</td><td>13100000 and 21100000: X</td></tr>
+      </tbody>
+    </table>
+    <div class="callout info"><span class="c-title">In simple words</span><code>T030</code> is the "answer table" (which G/L). Everything else (<code>T001K</code>, <code>T025</code>, <code>T156SY</code>, <code>T156X</code>, <code>T030R</code>) only decides <em>which question</em> is asked of T030. If the question has no matching row, the posting fails.</div>
+
+    <h4>How the T030R rules change the T030 key</h4>
+    <table>
+      <thead><tr><th>Transaction key</th><th>Typical rule ticks</th><th>Resulting T030 key that is filled</th><th>Fields stored blank</th></tr></thead>
+      <tbody>
+        <tr><td>BSX</td><td>Valuation modif. + Valuation class</td><td>YCOA · BSX · 0001 · (blank) · 3000</td><td>KOMOK (BSX has no modifier)</td></tr>
+        <tr><td>GBB</td><td>General modification + Valuation modif. + Valuation class</td><td>YCOA · GBB · 0001 · VBR · 3000</td><td>None</td></tr>
+        <tr><td>PRD</td><td>General modification + Valuation modif. + Valuation class</td><td>YCOA · PRD · 0001 · (blank) · 3000</td><td>None (blank modifier is a real value for PRD)</td></tr>
+        <tr><td>WRX</td><td>None ticked</td><td>YCOA · WRX · (blank) · (blank) · (blank)</td><td>BWMOD, KOMOK, BKLAS</td></tr>
+        <tr><td>KDM</td><td>Usually none ticked</td><td>YCOA · KDM</td><td>BWMOD, KOMOK, BKLAS</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Watch out</span>If you tick "Valuation class" for WRX in the rules after go-live, the existing single WRX row (with blank BKLAS) no longer matches anything, and every GR against a PO fails until a row exists for each valuation class. Rule changes re-shape the key of all existing rows.</div>
+
+    <h3>3A.3 Master and transaction data fields that drive the behaviour</h3>
+    <table>
+      <thead><tr><th>Table</th><th>Field</th><th>What it controls</th><th>Where it is maintained in the UI</th></tr></thead>
+      <tbody>
+        <tr><td><code>T001</code></td><td><code>KTOPL</code> Chart of accounts</td><td>Fills T030-KTOPL</td><td>OB62 (assign company code to chart of accounts)</td></tr>
+        <tr><td><code>T001W</code></td><td><code>BWKEY</code> Valuation area</td><td>Links plant to valuation area and, through T001K, to the grouping code</td><td>OX10 plant / OX18 assignment</td></tr>
+        <tr><td><code>MBEW</code></td><td><code>BKLAS</code> Valuation class</td><td>Fills T030-BKLAS for BSX, GBB, PRD</td><td>MM01/MM02 → Accounting 1 view (per plant)</td></tr>
+        <tr><td><code>MBEW</code></td><td><code>VPRSV</code> Price control</td><td>S = differences go to PRD; V = differences go to stock (PRD only if stock insufficient)</td><td>MM02 → Accounting 1 view</td></tr>
+        <tr><td><code>MARA</code></td><td><code>MTART</code> Material type</td><td>Through T134-KKREF, restricts which valuation classes are allowed</td><td>Chosen at MM01; changed only via MMAM</td></tr>
+        <tr><td><code>MATDOC</code></td><td><code>BWART</code>, <code>SOBKZ</code>, <code>KZBEW</code>, <code>KZVBR</code></td><td>The movement type and indicators that SAP matched against T156SY / T156X</td><td>Set by MIGO (movement type, reference document, account assignment)</td></tr>
+        <tr><td><code>BSEG</code></td><td><code>KTOSL</code> Transaction key; <code>BSCHL</code> Posting key; <code>HKONT</code> G/L</td><td>Shows which transaction key produced each FI line (the "proof" after posting)</td><td>Display via FB03 → line item → technical details, or MIGO → FI document</td></tr>
+        <tr><td><code>SKB1</code></td><td><code>XINTB</code> Post automatically only</td><td>Prevents manual postings on BSX/WRX accounts</td><td>FS00 → Create/bank/interest tab</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">ECC vs S/4HANA</span>In S/4HANA the FI line items are stored in <code>ACDOCA</code>; <code>BSEG</code> still exists for the entry view and still carries <code>KTOSL</code>. Material documents are read from <code>MATDOC</code> (MSEG/MKPF are compatibility views). The customizing tables of this chapter are the same as in ECC.</div>
+
+    <h3>3A.4 How to find the intended value</h3>
+    <ol class="steps">
+      <li><strong>F1 → Technical Information</strong> Put the cursor on the field in OBYC, OMWN or OMWD, press F1 and click Technical Information. You see the table (e.g. <code>T030</code>), field (<code>KONTS</code>), data element and, for maintenance views, the view name. This is how you confirm every technical name in this chapter in your own release.</li>
+      <li><strong>F4 value help</strong> F4 on "Acct modif." in OMWN lists the account modifiers already in use; F4 on valuation class in MM01 lists only classes allowed by the material type's account category reference.</li>
+      <li><strong>SE11 → domain → Value Range</strong> For fixed-value fields (e.g. consumption indicator <code>KZVBR</code>, movement indicator <code>KZBEW</code>), open the data element in <span class="tcode">SE11</span>, go to its domain and read the Value Range tab. That is the authoritative list of allowed values and their meanings.</li>
+      <li><strong>SE16N on the check table</strong> Use <span class="tcode">SE16N</span> on <code>T025</code> for valid valuation classes, <code>T001K</code> for grouping codes in use, <code>T156SY</code> for the value string of a movement type.</li>
+      <li><strong>Compare with the SAP reference</strong> Standard value strings (WE01, WA01) and standard modifiers (VBR, VNG, BSA, INV) are delivered in client 000. Use <span class="tcode">SCU0</span> (Customizing Cross-System Viewer) to compare T030 / T156X between DEV, QAS and PRD or against the reference client.</li>
+      <li><strong>Simulate</strong> <span class="tcode">OMWB</span> → Simulation: enter plant, material and movement type; SAP shows each transaction key with the account it would find, and highlights missing entries.</li>
+      <li><strong>Read the IMG documentation and the design document</strong> The IMG help of "Configure Automatic Postings" explains each transaction key. The final account per key must come from the client's account determination design (signed off by FI/CO), never from your own choice.</li>
+    </ol>
+
+    <h4>Trace "which G/L will this movement hit" with SE16N only</h4>
+    <ol class="steps">
+      <li><strong>Movement → value string</strong> SE16N on <code>T156SY</code>: <code>BWART</code> = 201, <code>KZVBR</code> = V (consumption), <code>SOBKZ</code> blank. Read <code>BUSTW</code> = WA01.</li>
+      <li><strong>Value string → transaction keys and modifier</strong> SE16N on <code>T156X</code> (or display OMWN): <code>BWART</code> = 201, value string WA01. Read the rows: BSX (no modifier) and GBB with <code>KOMOK</code> = VBR.</li>
+      <li><strong>Plant → grouping code</strong> SE16N on <code>T001K</code>: <code>BWKEY</code> = 1000 → <code>BWMOD</code> = 0001.</li>
+      <li><strong>Material → valuation class</strong> SE16N on <code>MBEW</code>: <code>MATNR</code> = RAW001, <code>BWKEY</code> = 1000 → <code>BKLAS</code> = 3000.</li>
+      <li><strong>Rules → which fields count</strong> SE16N on <code>T030R</code>: <code>KTOPL</code> = YCOA, <code>KTOSL</code> = GBB. Note which switches are set.</li>
+      <li><strong>Read the answer</strong> SE16N on <code>T030</code>: <code>KTOPL</code> = YCOA, <code>KTOSL</code> = GBB, <code>BWMOD</code> = 0001, <code>KOMOK</code> = VBR, <code>BKLAS</code> = 3000 → <code>KONTS</code> = 51100000. Repeat with KTOSL = BSX (KOMOK blank) → 13100000.</li>
+    </ol>
+
+    <h3>3A.5 How to change it safely</h3>
+    <ol class="steps">
+      <li><strong>Change in DEV only</strong> Use OBYC / OMWN / OMWD / OMSK through SPRO in the customizing client of DEV. Never use SE16N edit mode or a direct table update in QAS or PRD.</li>
+      <li><strong>Save into a customizing transport</strong> OBYC asks for a customizing request; keep the account determination changes in their own request with a clear description (e.g. "GBB-VNG 3040 to 52010000, CR-123"). Check it in <span class="tcode">SE09</span> / <span class="tcode">SE10</span>.</li>
+      <li><strong>Make sure the G/L exists first</strong> The target G/L must exist in the chart of accounts and in company code 1000 (FS00), with the right field status group and, for consumption accounts, G/L account type "Primary Costs or Revenue". Otherwise QAS imports fine but postings fail.</li>
+      <li><strong>Unit test in DEV/QAS</strong> OMWB simulation for every affected movement type and valuation class, then a real MIGO posting and a check of the FI document (FB03 → KTOSL on the line).</li>
+      <li><strong>Compare and release</strong> Use <span class="tcode">SCU0</span> or SE16N on T030 to compare DEV and QAS; release the request, import to QAS, regression test (101, 201, 261, 551, MIRO), then import to PRD in an agreed window.</li>
+      <li><strong>Inform finance</strong> FI must know the effective date, because balances on the old account stay there. Agree whether a manual reclassification is needed.</li>
+    </ol>
+    <div class="callout danger"><span class="c-title">Never do this</span>Do not insert or change rows of <code>T030</code>, <code>T156X</code> or <code>T001K</code> directly with SE16N edit mode, debugging or a custom program. Direct edits skip the consistency checks of OBYC (for example, that the G/L exists in the chart of accounts), write no change log (so auditors cannot see who changed the account), and are not recorded in a transport, so DEV, QAS and PRD silently drift apart.</div>
+    <div class="callout warn"><span class="c-title">Business impact of changing account determination</span>
+      <ul>
+        <li>A changed <code>T030</code> account applies to <strong>new postings only</strong>. Open GR/IR items, earlier stock postings and existing balances stay on the old account; finance must reclassify if required.</li>
+        <li>Changing <code>T030</code>-BSX for a valuation class that already has stock splits the stock value over two accounts: the stock report (MB5L) will no longer reconcile with the G/L. Do it only with a planned balance transfer at period end.</li>
+        <li>Changing <code>T001K-BWMOD</code> or the <code>T030R</code> rules re-shapes the key for every posting in that plant or key; missing rows block MIGO and MIRO immediately.</li>
+        <li>Changing <code>MBEW-BKLAS</code> is blocked while stock or open POs exist, for exactly this reason.</li>
+      </ul>
+    </div>
+
+    <h3>3A.6 Worked example: separate scrap account for spare parts</h3>
+    <p><strong>Requirement:</strong> ABC Manufacturing's controller wants scrapped spare parts (valuation class 3040, e.g. SPR01 Bearing) to post to a separate expense account 52010000 "Scrap spares" (example number) instead of the common scrap account 52000000, so maintenance-related write-offs are visible on their own. Raw material scrap (3000) must stay on 52000000.</p>
+    <p><strong>Analysis:</strong> 551 → T156SY value string WA01 → T156X GBB with KOMOK VNG. The GBB rules already include valuation class, so no rule or modifier change is needed; only one <code>T030</code> row changes.</p>
+    <table>
+      <thead><tr><th>Object</th><th>Table / key</th><th>Field</th><th>Before</th><th>After</th></tr></thead>
+      <tbody>
+        <tr><td>G/L master</td><td><code>SKB1</code> · 1000 · 52010000</td><td>Exists in company code</td><td>Not created</td><td>Created in FS00 (Primary Costs or Revenue, field status with cost center required)</td></tr>
+        <tr><td>GBB rules</td><td><code>T030R</code> · YCOA · GBB</td><td>Valuation class switch</td><td>Ticked</td><td>Ticked (unchanged)</td></tr>
+        <tr><td>Scrap modifier</td><td><code>T156X</code> · 551 · WA01 · GBB</td><td><code>KOMOK</code></td><td>VNG</td><td>VNG (unchanged)</td></tr>
+        <tr><td>Scrap account, spares</td><td><code>T030</code> · YCOA · GBB · 0001 · VNG · 3040</td><td><code>KONTS</code></td><td>52000000</td><td>52010000</td></tr>
+        <tr><td>Scrap account, raw material</td><td><code>T030</code> · YCOA · GBB · 0001 · VNG · 3000</td><td><code>KONTS</code></td><td>52000000</td><td>52000000 (unchanged)</td></tr>
+        <tr><td>Default cost center</td><td>OKB9 for 52010000</td><td>Cost center</td><td>None</td><td>Only if business wants one; otherwise cost center stays mandatory in MIGO</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> DEV → <span class="tcode">OBYC</span> → chart of accounts YCOA → transaction key GBB.</li>
+      <li><strong>Org data</strong> Find the row valuation modif. 0001 · general modification VNG · valuation class 3040.</li>
+      <li><strong>Fields</strong> Change the G/L account from 52000000 to 52010000.</li>
+      <li><strong>Save</strong> Save into customizing request "GBB-VNG-3040 scrap spares".</li>
+      <li><strong>Verify</strong> OMWB simulation for plant 1000, SPR01, movement 551 → GBB shows 52010000; same for RAW001 shows 52000000. Post a test 551 of 1 PC SPR01 in QAS: Dr 52010000 / Cr 13400000 (example).</li>
+    </ol>
+
+    <h3>3A.7 Analysis queries (SE16N)</h3>
+    <table>
+      <thead><tr><th>Question</th><th>Table</th><th>Selection fields</th><th>What you learn</th></tr></thead>
+      <tbody>
+        <tr><td>Which movement types post to GBB-VNG (scrap)?</td><td><code>T156X</code></td><td><code>KOMOK</code> = VNG</td><td>All movement type / indicator combinations that use the scrap modifier (551, 553, 555 and any Z copies). Then <code>T156SY</code> with those <code>BWART</code> values confirms the value strings.</td></tr>
+        <tr><td>Are all valuation classes covered for GBB-VBR?</td><td><code>T030</code></td><td><code>KTOPL</code> = YCOA, <code>KTOSL</code> = GBB, <code>KOMOK</code> = VBR</td><td>List of BKLAS with accounts. Compare with <code>T025</code>: any class missing here will fail on 201/261.</td></tr>
+        <tr><td>Which plants share the same accounts?</td><td><code>T001K</code></td><td><code>BUKRS</code> = 1000, 2000</td><td><code>BWMOD</code> per valuation area. Different codes mean separate OBYC row sets.</td></tr>
+        <tr><td>Where is a G/L account used in MM account determination?</td><td><code>T030</code></td><td><code>KONTS</code> = 51100000 (and separately <code>KONTH</code>)</td><td>Every key combination that hits this account. Essential before blocking or renaming a G/L.</td></tr>
+        <tr><td>What did the last posting actually use?</td><td><code>BSEG</code></td><td><code>BUKRS</code> = 1000, <code>BELNR</code> = FI document number of material document 5000000101, <code>GJAHR</code></td><td><code>KTOSL</code>, <code>BSCHL</code> and <code>HKONT</code> per line: proves which transaction key produced which account.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Tip</span>In SE16N you can enter several values or ranges per field (multiple selection). A quick "coverage check" is T030 with KTOSL = BSX, GBB, PRD and BWMOD = 0001, exported to Excel and pivoted against the list of valuation classes from T025.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>SAP S/4HANA UI Navigation</h2>
+
+    <p>End users never "run" account determination; they see its <strong>result</strong>. Consultants and key users, however, need four activities: simulate, check a material's valuation data, display the FI document of a movement, and analyse an account balance.</p>
+
+    <h3>4.1 Simulate account determination (consultant)</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI T-code</td><td><span class="tcode">OMWB</span> → button <strong>Simulation</strong></td></tr>
+        <tr><td>Fiori</td><td>No dedicated Fiori app; open via SAP GUI for HTML / "Display IMG" style access in the launchpad if configured</td></tr>
+        <tr><td>Screen</td><td>Simulation initial screen: Plant (valuation area), Material or Valuation class, Application area "Inventory Management" or "Invoice Verification", Input mode (movement type or transaction)</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Field</th><th>Example value</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Valuation area / Plant</td><td>1000</td><td>Gives company code → chart of accounts and grouping code</td></tr>
+        <tr><td>Material</td><td>RAW001</td><td>System reads valuation class 3000 from MBEW</td></tr>
+        <tr><td>Application area</td><td>Inventory Management</td><td>Simulate goods movements (choose Invoice Verification for MIRO)</td></tr>
+        <tr><td>Movement type</td><td>201</td><td>The system lists every possible line (BSX, GBB-VBR, PRD...)</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> Enter <span class="tcode">OMWB</span> and click <strong>Simulation</strong>.</li>
+      <li><strong>Org data</strong> Enter plant 1000 and material RAW001 (or valuation class 3000). Choose application area Inventory Management.</li>
+      <li><strong>Fields</strong> Click <strong>Movement types</strong>, select 201 (and any others you want to test), then <strong>Simulation</strong>.</li>
+      <li><strong>Execute</strong> The result lists each transaction key, modifier and G/L. Red lines or missing accounts indicate gaps. Use <strong>Account assignments</strong> to jump to OBYC for a line.</li>
+      <li><strong>Verify</strong> Compare with the account design document. Repeat for movements 101, 261, 301, 551, 561, 701 and for Invoice Verification.</li>
+    </ol>
+
+    <h3>4.2 Check the material's valuation data</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI T-code</td><td><span class="tcode">MM03</span> (display), <span class="tcode">MM02</span> (change)</td></tr>
+        <tr><td>Fiori</td><td>"Manage Product Master Data" or the GUI tile "Display Material" (availability depends on release)</td></tr>
+        <tr><td>Screen/tab</td><td>Accounting 1 view, plant level</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Field</th><th>Value</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Valuation class</td><td>3000</td><td>Drives BSX/GBB/PRD account selection</td></tr>
+        <tr><td>VC: Sales order stk</td><td>(optional)</td><td>Different valuation class for valuated sales order stock</td></tr>
+        <tr><td>Proj. stk val. class</td><td>(optional)</td><td>Different valuation class for valuated project stock</td></tr>
+        <tr><td>Price control</td><td>V</td><td>Decides if differences go to stock (V) or PRD (S)</td></tr>
+        <tr><td>Moving price / Standard price</td><td>100.00 INR per KG</td><td>The value used for issues</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">MM03</span>, material RAW001.</li>
+      <li><strong>Org data</strong> Select view Accounting 1, plant 1000.</li>
+      <li><strong>Fields</strong> Read valuation class and price control.</li>
+      <li><strong>Execute</strong> No save needed (display). To change the valuation class, use MM02; it is only allowed while there is no stock and no open PO/GR-IR for the material in that plant, otherwise use the stock-free approach (transfer out, change, transfer back) agreed with finance.</li>
+      <li><strong>Verify</strong> OMSK table confirms 3000 is allowed for ROH.</li>
+    </ol>
+
+    <h3>4.3 Display the accounting document of a goods movement</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI T-code</td><td><span class="tcode">MIGO</span> → Display → Material document → <strong>Doc. info</strong> tab → <strong>FI Documents</strong> button; or <span class="tcode">MB03</span>; FI side <span class="tcode">FB03</span></td></tr>
+        <tr><td>Fiori</td><td>"Post Goods Movement" (MIGO tile), "Material Documents Overview", "Manage Journal Entries"</td></tr>
+        <tr><td>Launchpad</td><td>Inventory Management group → Material Documents Overview → select document → related journal entry</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">MIGO</span>, action <strong>Display</strong>, reference Material Document.</li>
+      <li><strong>Org data</strong> Enter 5000000101 and year 2026.</li>
+      <li><strong>Fields</strong> Go to Doc. info tab.</li>
+      <li><strong>Execute</strong> Click <strong>FI Documents</strong>, choose "Accounting document".</li>
+      <li><strong>Verify</strong> The document shows Dr 13100000 / Cr 21100000 with the correct amounts and posting keys 89 / 96.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">Simulate before posting</span>In MIGO and MIRO, use <strong>Check</strong> then <strong>Simulate</strong> (MIRO) to see the accounts before posting. In MIGO, the accounting lines are visible after posting; in QA use test postings plus OMWB simulation.</div>
+
+    <h3>4.4 Analyse G/L balances</h3>
+    <table>
+      <thead><tr><th>Need</th><th>SAP GUI</th><th>Fiori app (name)</th></tr></thead>
+      <tbody>
+        <tr><td>Line items of 13100000 / 21100000</td><td><span class="tcode">FAGLL03H</span> / <span class="tcode">FAGLL03</span></td><td>Display G/L Account Line Items</td></tr>
+        <tr><td>Balance of an account</td><td><span class="tcode">FAGLB03</span></td><td>Display G/L Account Balances</td></tr>
+        <tr><td>Stock value vs G/L</td><td><span class="tcode">MB5L</span> (list of stock values: balances)</td><td>Stock value reports per release</td></tr>
+        <tr><td>GR/IR open items</td><td><span class="tcode">MB5S</span>, <span class="tcode">MR11</span></td><td>GR/IR monitoring apps per release</td></tr>
+        <tr><td>Stock value per material</td><td><span class="tcode">MB52</span>, <span class="tcode">MMBE</span></td><td>Manage Stock, Stock - Multiple Materials</td></tr>
+      </tbody>
+    </table>
+    <div class="callout info"><span class="c-title">Alternative navigation</span>Consultants usually type <span class="tcode">OBYC</span> directly instead of walking the SPRO tree; <span class="tcode">OMWB</span> and <span class="tcode">OBYC</span> edit the same table T030. For the FI document, you can also start from <span class="tcode">FB03</span> and use the document environment (original document) to jump back to the material document.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>End-to-End Business Process</h2>
+
+    <p>How SAP derives an account at runtime, step by step, for every posting line:</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["User posts MIGO or MIRO"] --> B["Read movement type and indicators"]
+  B --> C["Find value string (OMJJ)"]
+  C --> D["Find transaction keys and modifiers (OMWN)"]
+  D --> E["Plant to company code to chart of accounts"]
+  E --> F["Plant to valuation grouping code (OMWD)"]
+  F --> G["Material to valuation class (MBEW)"]
+  G --> H{"Entry found in OBYC?"}
+  H -->|Yes| I["Build FI line with posting key"]
+  H -->|No| J["Error: account determination not possible"]
+  I --> K["Post material doc and journal entry"]
+  K --> L["CO line if cost element"]
+</pre>
+      <div class="diagram-caption">Figure 3: Runtime account determination logic.</div>
+    </div>
+
+    <p>The business flow in which account determination fires:</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["PO 4500000101"] --> B["GR 101: BSX / WRX"]
+  B --> C["Invoice MIRO: WRX / Vendor / PRD"]
+  B --> D["Issue 201 or 261: GBB-VBR / BSX"]
+  B --> E["Transfer 301: BSX / BSX"]
+  B --> F["Scrap 551: GBB-VNG / BSX"]
+  B --> G["Count 701: BSX / GBB-INV"]
+  C --> H["Payment F110: Vendor / Bank"]
+</pre>
+      <div class="diagram-caption">Figure 4: Postings across the material's life cycle.</div>
+    </div>
+
+    <table>
+      <thead><tr><th>Step</th><th>Business activity</th><th>T-code</th><th>Responsible department</th><th>Document generated</th><th>Next activity</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Design account mapping with finance</td><td>(workshop)</td><td>MM + FI consultants, finance controller</td><td>Account determination design document</td><td>Create G/L accounts</td></tr>
+        <tr><td>2</td><td>Create G/L accounts</td><td><span class="tcode">FS00</span></td><td>FI / GL team</td><td>G/L master records</td><td>Configure OBYC</td></tr>
+        <tr><td>3</td><td>Configure valuation and OBYC</td><td><span class="tcode">OMSK</span>, <span class="tcode">OMWD</span>, <span class="tcode">OBYC</span></td><td>MM consultant</td><td>Customizing transport</td><td>Simulate</td></tr>
+        <tr><td>4</td><td>Simulate and test</td><td><span class="tcode">OMWB</span>, <span class="tcode">MIGO</span></td><td>MM consultant, key user</td><td>Test material/FI docs in QA</td><td>Create PO</td></tr>
+        <tr><td>5</td><td>Purchase order</td><td><span class="tcode">ME21N</span></td><td>Procurement</td><td>PO 4500000101 (no FI doc)</td><td>Goods receipt</td></tr>
+        <tr><td>6</td><td>Goods receipt</td><td><span class="tcode">MIGO</span> 101</td><td>Stores</td><td>Mat. doc 5000000101 + journal entry</td><td>Invoice</td></tr>
+        <tr><td>7</td><td>Invoice verification</td><td><span class="tcode">MIRO</span></td><td>Accounts payable</td><td>Invoice 5105600101 + journal entry</td><td>Payment</td></tr>
+        <tr><td>8</td><td>Goods issue / scrap / transfer</td><td><span class="tcode">MIGO</span> 201/261/551/301</td><td>Stores, production</td><td>Mat. doc + journal entry (+ CO line)</td><td>Month-end</td></tr>
+        <tr><td>9</td><td>Month-end reconciliation</td><td><span class="tcode">MB5L</span>, <span class="tcode">MB5S</span>, <span class="tcode">MR11</span></td><td>Finance + MM</td><td>Reconciliation report, GR/IR clearing doc</td><td>Period close (MMPV)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-Time Industry Scenario</h2>
+
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Company</div><div class="v">ABC Manufacturing Pvt. Ltd.</div></div>
+      <div class="data-card"><div class="k">Company code</div><div class="v">1000 · INR · YCOA</div></div>
+      <div class="data-card"><div class="k">Plants</div><div class="v">1000 Pune · 1100 Chennai</div></div>
+      <div class="data-card"><div class="k">Grouping code</div><div class="v">0001 (both plants)</div></div>
+      <div class="data-card"><div class="k">Material</div><div class="v">RAW001 Steel Sheet · ROH · 3000</div></div>
+      <div class="data-card"><div class="k">Vendor</div><div class="v">300000 Steel Suppliers Ltd.</div></div>
+      <div class="data-card"><div class="k">PO</div><div class="v">4500000101 · 1,000 KG @ INR 100</div></div>
+      <div class="data-card"><div class="k">Cost center</div><div class="v">CC1000 Production</div></div>
+    </div>
+
+    <h3>1. Business requirement</h3>
+    <p>Finance wants: raw material stock on 13100000; consumption to production on 51100000; scrap separately on 52000000 so the plant head sees scrap cost monthly; physical inventory differences on 53100000; initial stock migration against a clearing account 19900000 that must be zero after cutover; price differences on 52500000 (example). Both plants share accounts. Spare parts issued to maintenance must go to a separate consumption account 51400000 (example).</p>
+
+    <h3>2. What procurement and stores do</h3>
+    <p>They raise POs for RAW001 and SPR01, post GRs, issue material to production and cost centers, and scrap damaged sheets. They do not choose accounts; they only choose the correct <strong>movement type</strong> and <strong>account assignment</strong>.</p>
+
+    <h3>3. What the consultant configures</h3>
+    <table>
+      <thead><tr><th>Key</th><th>Grouping</th><th>Modifier</th><th>Val. class</th><th>G/L (example)</th></tr></thead>
+      <tbody>
+        <tr><td>BSX</td><td>0001</td><td>-</td><td>3000</td><td>13100000 Inventory raw material</td></tr>
+        <tr><td>BSX</td><td>0001</td><td>-</td><td>3040</td><td>13400000 Inventory spares</td></tr>
+        <tr><td>WRX</td><td>-</td><td>-</td><td>-</td><td>21100000 GR/IR clearing</td></tr>
+        <tr><td>GBB</td><td>0001</td><td>VBR</td><td>3000</td><td>51100000 Consumption raw material</td></tr>
+        <tr><td>GBB</td><td>0001</td><td>VBR</td><td>3040</td><td>51400000 Consumption spares</td></tr>
+        <tr><td>GBB</td><td>0001</td><td>VNG</td><td>3000</td><td>52000000 Scrap expense</td></tr>
+        <tr><td>GBB</td><td>0001</td><td>INV</td><td>3000</td><td>53100000 Inventory differences</td></tr>
+        <tr><td>GBB</td><td>0001</td><td>BSA</td><td>3000</td><td>19900000 Stock migration clearing</td></tr>
+        <tr><td>GBB</td><td>0001</td><td>ZOB</td><td>3000</td><td>19910000 GR without PO clearing</td></tr>
+        <tr><td>PRD</td><td>0001</td><td>-</td><td>3000</td><td>52500000 Price differences</td></tr>
+        <tr><td>KDM</td><td>0001</td><td>-</td><td>3000</td><td>52600000 Exchange rate differences</td></tr>
+        <tr><td>UMB</td><td>0001</td><td>-</td><td>3000</td><td>52700000 Revaluation gain/loss</td></tr>
+      </tbody>
+    </table>
+    <p>Rules for WRX: no valuation class, no modifier (one GR/IR account). Rules for GBB: general modification + valuation modif. + valuation class. Consumption accounts 51100000, 51400000, 52000000, 53100000 are cost elements (category 1, primary costs). Default cost center for 53100000 = CC1000 via OKB9 so physical inventory postings do not stop.</p>
+
+    <h3>4. How the end user executes and 5. expected accounting entries</h3>
+    <p>Assume RAW001 starts with zero stock in plant 1000. GST lines are omitted to focus on MM account determination.</p>
+
+    <h4>A. MIGO 101: GR to stock, V-price material (MAP)</h4>
+    <p>Material doc 5000000101. 1,000 KG at PO price 100.</p>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>Key</th><th>G/L</th><th>Amount INR</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>BSX</td><td>13100000 Inventory raw material</td><td>100,000</td></tr>
+        <tr><td>Cr</td><td>WRX</td><td>21100000 GR/IR clearing</td><td>100,000</td></tr>
+      </tbody>
+    </table>
+
+    <h4>B. MIGO 101: GR to stock, S-price material (standard price 95)</h4>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>Key</th><th>G/L</th><th>Amount INR</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>BSX</td><td>13100000 Inventory raw material</td><td>95,000</td></tr>
+        <tr><td>Dr</td><td>PRD</td><td>52500000 Price differences</td><td>5,000</td></tr>
+        <tr><td>Cr</td><td>WRX</td><td>21100000 GR/IR clearing</td><td>100,000</td></tr>
+      </tbody>
+    </table>
+    <p>Stock is always valued at standard price; GR/IR always at PO price. The gap goes to PRD.</p>
+
+    <h4>C. MIGO 101: GR for PO with account assignment K (cost center CC1000)</h4>
+    <p>PO item for SPR01, account assignment K, G/L 51400000 proposed via GBB-VBR (OME9 modifier), 10 EA at 500. GR is valuated (standard setting for K).</p>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>Key</th><th>G/L</th><th>Amount INR</th><th>CO object</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>KBS (G/L from PO)</td><td>51400000 Consumption spares</td><td>5,000</td><td>CC1000</td></tr>
+        <tr><td>Cr</td><td>WRX</td><td>21100000 GR/IR clearing</td><td>5,000</td><td></td></tr>
+      </tbody>
+    </table>
+    <p>No BSX: the material never enters valuated stock. KBS is only a marker key ("account-assigned purchase order"); the account itself comes from the PO account assignment, not from an OBYC entry.</p>
+
+    <h4>D. MIGO 201: GI to cost center</h4>
+    <p>200 KG issued to CC1000 at MAP 100. Material doc 5000000102.</p>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>Key</th><th>G/L</th><th>Amount INR</th><th>CO object</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>GBB-VBR</td><td>51100000 Consumption raw material</td><td>20,000</td><td>CC1000</td></tr>
+        <tr><td>Cr</td><td>BSX</td><td>13100000 Inventory raw material</td><td>20,000</td><td></td></tr>
+      </tbody>
+    </table>
+
+    <h4>E. MIGO 261: GI to production order</h4>
+    <p>300 KG issued to production order for FG100.</p>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>Key</th><th>G/L</th><th>Amount INR</th><th>CO object</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>GBB-VBR</td><td>51100000 Consumption raw material</td><td>30,000</td><td>Production order</td></tr>
+        <tr><td>Cr</td><td>BSX</td><td>13100000 Inventory raw material</td><td>30,000</td><td></td></tr>
+      </tbody>
+    </table>
+
+    <h4>F. MIGO 551: Scrapping</h4>
+    <p>50 KG of damaged sheet scrapped, reason for movement 0001, cost center CC1000.</p>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>Key</th><th>G/L</th><th>Amount INR</th><th>CO object</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>GBB-VNG</td><td>52000000 Scrap expense</td><td>5,000</td><td>CC1000</td></tr>
+        <tr><td>Cr</td><td>BSX</td><td>13100000 Inventory raw material</td><td>5,000</td><td></td></tr>
+      </tbody>
+    </table>
+
+    <h4>G. MIGO 301: Plant-to-plant transfer 1000 → 1100 (one step)</h4>
+    <p>100 KG at issuing plant MAP 100. Both plants use grouping code 0001, so the same G/L appears twice, but with different plant (valuation area) and profit center where applicable.</p>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>Key</th><th>G/L</th><th>Plant</th><th>Amount INR</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>BSX</td><td>13100000</td><td>1100</td><td>10,000</td></tr>
+        <tr><td>Cr</td><td>BSX</td><td>13100000</td><td>1000</td><td>10,000</td></tr>
+      </tbody>
+    </table>
+    <p>If plant 1100 values RAW001 at a <strong>standard price</strong> of 98, the receipt is Dr BSX 9,800 and the difference 200 posts to <strong>AUM</strong> (expense/revenue from stock transfer). A 311 (storage location to storage location in the same plant) creates <strong>no</strong> accounting document because the valuation area does not change.</p>
+
+    <h4>H. MIRO: invoice with price variance</h4>
+    <p>Vendor 300000 invoices 1,000 KG at INR 105 (PO price 100). Invoice doc 5105600101. Tolerances allow the posting.</p>
+    <p><strong>H1. V-price material, all 1,000 KG still in stock:</strong></p>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>Key</th><th>G/L</th><th>Amount INR</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>WRX</td><td>21100000 GR/IR clearing</td><td>100,000</td></tr>
+        <tr><td>Dr</td><td>BSX</td><td>13100000 Inventory raw material</td><td>5,000</td></tr>
+        <tr><td>Cr</td><td>Vendor (reconciliation)</td><td>21000000 Vendor reconciliation (300000)</td><td>105,000</td></tr>
+      </tbody>
+    </table>
+    <p>MAP becomes 105. <strong>H2. V-price, only 400 KG left in stock</strong> (600 KG already consumed): the difference is split in proportion: Dr BSX 2,000 (400 × 5) and Dr PRD 3,000 (600 × 5). MAP of remaining stock rises; consumed quantity's difference goes to price differences (in S/4HANA with Material Ledger, it can later be rolled up via actual costing if active).</p>
+    <p><strong>H3. S-price material (standard 95), GR posted as in B:</strong></p>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>Key</th><th>G/L</th><th>Amount INR</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>WRX</td><td>21100000 GR/IR clearing</td><td>100,000</td></tr>
+        <tr><td>Dr</td><td>PRD</td><td>52500000 Price differences</td><td>5,000</td></tr>
+        <tr><td>Cr</td><td>Vendor</td><td>21000000 Vendor reconciliation (300000)</td><td>105,000</td></tr>
+      </tbody>
+    </table>
+    <p>Standard price stock never changes on invoice. All variance goes to PRD.</p>
+
+    <h4>I. Other common movements (summary)</h4>
+    <table>
+      <thead><tr><th>Movement</th><th>Debit</th><th>Credit</th></tr></thead>
+      <tbody>
+        <tr><td>561 Initial stock entry</td><td>BSX 13100000</td><td>GBB-BSA 19900000</td></tr>
+        <tr><td>501 GR without PO</td><td>BSX 13100000</td><td>GBB-ZOB 19910000</td></tr>
+        <tr><td>701 Inventory gain</td><td>BSX 13100000</td><td>GBB-INV 53100000</td></tr>
+        <tr><td>702 Inventory loss</td><td>GBB-INV 53100000</td><td>BSX 13100000</td></tr>
+        <tr><td>101 GR from production order (FG100)</td><td>BSX 13600000</td><td>GBB-AUF 55000000</td></tr>
+        <tr><td>601 Delivery GI (FG100)</td><td>GBB-VAX/VAY 54000000 COGS</td><td>BSX 13600000</td></tr>
+        <tr><td>122 Return to vendor</td><td>WRX 21100000</td><td>BSX 13100000 (plus PRD for S-price)</td></tr>
+        <tr><td>411 K Consignment to own stock</td><td>BSX 13100000</td><td>KON consignment payable</td></tr>
+        <tr><td>MR21 price change (S-price, stock exists)</td><td>BSX or UMB</td><td>UMB or BSX</td></tr>
+      </tbody>
+    </table>
+
+    <h3>6. How to validate</h3>
+    <ol class="steps">
+      <li><strong>Simulate</strong> OMWB simulation for plant 1000/1100, valuation class 3000 and 3040, movements 101, 201, 261, 301, 551, 561, 701, 702 and Invoice Verification. No missing accounts.</li>
+      <li><strong>Post in QA</strong> Execute each scenario A to H; open FI documents from MIGO Doc. info and MIRO (FB03).</li>
+      <li><strong>Check CO</strong> Consumption lines show CC1000 or the order (KSB1 / Fiori "Cost Centers - Actuals").</li>
+      <li><strong>Reconcile</strong> MB5L: stock value per valuation class equals the G/L balance of 13100000 / 13400000.</li>
+      <li><strong>GR/IR</strong> MB5S shows zero balance for PO 4500000101 after MIRO.</li>
+    </ol>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Integration with Other SAP Modules</h2>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  MM["MM: MIGO / MIRO"] --> OBYC["OBYC account determination"]
+  OBYC --> FI["FI: Universal Journal ACDOCA"]
+  FI --> CO["CO: cost center, order"]
+  PP["PP: 261 / 101 order"] --> OBYC
+  SD["SD: 601 delivery GI"] --> OBYC
+  QM["QM: 321 / 333 / 553"] --> OBYC
+  ML["Material Ledger"] --> FI
+  SDR["SD revenue (VKOA)"] --> FI
+</pre>
+      <div class="diagram-caption">Figure 5: OBYC is the bridge from logistics to finance. SD revenue uses its own account determination.</div>
+    </div>
+
+    <table>
+      <thead><tr><th>Module</th><th>Trigger</th><th>SAP activity</th><th>Accounting / document impact</th><th>Business result</th></tr></thead>
+      <tbody>
+        <tr><td>FI</td><td>Any valuated goods movement or invoice</td><td>OBYC lookup</td><td>Journal entry in ACDOCA: BSX, WRX, GBB, PRD lines</td><td>Real-time balance sheet and P&amp;L</td></tr>
+        <tr><td>CO</td><td>GBB line on a cost element</td><td>CO object taken from MIGO entry or OKB9 default</td><td>Actual cost on CC1000 / order</td><td>Cost center reports, product costing</td></tr>
+        <tr><td>PP</td><td>261 component issue, 101 order receipt, settlement</td><td>GBB-VBR, GBB-AUF, PRD-PRF</td><td>Order debited with components, credited with output; variances to PRF</td><td>Production cost and variance analysis</td></tr>
+        <tr><td>SD</td><td>Post goods issue 601</td><td>GBB-VAX / VAY</td><td>COGS debit, inventory credit (revenue posted later by billing via VKOA)</td><td>Gross margin per product</td></tr>
+        <tr><td>QM</td><td>Usage decision: scrap from QI (553), sample (333)</td><td>GBB-VNG, GBB-VQP</td><td>Scrap/sample expense</td><td>Quality cost visibility</td></tr>
+        <tr><td>CO-PC / ML</td><td>Standard cost release, price change MR21, actual costing</td><td>BSX, UMB, PRD/PRY</td><td>Revaluation of stock, variance distribution</td><td>Accurate inventory valuation</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Error Handling &amp; Troubleshooting</h2>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Posting fails or wrong G/L"] --> B{"Error mentions account determination?"}
+  B -->|Yes| C["Read entry: COA, key, grouping, modifier, class"]
+  C --> D{"Valuation class correct in MM03?"}
+  D -->|No| E["Fix material master"]
+  D -->|Yes| F["Maintain OBYC entry"]
+  B -->|No| G{"Error mentions CO object?"}
+  G -->|Yes| H["Enter cost center or set OKB9"]
+  G -->|No| I{"G/L exists in company code?"}
+  I -->|No| J["Create in FS00"]
+  I -->|Yes| K["Check field status and period"]
+</pre>
+      <div class="diagram-caption">Figure 6: Troubleshooting decision tree.</div>
+    </div>
+
+    <h3>Error 1: Account determination not possible</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Account determination for entry YCOA GBB 0001 VNG 3000 not possible</td></tr>
+        <tr><td>Message number</td><td>M8 147</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>No OBYC entry for GBB with modifier VNG and valuation class 3000 under grouping 0001.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why did 551 fail? No account found. → Why? OBYC GBB has VBR and INV but not VNG. → Why? Scrapping was not in the original scope. → Why? Business process list missed scrap. → Why? No movement-type-by-movement-type simulation in the test plan.</td></tr>
+        <tr><td>Resolution</td><td>Agree the scrap G/L with finance (52000000), create it in FS00 if needed, add OBYC GBB 0001 VNG 3000 → 52000000, transport.</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OBYC</span>, <span class="tcode">OMWB</span>, <span class="tcode">FS00</span></td></tr>
+        <tr><td>Validation</td><td>OMWB simulation for 551 shows 52000000; re-post 551.</td></tr>
+        <tr><td>Prevention</td><td>Simulate every used movement type × valuation class combination before go-live; maintain a coverage matrix.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Read the message like a key</span>The text lists the key fields in order: chart of accounts · transaction key · valuation grouping code · modifier · valuation class. Blank positions mean that field is not used or empty. The same pattern appears for any key (BSX, PRD, FR1...).</div>
+
+    <h3>Error 2: Account requires a CO object</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Account 53100000 requires an assignment to a CO object</td></tr>
+        <tr><td>Message number</td><td>KI 235</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span> / <span class="badge enduser">Transaction data</span></td></tr>
+        <tr><td>Root cause</td><td>Inventory difference posting (MI07, 701/702) or a movement without a cost center hits a cost-element account, and no default cost center exists.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why did MI07 fail? 53100000 needs a CO object. → Why? It is a primary cost element. → Why? Physical inventory has no cost center entry field. → Why? OKB9 default was not maintained. → Why? CO team was not involved in MM testing.</td></tr>
+        <tr><td>Resolution</td><td>Maintain OKB9: company code 1000, account 53100000 → cost center CC1000 (or per plant/valuation area). For manual issues, train users to enter the cost center.</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OKB9</span>, <span class="tcode">MI07</span></td></tr>
+        <tr><td>Validation</td><td>Re-post MI07; CO line shows CC1000.</td></tr>
+        <tr><td>Prevention</td><td>Include CO in integration test; list all GBB accounts that are cost elements and decide their default CO object. Business impact: defaults post costs to one cost center, so agree ownership with controlling.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 3: Valuation class not allowed for the material type</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Valuation class 7920 not allowed for material type ROH (text may vary by release; read the long text)</td></tr>
+        <tr><td>Message number</td><td>Not stated here; check the message long text in your system</td></tr>
+        <tr><td>Category</td><td><span class="badge md">Master data</span> / <span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>The valuation class belongs to a different account category reference than the material type.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why can't the user save? Class rejected. → Why? 7920 linked to the finished goods reference. → Why? User copied the value from an FG material. → Why? No guidance in the material creation form. → Why? Master data governance did not include valuation class rules.</td></tr>
+        <tr><td>Resolution</td><td>Use 3000 for ROH. Only if the business genuinely needs a new class, add it in OMSK under reference 0001 and maintain OBYC for all keys.</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">MM01</span>, <span class="tcode">OMSK</span></td></tr>
+        <tr><td>Validation</td><td>MM01 accepts the class; OMWB simulation for the material is complete.</td></tr>
+        <tr><td>Prevention</td><td>Material request form with allowed classes per type; MDG/derivation rules.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 4: G/L account not created in company code</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Account 52500000 does not exist in company code 1000 (similar "account not defined in company code" texts)</td></tr>
+        <tr><td>Message number</td><td>FI message class; number varies by context, check long text</td></tr>
+        <tr><td>Category</td><td><span class="badge md">Master data</span> / <span class="badge enduser">Integration</span></td></tr>
+        <tr><td>Root cause</td><td>OBYC points to an account that exists only at chart-of-accounts level, not in company code 1000 (or 2000).</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why did MIRO fail? PRD account missing in company code. → Why? Created only in COA segment. → Why? New company code 2000 copied without accounts. → Why? GL extension list was incomplete. → Why? OBYC was not cross-checked with FS00 per company code.</td></tr>
+        <tr><td>Resolution</td><td>Extend the account to company code in FS00 (or mass extension via the FI tools your client uses).</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">FS00</span></td></tr>
+        <tr><td>Validation</td><td>FS00 shows the company code segment; re-simulate in MIRO.</td></tr>
+        <tr><td>Prevention</td><td>For every new company code, run OMWB simulation for its plants.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 5: Posting goes to the wrong account (no error message)</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>None. Finance reports scrap cost inside raw material consumption.</td></tr>
+        <tr><td>Message number</td><td>Not applicable</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>A custom movement type Z51 was copied from 201 instead of 551, so OMWN gives it modifier VBR.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why is scrap in 51100000? Z51 uses VBR. → Why? Copied from 201. → Why? Developer chose the closest "issue" movement. → Why? No design review of account grouping. → Why? Movement type changes not part of FI sign-off.</td></tr>
+        <tr><td>Resolution</td><td>Change OMWN for Z51 to modifier VNG (or recreate Z51 from 551). Repost past documents by reversal and re-entry, or let finance reclassify with a manual journal (business impact: period figures change; agree with controller).</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMWN</span>, <span class="tcode">OMJJ</span></td></tr>
+        <tr><td>Validation</td><td>New Z51 posting hits 52000000.</td></tr>
+        <tr><td>Prevention</td><td>Every custom movement type gets an account determination review and OMWB simulation.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 6: Stock G/L does not match stock value</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>None. MB5L shows a difference between stock value and G/L 13100000.</td></tr>
+        <tr><td>Message number</td><td>Not applicable</td></tr>
+        <tr><td>Category</td><td><span class="badge md">Master data</span> / <span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>Manual FI journal posted into 13100000 because "Post automatically only" was not set; or OBYC BSX changed while stock existed.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why mismatch? Non-MM posting in the inventory account. → Why? The account allowed manual posting. → Why? FS00 flag not set. → Why? GL template incomplete. → Why? No MM review of the GL design.</td></tr>
+        <tr><td>Resolution</td><td>Reverse the manual journal, set "Post automatically only" in FS00. Never change a BSX account while stock exists without moving the balance (business impact: balance sheet split across two accounts).</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">MB5L</span>, <span class="tcode">FS00</span>, <span class="tcode">FB08</span></td></tr>
+        <tr><td>Validation</td><td>MB5L difference zero.</td></tr>
+        <tr><td>Prevention</td><td>Monthly MB5L reconciliation; auto-post flag on BSX, WRX, PRD (if desired) accounts.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>Consultant-Level Knowledge</h2>
+
+    <h3>Your responsibilities on this topic</h3>
+    <ul>
+      <li>Own the MM side of the account determination design together with the FI consultant (FI owns the G/L, MM owns the mapping logic).</li>
+      <li>Decide valuation level, grouping codes, valuation classes per material type and the modifiers for custom movement types.</li>
+      <li>Maintain OBYC, simulate, and prove coverage with test evidence.</li>
+      <li>Support month-end reconciliation (MB5L, GR/IR) and explain every MM posting to auditors.</li>
+    </ul>
+
+    <h3>Requirement gathering: questions to ask the client</h3>
+    <ol>
+      <li>Do all plants share one chart of accounts and the same inventory accounts, or does any plant need separate accounts?</li>
+      <li>Which material categories must finance see separately on the balance sheet (raw, packaging, spares, semi-finished, finished, trading)?</li>
+      <li>Should consumption be split by material category, by movement reason (scrap, sample, inventory difference) or both?</li>
+      <li>Standard price or moving average price per material type? Who analyses price differences?</li>
+      <li>Is purchase account management a legal requirement in your country?</li>
+      <li>How should initial stock be migrated, and which clearing account must be zero after cutover?</li>
+      <li>Which cost center should receive inventory differences and other postings without a user-entered cost center?</li>
+      <li>Do you need separate accounts for spares issued to maintenance orders versus cost centers?</li>
+      <li>How are freight and customs accrued (one clearing account or separate)?</li>
+    </ol>
+
+    <h3>AS-IS vs TO-BE</h3>
+    <table>
+      <thead><tr><th>Area</th><th>AS-IS (legacy)</th><th>TO-BE (S/4HANA)</th></tr></thead>
+      <tbody>
+        <tr><td>Stock valuation</td><td>Monthly stock statement from warehouse Excel, finance books one journal</td><td>Real-time BSX postings per movement</td></tr>
+        <tr><td>Scrap</td><td>Hidden in consumption</td><td>Separate GBB-VNG account with cost center and reason</td></tr>
+        <tr><td>GR/IR</td><td>No accrual; liabilities booked on invoice</td><td>GR/IR clearing at GR, cleared by MIRO, monitored via MB5S</td></tr>
+        <tr><td>Price variance</td><td>Not tracked</td><td>PRD account per valuation class, ML for actual costing if needed</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Fit-gap</h3>
+    <table>
+      <thead><tr><th>Requirement</th><th>Fit / Gap</th><th>Solution</th></tr></thead>
+      <tbody>
+        <tr><td>Separate accounts per material category</td><td>Fit</td><td>Valuation classes per material type</td></tr>
+        <tr><td>Scrap separately from consumption</td><td>Fit</td><td>GBB-VNG</td></tr>
+        <tr><td>Different consumption account for capex trials issued to cost center</td><td>Fit (config)</td><td>Custom movement type copied from 201 with a custom modifier in OMWN</td></tr>
+        <tr><td>Different G/L by storage location</td><td>Gap</td><td>Not standard (storage location is not an OBYC key). Options: separate valuation class / grouping is not possible per storage location; use reporting or an enhancement (BAdI/exit for account determination) only with strong justification</td></tr>
+        <tr><td>Different G/L by vendor</td><td>Gap</td><td>Not an OBYC key. Use reporting by vendor or enhancement; normally rejected as design</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Configuration documentation</h3>
+    <p>Maintain an "Account Determination Matrix" workbook: rows = transaction key + modifier, columns = valuation class, cells = G/L, plus OMWN changes, OME9 modifiers, OKB9 defaults and test evidence references. Finance signs off this matrix.</p>
+
+    <h3>Functional specification (RICEFW)</h3>
+    <p>Usually none is needed. An FS is needed only for: (E) account determination enhancement for a non-standard key such as storage location; (R) custom reconciliation report stock vs G/L by valuation class if MB5L is not sufficient; (C) migration of initial stock using 561 with BSA clearing via Migration Cockpit (standard object, no FS normally).</p>
+
+    <h3>Unit and integration test cases</h3>
+    <table>
+      <thead><tr><th>ID</th><th>Test</th><th>Expected result</th></tr></thead>
+      <tbody>
+        <tr><td>AD-01</td><td>101 for RAW001 (V) 1,000 KG @ 100</td><td>Dr 13100000 100,000 / Cr 21100000 100,000</td></tr>
+        <tr><td>AD-02</td><td>101 for S-price material std 95</td><td>Dr BSX 95,000, Dr PRD 5,000, Cr WRX 100,000</td></tr>
+        <tr><td>AD-03</td><td>201 to CC1000</td><td>Dr 51100000 (CC1000) / Cr 13100000</td></tr>
+        <tr><td>AD-04</td><td>261 to production order</td><td>Dr 51100000 (order) / Cr 13100000</td></tr>
+        <tr><td>AD-05</td><td>551 with reason</td><td>Dr 52000000 (CC1000) / Cr 13100000</td></tr>
+        <tr><td>AD-06</td><td>301 from 1000 to 1100</td><td>Dr/Cr 13100000 with different plants</td></tr>
+        <tr><td>AD-07</td><td>MIRO at 105 (V, full stock)</td><td>Dr WRX 100,000, Dr BSX 5,000, Cr vendor 105,000</td></tr>
+        <tr><td>AD-08</td><td>MI07 inventory loss</td><td>Dr 53100000 (CC1000 via OKB9) / Cr 13100000</td></tr>
+        <tr><td>AD-09</td><td>561 migration</td><td>Dr 13100000 / Cr 19900000; 19900000 nets to zero with FI migration</td></tr>
+        <tr><td>AD-10</td><td>601 delivery of FG100</td><td>Dr COGS / Cr 13600000</td></tr>
+      </tbody>
+    </table>
+
+    <h3>UAT and defects</h3>
+    <p>In UAT, finance users check postings, not just "no error". Typical defects: wrong modifier for custom movement types, missing CO defaults, missing company code extension of new G/Ls, price difference account not split per category as expected.</p>
+
+    <h3>Transports</h3>
+    <p>OBYC, OMWD, OMSK, OMWN and OME9 are client-dependent customizing and travel in customizing requests. G/L master data (FS00) is master data, created per system (or via ALE/migration), so make sure the G/Ls exist in QA/PRD <strong>before</strong> the OBYC transport is used.</p>
+
+    <h3>Cutover and go-live</h3>
+    <ul>
+      <li>Load G/L accounts → import OBYC transport → OMWB simulation in PRD for all plants.</li>
+      <li>Migrate stock with 561 (BSA clearing); finance migrates G/L balances against the same clearing; clearing must be zero.</li>
+      <li>Reconcile MB5L stock value with 13100000 etc. on day one.</li>
+    </ul>
+
+    <h3>Production support</h3>
+    <ul>
+      <li>Tickets "account determination not possible": read the key from the message, add OBYC entry via transport (never directly in PRD unless the client's emergency process allows it).</li>
+      <li>Wrong account postings: correct configuration first, then agree a correction approach with finance (reversal/repost or reclassification).</li>
+      <li>Month-end: support GR/IR analysis (MB5S, MR11) and price difference explanations.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Practical Assessment</h2>
+
+    <h3>Beginner</h3>
+    <details class="qa"><summary>B1. What are the key fields SAP uses to find a G/L account in MM account determination?</summary><div class="answer"><p>Chart of accounts (from company code), valuation grouping code (from valuation area via OMWD), transaction key (from the movement type's value string), account modifier (from OMWN) and valuation class (from the material master). Which of these are actually used depends on the Rules set for each key in OBYC.</p></div></details>
+    <details class="qa"><summary>B2. What is BSX, WRX and GBB?</summary><div class="answer"><p>BSX = inventory posting (stock account). WRX = GR/IR clearing. GBB = offsetting entry for inventory posting (consumption, scrap, initial stock, inventory differences, etc.), split by account modifiers.</p></div></details>
+    <details class="qa"><summary>B3. What is a valuation class and where is it maintained?</summary><div class="answer"><p>A key in the material master Accounting 1 view (per valuation area) that groups materials with the same G/L accounts. Defined in OMSK and linked to material types through the account category reference.</p></div></details>
+    <details class="qa"><summary>B4. What is the purpose of the valuation grouping code?</summary><div class="answer"><p>To group valuation areas (plants) that use the same accounts so OBYC is maintained once for the group. Activated in OMWM, assigned in OMWD.</p></div></details>
+    <details class="qa"><summary>B5. Which modifier is used for scrapping and which for consumption to a cost center?</summary><div class="answer"><p>Scrapping (551/553/555): GBB-VNG. Consumption to cost center or order (201/261): GBB-VBR.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>S1. The client wants scrap of spare parts to post to a different account from scrap of raw materials. How?</summary><div class="answer"><p>Spares (ERSA) and raw materials (ROH) already have different valuation classes (3040 vs 3000). Maintain GBB-VNG-3040 → spare scrap account and GBB-VNG-3000 → raw scrap account. No new modifier needed.</p></div></details>
+    <details class="qa"><summary>S2. Plant 1100 must post its inventory to a different G/L than plant 1000. What do you do?</summary><div class="answer"><p>Assign plant 1100 to a new valuation grouping code (e.g. 0002) in OMWD and maintain the complete OBYC set for 0002 (BSX and every key whose rule uses the grouping code). Do this before stock exists, or move the stock balance in FI at the change date.</p></div></details>
+    <details class="qa"><summary>S3. Invoice price is higher than PO price for a moving-average material, but half the stock is already consumed. What is posted?</summary><div class="answer"><p>The difference is split in proportion: the share relating to quantity still in stock goes to BSX (raising MAP), the share relating to consumed quantity goes to PRD. GR/IR is debited at PO value, vendor credited at invoice value.</p></div></details>
+    <details class="qa"><summary>S4. A custom movement type Z01 "Issue for R&amp;D" must hit an R&amp;D consumption account. How?</summary><div class="answer"><p>Copy 201 to Z01 in OMJJ (keeps value string WA01). In OMWN, change the GBB modifier for Z01 from VBR to a custom modifier such as ZRD. In OBYC GBB, add ZRD with valuation classes → R&amp;D account. Simulate and test.</p></div></details>
+    <details class="qa"><summary>S5. Why does 311 not create an accounting document but 301 does?</summary><div class="answer"><p>311 moves stock between storage locations of the same plant, so the valuation area and value do not change. 301 moves stock between plants (valuation areas), so the value leaves one valuation area and enters another, even if the G/L is the same.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>T1. User gets "Account determination for entry YCOA BSX 0002 3000 not possible". What do you check?</summary><div class="answer"><p>Grouping code 0002 has no BSX entry for class 3000. Check OMWD: is the plant meant to be in 0002? If yes, maintain BSX for 0002; if not, correct OMWD. Then simulate in OMWB.</p></div></details>
+    <details class="qa"><summary>T2. MI07 fails: account requires a CO object. Fix?</summary><div class="answer"><p>Maintain a default cost center for the inventory difference account in OKB9 (message KI 235 context). Agree the cost center with controlling.</p></div></details>
+    <details class="qa"><summary>T3. MB5L shows a difference between stock value and G/L. Possible causes?</summary><div class="answer"><p>Manual FI postings to the stock account (missing "post automatically only"), OBYC BSX changed while stock existed, or postings in a different period than the stock (check period and date). Reverse manual entries and fix master data.</p></div></details>
+
+    <h3>Configuration</h3>
+    <details class="qa"><summary>C1. List the configuration steps for account determination in order.</summary><div class="answer"><p>OX14 valuation level → OMWM activate grouping code → OMWD assign plants → OMSK account category references, valuation classes, material type link (also OMS2) → OMJJ value strings (standard) → OMWN account modifiers (custom movements) → OBYC/OMWB G/L accounts, rules, posting keys → OME9 modifier for account-assigned POs → OKB9 defaults → simulation.</p></div></details>
+    <details class="qa"><summary>C2. What do the "Rules" in OBYC control?</summary><div class="answer"><p>Which key fields are used for that transaction key: debit/credit split, general modification (account modifier), valuation modification (grouping code) and valuation class. Changing rules deletes/changes the account table structure for that key, so do it only before entries exist.</p></div></details>
+
+    <h3>Real-time client scenario</h3>
+    <details class="qa"><summary>R1. Finance says: "We cannot explain the balance on GR/IR and price differences are too high for steel". Walk through your approach.</summary><div class="answer"><p>1) Run MB5S for GR/IR by PO; separate "GR not invoiced" from "invoiced not received". 2) Check if steel is S-price; if so, all PO vs standard differences hit PRD. Compare standard price with current PO prices; propose a standard cost update or switch to V price after impact analysis. 3) Check MIRO invoices for quantity variances against GR. 4) Use MR11 for old GR/IR differences after agreement with finance (posts to the GR/IR clearing difference account). 5) Confirm OBYC PRD is per valuation class so steel variances are visible separately. 6) Document and set up a monthly review.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">C-G-T-M-V</div>
+      <p><strong>"Can Good Teams Make Value"</strong> = Chart of accounts · Grouping code · Transaction key · Modifier · Valuation class. The five fields of the OBYC key.</p>
+      <p><strong>One-line trick:</strong> BSX = <em>B</em>alance <em>S</em>heet stock; WRX = <em>W</em>aiting <em>R</em>eceipt (GR/IR); GBB = <em>G</em>oes <em>B</em>eyond <em>B</em>alance sheet (the other side); PRD = <em>PR</em>ice <em>D</em>ifference.</p>
+      <p><strong>Modifier trick:</strong> V-B-R = "Verbrauch" (German for consumption), V-N-G = "Vernichtung" (destruction/scrap), INV = inventory difference, BSA = "Bestandsaufnahme" (initial stock), ZOB = "Zugang Ohne Bestellung" (receipt without PO), ZOF = "Zugang Ohne Fertigungsauftrag" (receipt without production order).</p>
+      <p><strong>Analogy:</strong> OBYC is a postal sorting office. The address has five lines (C-G-T-M-V). If one line is missing, the letter (posting) is returned to sender: "account determination not possible".</p>
+      <div class="flow-line"><span>OX14</span><i>→</i><span>OMWM</span><i>→</i><span>OMWD</span><i>→</i><span>OMSK</span><i>→</i><span>OMWN</span><i>→</i><span>OBYC</span><i>→</i><span>OMWB Simulate</span></div>
+    </div>
+    <table>
+      <thead><tr><th>T-code</th><th>Remember as</th></tr></thead>
+      <tbody>
+        <tr><td><span class="tcode">OX14</span></td><td>Valuation level (plant or company code)</td></tr>
+        <tr><td><span class="tcode">OMWM</span></td><td>Valuation control: switch grouping code on</td></tr>
+        <tr><td><span class="tcode">OMWD</span></td><td>Plants → grouping code</td></tr>
+        <tr><td><span class="tcode">OMSK</span></td><td>Valuation classes + account category reference</td></tr>
+        <tr><td><span class="tcode">OMS2</span></td><td>Material type attributes</td></tr>
+        <tr><td><span class="tcode">OMJJ</span></td><td>Movement type (value string)</td></tr>
+        <tr><td><span class="tcode">OMWN</span></td><td>Account modifier per movement type</td></tr>
+        <tr><td><span class="tcode">OBYC</span></td><td>G/L accounts per key</td></tr>
+        <tr><td><span class="tcode">OMWB</span></td><td>Automatic postings + Simulation</td></tr>
+        <tr><td><span class="tcode">OME9</span></td><td>Account assignment category (Acct modification)</td></tr>
+        <tr><td><span class="tcode">OKB9</span></td><td>Default cost center per G/L</td></tr>
+        <tr><td><span class="tcode">MB5L</span></td><td>Stock value vs G/L reconciliation</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Account Determination (MM-FI) — 3-minute revision</span><span>Topic 29</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Automatic G/L selection for every valuated goods movement and invoice via table T030 (OBYC).</td></tr>
+          <tr><td>Business purpose</td><td>Real-time, consistent, auditable link between stock quantity and financial value; costs flow to CO.</td></tr>
+          <tr><td>Prerequisites</td><td>COA assigned, G/Ls in FS00 (auto-post for BSX/WRX, cost elements for GBB), valuation level, material type with value update, valuation class in material.</td></tr>
+          <tr><td>SPRO path</td><td>MM → Valuation and Account Assignment → Account Determination → Account Determination Without Wizard → (Define Valuation Control, Group Together Valuation Areas, Define Valuation Classes, Define Account Grouping for Movement Types, Configure Automatic Postings)</td></tr>
+          <tr><td>T-codes</td><td>OX14, OMWM, OMWD, OMSK, OMS2, OMJJ, OMWN, OBYC, OMWB, OME9, OKB9, MB5L, MB5S</td></tr>
+          <tr><td>Process flow</td><td>Movement type → value string → transaction keys + modifier → COA + grouping + class → G/L → journal entry (+CO).</td></tr>
+          <tr><td>Integration</td><td>FI (ACDOCA), CO (cost elements), PP (VBR, AUF, PRF), SD (VAX/VAY COGS), QM (VNG, VQP), ML (UMB, PRD).</td></tr>
+          <tr><td>Common errors</td><td>M8 147 account determination not possible; KI 235 CO object required; class not allowed for material type; G/L not in company code; wrong modifier for custom movement.</td></tr>
+          <tr><td>Memory trick</td><td>C-G-T-M-V "Can Good Teams Make Value"; VBR = Verbrauch, VNG = Vernichtung.</td></tr>
+          <tr><td>Consultant tip</td><td>Simulate every movement type × valuation class in OMWB before go-live, and reconcile MB5L with finance on day one.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK YOUR UNDERSTANDING ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Self-Check</span>Check Your Understanding</h2>
+    <details class="qa"><summary>Q1. Which transaction key posts the GR/IR clearing account?</summary><div class="answer"><p>WRX.</p></div></details>
+    <details class="qa"><summary>Q2. A goods receipt of an S-price material at a PO price higher than standard: which keys post?</summary><div class="answer"><p>Dr BSX (standard value), Dr PRD (difference), Cr WRX (PO value).</p></div></details>
+    <details class="qa"><summary>Q3. Where do you see which account modifier a movement type uses?</summary><div class="answer"><p>OMWN (Define Account Grouping for Movement Types), column "Acct modif.".</p></div></details>
+    <details class="qa"><summary>Q4. What does the account category reference link?</summary><div class="answer"><p>Material types to the valuation classes allowed for them (OMSK / OMS2).</p></div></details>
+    <details class="qa"><summary>Q5. Which tool lets you test account determination without posting?</summary><div class="answer"><p>OMWB → Simulation (for Inventory Management and Invoice Verification), plus MIRO Simulate.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Practical exercise</span>
+      <p><strong>Task:</strong> In your sandbox, (1) check OMWD for plants 1000 and 1100; (2) run OMWB Simulation for plant 1000, material RAW001, movements 101, 201, 551, 701; (3) post a 551 of 1 KG with reason for movement and cost center CC1000; (4) open the FI document from MIGO Doc. info.</p>
+      <p><strong>Expected result:</strong> Both plants show grouping code 0001. Simulation lists BSX 13100000, WRX 21100000, GBB-VBR 51100000, GBB-VNG 52000000, GBB-INV 53100000 (example accounts). The 551 journal entry is Dr 52000000 (CC1000) / Cr 13100000 for 1 KG × MAP.</p>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../assets/nav.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

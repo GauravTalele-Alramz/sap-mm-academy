@@ -1,0 +1,956 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MRP / Consumption-Based Planning · SAP MM Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../" data-topic="12-mrp-planning.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 12 · Intermediate</div>
+    <h1>MRP / Consumption-Based Planning</h1>
+    <p>How SAP calculates what to buy, how much and when, using reorder points or requirements, and creates purchase requisitions, schedule lines or planned orders automatically.</p>
+    <div class="hero-chips"><span>MD01N</span><span>MD04</span><span>MD07</span><span>MD03</span><span>OMDQ</span><span>OMI4</span><span>OPPQ</span><span>OMDU</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Business Understanding</h2>
+    <p><strong>Material Requirements Planning (MRP)</strong> makes sure the right material is available at the right time in the right quantity, without holding too much stock. SAP compares stock and expected receipts with requirements (or with a reorder point) and proposes procurement: purchase requisitions for bought materials, planned orders for produced materials, schedule lines where a scheduling agreement exists.</p>
+    <p>MM consultants mostly work with <strong>consumption-based planning (CBP)</strong>: planning based on past consumption, not on sales orders or BOMs. The classic example is <strong>reorder point planning</strong>: "when stock of bearings falls below 50, order 200". Deterministic MRP (MRP type PD) is used for materials driven by production demand (BOM explosion of planned FG demand), and MM must understand it because it creates most PRs in a manufacturing plant.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>MRP is an automatic shopping list. It looks at what you have, what is already ordered and what you will need, and writes the purchase requests for you. Consumption-based planning works like refilling your kitchen: when the rice jar drops to the mark, you buy another bag.</div>
+
+    <div class="card-grid">
+      <div class="card"><h4>Problem: stock-outs</h4><p>Production stops because nobody ordered steel in time.</p></div>
+      <div class="card"><h4>Problem: excess stock</h4><p>Cash locked in shelves of spares bought "just in case".</p></div>
+      <div class="card"><h4>Problem: manual effort</h4><p>Buyers checking hundreds of materials in Excel daily.</p></div>
+      <div class="card"><h4>Solution</h4><p>MRP types, lot sizes and safety stock in the material master; an MRP run creates PRs automatically.</p></div>
+    </div>
+
+    <h3>Where MRP fits in P2P</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["Consumption history or demand"] --> B["MRP run MD01N"]
+  C["Stock and open receipts"] --> B
+  B --> D["Purchase Requisition"]
+  B --> E["Schedule Line in SA"]
+  B --> F["Planned Order for in-house"]
+  D --> G["Source assignment"]
+  G --> H["Purchase Order ME21N or ME59N"]
+  E --> I["Goods Receipt"]
+  H --> I
+</pre>
+      <div class="diagram-caption">Figure: MRP is the automatic start of P2P: it creates the requirement documents purchasing works on.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>MRP type</td><td>Key in MRP 1 view telling SAP how to plan the material (PD, VB, VM, V1, V2, VV, ND...).</td></tr>
+        <tr><td>Consumption-based planning</td><td>Planning methods based on past consumption: reorder point (VB, VM, V1, V2), forecast-based (VV), time-phased (R1).</td></tr>
+        <tr><td>Reorder point</td><td>Stock level at which a new order must be triggered. Reorder point = average daily consumption × replenishment lead time + safety stock.</td></tr>
+        <tr><td>Safety stock</td><td>Buffer to cover unexpected consumption or late delivery.</td></tr>
+        <tr><td>Replenishment lead time</td><td>For bought items: purchasing processing time + planned delivery time + GR processing time.</td></tr>
+        <tr><td>Lot size</td><td>Rule for the order quantity: EX lot-for-lot, FX fixed, HB replenish to maximum stock, WB weekly, MB monthly, TB daily.</td></tr>
+        <tr><td>MRP controller</td><td>Person/group responsible for planning a material (e.g. 001 Raw materials planner).</td></tr>
+        <tr><td>Planning file entry</td><td>Flag that the material had a planning-relevant change and must be planned in the next run (net change).</td></tr>
+        <tr><td>MRP Live</td><td>S/4HANA MRP run (MD01N) executed largely in the HANA database for speed.</td></tr>
+        <tr><td>Stock/requirements list</td><td>Dynamic real-time view of stock, receipts and requirements for a material (MD04).</td></tr>
+        <tr><td>MRP list</td><td>Static snapshot of the last MRP result (MD05), created only in classic MRP when configured.</td></tr>
+        <tr><td>Procurement type</td><td>F external (buy), E in-house (make), X both. Decides PR vs planned order.</td></tr>
+        <tr><td>Creation indicator</td><td>Controls whether MRP creates PRs or planned orders for external procurement, and whether schedule lines are created.</td></tr>
+        <tr><td>MRP area</td><td>Planning level below or equal to plant (plant, storage location group, subcontractor). Standard in S/4HANA.</td></tr>
+        <tr><td>Exception message</td><td>MRP alert, e.g. "reschedule in", "excess stock", "start date in the past".</td></tr>
+      </tbody>
+    </table>
+
+    <h3>How an MRP run thinks (net requirements calculation)</h3>
+    <ol>
+      <li><strong>Select materials:</strong> materials with a planning file entry (net change) or all materials (regenerative / "also plan unchanged components").</li>
+      <li><strong>Net requirements:</strong> available stock (unrestricted, plus QI/blocked/transit only if configured) + fixed receipts (POs, firmed PRs, schedule lines) − requirements − safety stock. For reorder point types, the check is "available stock below reorder point?".</li>
+      <li><strong>Lot size:</strong> the shortage is converted into an order quantity (EX, FX, HB, period lot size, rounding, min/max).</li>
+      <li><strong>Procurement type:</strong> F → PR or schedule line (source determination), E → planned order.</li>
+      <li><strong>Scheduling:</strong> backward from requirement date using GR processing time, planned delivery time and purchasing processing time (workdays of the factory calendar).</li>
+      <li><strong>Exception messages:</strong> generated where dates or quantities need attention (reschedule in/out, start date in the past, excess stock).</li>
+    </ol>
+
+    <h3>Reorder point planning: worked numbers</h3>
+    <table>
+      <thead><tr><th>Input</th><th>SPR01 value</th></tr></thead>
+      <tbody>
+        <tr><td>Average daily consumption</td><td>4 EA</td></tr>
+        <tr><td>Purchasing processing time (plant parameter)</td><td>1 workday</td></tr>
+        <tr><td>Planned delivery time (MRP 2)</td><td>7 days</td></tr>
+        <tr><td>GR processing time (MRP 2)</td><td>1 workday</td></tr>
+        <tr><td>Replenishment lead time</td><td>9 days</td></tr>
+        <tr><td>Safety stock</td><td>20 EA</td></tr>
+        <tr><td>Reorder point = 4 × 9 + 20</td><td>56 EA</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Real-world example</h3>
+    <p>Bearings SPR01 in plant 1000 are planned with MRP type VB (manual reorder point). Reorder point 50 EA, safety stock 20 EA, lot size HB with maximum stock 250 EA. When stock drops to 45 EA after maintenance issues, the next MRP run creates PR 10000020 for 205 EA (250 − 45). Steel RAW001 is planned with PD: production planned 100 cabinets FG100, the BOM needs 12 KG each, so MRP creates a requirement of 1,200 KG and, after netting stock, PRs or SA schedule lines.</p>
+
+    <div class="callout s4"><span class="c-title">ECC vs S/4HANA</span>
+      <ul>
+        <li><strong>MD01N MRP Live</strong> replaces MD01/MDBT as the recommended run; classic MD01 still exists in on-premise but is not the strategic tool.</li>
+        <li>Storage-location MRP (MRP indicator in MRP 4 view) is replaced by <strong>MRP areas</strong>.</li>
+        <li>MRP lists (MD05/MD06) are not created by MRP Live by default; MD04 / Fiori apps show live data.</li>
+        <li>Fiori apps such as <em>Monitor Material Coverage</em>, <em>Manage Material Coverage</em>, <em>Monitor External Requirements</em> and <em>Schedule MRP Runs</em> replace many collective lists.</li>
+        <li>Some materials are still planned by classic ABAP logic inside MRP Live (special cases); transaction <span class="tcode">MD_MRP_FORCE_CLASSIC</span> lets you force classic planning for specific materials.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites &amp; Dependencies</h2>
+    <h3>Organizational structure</h3>
+    <ul>
+      <li>Plant 1000 and 1100 defined, MRP activated for the plant (planning file / plant parameters).</li>
+      <li>Storage locations relevant for MRP (stock in RM01, SP01 counts as available unless excluded via MRP area setup).</li>
+      <li>Purchasing org and groups for PR-to-PO follow-up.</li>
+    </ul>
+    <h3>Material master (MRP 1–4 views)</h3>
+    <table>
+      <thead><tr><th>View</th><th>Key fields</th><th>Example SPR01</th><th>Example RAW001</th></tr></thead>
+      <tbody>
+        <tr><td>MRP 1</td><td>MRP type, reorder point, MRP controller, lot size, min/max lot size, maximum stock, rounding value</td><td>VB, 50, 001, HB, max stock 250</td><td>PD, —, 001, EX, rounding 100 KG</td></tr>
+        <tr><td>MRP 2</td><td>Procurement type, special procurement, planned delivery time, GR processing time, safety stock, scheduling margin key</td><td>F, 7 days, 1 day, safety 20</td><td>F, 10 days, 1 day, safety 500 KG</td></tr>
+        <tr><td>MRP 3</td><td>Strategy group, availability check, consumption mode, planning material</td><td>—</td><td>Availability check 02</td></tr>
+        <tr><td>MRP 4</td><td>Individual/collective requirements, discontinuation, MRP area data</td><td>—</td><td>Collective</td></tr>
+        <tr><td>Forecasting</td><td>Forecast model, historical periods (needed for VM / VV)</td><td>Needed if VM</td><td>—</td></tr>
+        <tr><td>Purchasing</td><td>Purchasing group, order unit</td><td>002</td><td>001</td></tr>
+      </tbody>
+    </table>
+    <h3>Other dependencies</h3>
+    <ul>
+      <li><strong>Source determination:</strong> info record / source list / SA with MRP indicator, so PRs carry a source or schedule lines are created (topics 6 and 10).</li>
+      <li><strong>PP:</strong> BOMs, PIRs (MD61) and production versions for deterministic planning of components.</li>
+      <li><strong>Factory calendar</strong> assigned to the plant (scheduling counts workdays).</li>
+    </ul>
+    <table>
+      <thead><tr><th>Prerequisite</th><th>Where</th><th>Needed for</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Plant activated for MRP / plant parameters</td><td>OMDU / OPPQ</td><td>Any MRP run</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>MRP type in MRP 1 view</td><td>MM01/MM02</td><td>Material planned</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>MRP controller</td><td>OMD0 / MRP 1 view</td><td>Evaluation, responsibility</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Lot-sizing procedure</td><td>OMI4 / MRP 1 view</td><td>Order quantity</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Procurement type and planned delivery time</td><td>MRP 2 view</td><td>PR vs planned order, dates</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Factory calendar on plant</td><td>SPRO / SCAL</td><td>Scheduling</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>MRP group</td><td>OPPR</td><td>Material-group-specific control</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Forecast data</td><td>Forecasting view / MP30</td><td>VM, V2, VV</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Source list with MRP indicator</td><td>ME01</td><td>Source on PR / schedule lines</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>MRP areas</td><td>SPRO MRP areas</td><td>Storage-location level planning</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>SAP Configuration (SPRO)</h2>
+    <p>MRP customizing lives under <span class="path">SPRO → Production → Material Requirements Planning</span>. For MM, the same key activities are mirrored under <span class="path">SPRO → Materials Management → Consumption-Based Planning</span>. Both maintain the same tables, so configure in one place.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  CAL["Factory Calendar on Plant"] --> ACT["Activate MRP for Plant OMDU"]
+  ACT --> PP["Plant Parameters OPPQ"]
+  TYP["MRP Types OMDQ"] --> MAT["Material MRP Views"]
+  LOT["Lot-Sizing Procedures OMI4"] --> MAT
+  CTL["MRP Controllers OMD0"] --> MAT
+  GRP["MRP Groups OPPR"] --> MAT
+  PP --> RUN["MRP Live MD01N"]
+  MAT --> RUN
+  SRC["Source List and Info Record"] --> RUN
+  RUN --> OUT["PRs, Schedule Lines, Planned Orders"]
+</pre>
+      <div class="diagram-caption">Figure: MRP configuration dependencies.</div>
+    </div>
+
+    <h3>3.1 Activate MRP for the plant</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Activate MRP and Set Up Planning File</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Consumption-Based Planning → Planning File Entries → Activate MRP and Set Up Planning File</span> (also under Production → Material Requirements Planning → Planning File Entries)</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMDU</span></td></tr>
+        <tr><td>Purpose</td><td>Activate the plant for MRP so planning file entries are written when MRP-relevant changes occur.</td></tr>
+        <tr><td>Example</td><td>Plant 1000: MRP active; plant 1100: MRP active.</td></tr>
+        <tr><td>Validation</td><td>Change stock of SPR01 (goods issue); the material gets a planning file entry and is planned in the next net-change run.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Watch out</span>In S/4HANA the planning file is stored in a new table and MRP Live plans materials based on it. If planning file entries are missing after data migration, run the planning file consistency check (classic report/transaction such as MDAB/MDRE in your release) or plan all materials once with the processing key for all materials in MD01N.</div>
+
+    <h3>3.2 Plant parameters</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Carry Out Overall Maintenance of Plant Parameters</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Consumption-Based Planning → Plant Parameters → Carry Out Overall Maintenance of Plant Parameters</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OPPQ</span></td></tr>
+        <tr><td>Purpose</td><td>Plant-wide MRP defaults: number ranges for planned orders/PRs, available stock (safety stock, stock in transfer, blocked stock), rescheduling horizon, external procurement settings (purchasing processing time, creation indicators), scheduling, BOM explosion, MRP list control.</td></tr>
+        <tr><td>Example</td><td>Plant 1000: purchasing processing time 1 day; rescheduling horizon 30 days; stock in quality inspection not included as available; creation indicator for external procurement = purchase requisitions.</td></tr>
+        <tr><td>Validation</td><td>MD04 shows PR dates including 1-day purchasing processing time; QI stock not netted.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 MRP types</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Check MRP Types</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Consumption-Based Planning → Master Data → Check MRP Types</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMDQ</span></td></tr>
+        <tr><td>Purpose</td><td>Each MRP type defines the planning procedure (MRP, reorder point, forecast-based, no planning), whether reorder point / safety stock are calculated automatically from forecast, firming, and forecast usage.</td></tr>
+        <tr><td>Example</td><td>Use standard VB for spares; copy VB to ZB if spares need a different firming type or forecast indicator.</td></tr>
+        <tr><td>Validation</td><td>Assign ZB to a test material; MRP behaves per new settings.</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>MRP type</th><th>Procedure</th><th>Typical MM use</th></tr></thead>
+      <tbody>
+        <tr><td>PD</td><td>Deterministic MRP: plans against requirements (PIRs, dependent requirements from BOM, sales orders, reservations)</td><td>Raw materials and components like RAW001</td></tr>
+        <tr><td>VB</td><td>Manual reorder point: you enter reorder point (and safety stock)</td><td>Spares and consumables like SPR01, PACK01</td></tr>
+        <tr><td>VM</td><td>Automatic reorder point: SAP calculates reorder point and safety stock from forecast</td><td>Stable-consumption items with history</td></tr>
+        <tr><td>V1</td><td>Manual reorder point including external requirements (sales orders, reservations)</td><td>Reorder point items with known reservations</td></tr>
+        <tr><td>V2</td><td>Automatic reorder point including external requirements</td><td>As V1 but calculated from forecast</td></tr>
+        <tr><td>VV</td><td>Forecast-based planning</td><td>Items with regular consumption pattern</td></tr>
+        <tr><td>ND</td><td>No planning</td><td>Materials bought manually or obsolete</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 Lot-sizing procedures</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Check Lot-Sizing Procedure</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Consumption-Based Planning → Planning → Lot-Size Calculation → Check Lot-Sizing Procedure</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMI4</span></td></tr>
+        <tr><td>Purpose</td><td>Defines static (EX, FX, HB), period (TB, WB, MB) and optimum lot sizes (e.g. least unit cost), including scheduling of the receipt within the period.</td></tr>
+        <tr><td>Example</td><td>Use HB for SPR01 (replenish to max stock 250), EX for RAW001, WB (weekly) for PACK01 to bundle deliveries.</td></tr>
+        <tr><td>Validation</td><td>MD04 for PACK01 shows one PR per week covering that week's requirements.</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Lot size</th><th>Meaning</th><th>Example result</th></tr></thead>
+      <tbody>
+        <tr><td>EX</td><td>Lot-for-lot: order exactly the shortage</td><td>Shortage 730 KG → PR 730 KG (or 800 with rounding 100)</td></tr>
+        <tr><td>FX</td><td>Fixed lot size (field in MRP 1)</td><td>Always 1,000 KG per PR</td></tr>
+        <tr><td>HB</td><td>Replenish up to maximum stock</td><td>Max 250, stock 45 → 205</td></tr>
+        <tr><td>TB / WB / MB</td><td>Daily / weekly / monthly grouping</td><td>One PR per week</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 MRP controllers</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define MRP Controllers</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Consumption-Based Planning → Master Data → Define MRP Controllers</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMD0</span></td></tr>
+        <tr><td>Purpose</td><td>Define planners per plant for evaluation (MD06/MD07) and responsibility; can be linked to a user and purchasing group context.</td></tr>
+        <tr><td>Example</td><td>Plant 1000: 001 Raw material planner, 002 Spares planner.</td></tr>
+        <tr><td>Validation</td><td>MD07 with MRP controller 002 lists SPR01.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.6 MRP groups and creation indicators</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Carry Out Overall Maintenance of MRP Groups</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Consumption-Based Planning → MRP Groups → Carry Out Overall Maintenance of MRP Groups</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OPPR</span></td></tr>
+        <tr><td>Purpose</td><td>Group materials with special control: rescheduling horizon, planning horizon, creation indicators (PRs vs planned orders, schedule lines), planning time fence handling, strategy group. MRP group in MRP 1 view overrides plant parameters.</td></tr>
+        <tr><td>Example</td><td>MRP group Z001 "Bought-out steel": create purchase requisitions and schedule lines; rescheduling horizon 20 days.</td></tr>
+        <tr><td>Validation</td><td>RAW001 with MRP group Z001 gets schedule lines from SA 5500000010 in the MRP run.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout interview"><span class="c-title">Interview point: PR vs planned order</span>In classic MD01/MD02/MD03 the initial screen has "Create purchase req." (1 = PRs in opening period, 2 = purchase requisitions, 3 = planned orders) and "Schedule lines" indicators. In MRP Live (MD01N), these choices are not on the screen; they come from the MRP group or plant parameter creation indicators. With option 1, MRP creates planned orders outside the opening period, which a planner later converts (MD14/MD15) into PRs.</div>
+
+    <h3>3.7 MRP areas (S/4HANA)</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define MRP Areas</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Production → Material Requirements Planning → Master Data → MRP Areas → Define MRP Areas</span></td></tr>
+        <tr><td>T-code</td><td>SPRO</td></tr>
+        <tr><td>Purpose</td><td>Plan a storage location (or group of them, or subcontractor stock) separately from the plant, replacing ECC storage-location MRP.</td></tr>
+        <tr><td>Example</td><td>MRP area 1000-SP01 for spares store SP01 with its own reorder point for SPR01.</td></tr>
+        <tr><td>Validation</td><td>Material MRP 1 view → MRP areas button shows the area; MD04 can be called for the MRP area.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.8 Forecast parameters (for VM / V2 / VV)</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define forecast parameters / forecast model in material Forecasting view</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Consumption-Based Planning → Forecast</span> (forecast-related settings such as splitting and weighting groups)</td></tr>
+        <tr><td>T-code</td><td>Material master Forecasting view; forecast execution <span class="tcode">MP30</span> (individual) / <span class="tcode">MP38</span> (total)</td></tr>
+        <tr><td>Purpose</td><td>Provide history-based forecast values that automatic reorder point (VM) uses to calculate reorder point and safety stock.</td></tr>
+        <tr><td>Example</td><td>PACK01: constant model, 12 historical periods, period indicator M.</td></tr>
+        <tr><td>Validation</td><td>After forecast run, MRP 1 view of PACK01 shows calculated reorder point.</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout s4"><span class="c-title">ECC vs S/4HANA configuration</span>
+      <ul>
+        <li>Same IMG activities (OMDQ, OMI4, OPPQ, OPPR, OMDU) exist in S/4HANA on-premise.</li>
+        <li>MRP Live: certain classic options (e.g. net-change in planning horizon "NETPL", MRP list creation) are not used; check SAP notes for your release.</li>
+        <li>Storage-location MRP indicator in MRP 4 is not available; use MRP areas.</li>
+        <li>Public cloud: MRP settings via configuration apps; MRP runs scheduled with <em>Schedule MRP Runs</em>.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 3A ============ -->
+  <section class="chapter" id="tables">
+    <h2><span class="ch-num">Chapter 3A</span>Table-Level Configuration: Tables, Fields &amp; Values</h2>
+    <p>MRP behaviour comes from two layers. Customizing tables define the <strong>catalogue</strong> of options (MRP types in <code>T438A</code>, lot-sizing procedures in <code>T439A</code>, MRP controllers in <code>T024D</code>, plant parameters in <code>T399D</code>). The material master plant data in <code>MARC</code> then <strong>chooses</strong> one option per material and plant. When MRP Live runs, it reads the <code>MARC</code> key (for example <code>DISMM</code> = VB) and looks up the procedure behind it in <code>T438A</code>.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["SPRO: Check MRP Types (OMDQ)"] --> B["Table T438A"]
+  B --> C["Field DISVF MRP procedure"]
+  D["MM02 MRP 1 view"] --> E["MARC DISMM VB and MINBE 50"]
+  C --> F["MRP Live MD01N"]
+  E --> F
+  F --> G["PR 10000010 when stock below 50"]
+</pre>
+      <div class="diagram-caption">Figure: Customizing defines what an MRP type means; MARC assigns it to a material; MRP Live combines both.</div>
+    </div>
+
+    <h3>3A.1 Config table map for MRP</h3>
+    <table>
+      <thead><tr><th>Setting / business need</th><th>SPRO activity / T-code</th><th>Maintenance view (SM30)</th><th>Table</th><th>Key fields</th><th>Field to change (technical name + label)</th><th>Values &amp; meaning</th><th>Example value for ABC Manufacturing</th></tr></thead>
+      <tbody>
+        <tr><td>Planning procedure per MRP type</td><td>Check MRP Types / <span class="tcode">OMDQ</span></td><td>Via OMDQ</td><td><code>T438A</code> (texts <code>T438T</code>)</td><td><code>DISMM</code> (MRP type)</td><td><code>DISVF</code> MRP procedure; further flags such as forecast indicator and automatic reorder point calculation (confirm names with F1)</td><td><code>DISVF</code>: D = MRP, B = reorder point planning, S = forecast-based (check F4 for all values)</td><td>PD: D; VB: B; copy ZB from VB for spares with own firming</td></tr>
+        <tr><td>How order quantities are calculated</td><td>Check Lot-Sizing Procedure / <span class="tcode">OMI4</span></td><td>Via OMI4</td><td><code>T439A</code> (texts <code>T439T</code>)</td><td><code>DISLS</code> (lot-sizing key)</td><td>Lot-sizing procedure (static, period, optimum) and period indicator (confirm field names with F1)</td><td>Static (EX, FX, HB), period (TB daily, WB weekly, MB monthly), optimum</td><td>WB used for PACK01 to bundle weekly deliveries</td></tr>
+        <tr><td>Planner responsibility</td><td>Define MRP Controllers / <span class="tcode">OMD0</span></td><td>Via OMD0</td><td><code>T024D</code></td><td><code>WERKS</code>, <code>DISPO</code></td><td><code>DSNAM</code> MRP controller name; optional user and purchasing group context</td><td>Three-character controller key per plant</td><td>1000/001 Raw material planner; 1000/002 Spares planner</td></tr>
+        <tr><td>Plant-wide MRP defaults</td><td>Carry Out Overall Maintenance of Plant Parameters / <span class="tcode">OPPQ</span></td><td>Via OPPQ</td><td><code>T399D</code></td><td><code>WERKS</code></td><td>Purchasing processing time, rescheduling horizon, available stock flags, creation indicators (labels in OPPQ; confirm field names with F1)</td><td>Processing time in workdays added before the delivery date of a PR</td><td>Plant 1000: purchasing processing time 1 day; rescheduling horizon 30 days</td></tr>
+        <tr><td>Special control for a material group</td><td>Carry Out Overall Maintenance of MRP Groups / <span class="tcode">OPPR</span></td><td>Via OPPR</td><td><code>T438M</code> (MRP groups per plant)</td><td><code>WERKS</code>, MRP group</td><td>Creation indicators for PRs and schedule lines, rescheduling horizon (confirm field names with F1)</td><td>MRP group values override plant parameters for materials that carry the group in <code>MARC-DISGR</code></td><td>Plant 1000, Z001 "Bought-out steel": schedule lines allowed, rescheduling 20 days</td></tr>
+        <tr><td>Activate MRP for a plant</td><td>Activate MRP and Set Up Planning File / <span class="tcode">OMDU</span></td><td>Via OMDU</td><td>Maintained via SPRO activity "Activate MRP and Set Up Planning File" (confirm table with F1)</td><td>Plant</td><td>"MRP active" indicator</td><td>Set = planning file entries written for MRP-relevant changes</td><td>Plants 1000 and 1100: active</td></tr>
+        <tr><td>Plan a storage location separately</td><td>Define MRP Areas</td><td>Via SPRO</td><td><code>MDLV</code> (MRP areas)</td><td>MRP area</td><td>MRP area type, plant, assigned storage locations (confirm field names with F1)</td><td>Type 01 = plant MRP area, 02 = storage location MRP area, 03 = subcontractor</td><td>1000-SP01 for spares store SP01</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3A.2 Master and transaction data fields that drive MRP</h3>
+    <table>
+      <thead><tr><th>Table</th><th>Field</th><th>What it controls</th><th>Where it is maintained in the UI</th></tr></thead>
+      <tbody>
+        <tr><td><code>MARC</code></td><td><code>DISMM</code></td><td>MRP type (PD, VB, VM, VV, ND…); must exist in <code>T438A</code></td><td>MM02, MRP 1 view</td></tr>
+        <tr><td><code>MARC</code></td><td><code>DISPO</code></td><td>MRP controller; must exist in <code>T024D</code> for the plant</td><td>MM02, MRP 1 view</td></tr>
+        <tr><td><code>MARC</code></td><td><code>MINBE</code></td><td>Reorder point (VB / V1)</td><td>MM02, MRP 1 view</td></tr>
+        <tr><td><code>MARC</code></td><td><code>DISLS</code>, <code>BSTFE</code>, <code>MABST</code></td><td>Lot-sizing key, fixed lot size (FX), maximum stock level (HB)</td><td>MM02, MRP 1 view, lot size data</td></tr>
+        <tr><td><code>MARC</code></td><td><code>BSTMI</code>, <code>BSTMA</code>, <code>BSTRF</code></td><td>Minimum lot size, maximum lot size, rounding value</td><td>MM02, MRP 1 view</td></tr>
+        <tr><td><code>MARC</code></td><td><code>BESKZ</code>, <code>SOBSL</code></td><td>Procurement type (E in-house, F external, X both) and special procurement key</td><td>MM02, MRP 2 view</td></tr>
+        <tr><td><code>MARC</code></td><td><code>PLIFZ</code>, <code>WEBAZ</code></td><td>Planned delivery time and GR processing time (days) used to schedule PR dates</td><td>MM02, MRP 2 view</td></tr>
+        <tr><td><code>MARC</code></td><td><code>EISBE</code></td><td>Safety stock</td><td>MM02, MRP 2 view</td></tr>
+        <tr><td><code>MARC</code></td><td><code>DISGR</code></td><td>MRP group (links to <code>T438M</code>)</td><td>MM02, MRP 1 view</td></tr>
+        <tr><td><code>MARC</code></td><td><code>EKGRP</code></td><td>Purchasing group copied into the MRP-generated PR</td><td>MM02, Purchasing or MRP 1 view</td></tr>
+        <tr><td><code>MDMA</code></td><td>MRP area data per material</td><td>Separate MRP type, reorder point, lot size for an MRP area</td><td>MM02, MRP 1 view → MRP areas button</td></tr>
+        <tr><td><code>EBAN</code></td><td><code>ESTKZ</code></td><td>Creation indicator: shows whether a PR was created by MRP or manually (check F4 for values)</td><td>Set automatically; visible in ME53N</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3A.3 How to find the intended value</h3>
+    <ol class="steps">
+      <li><strong>F1 on the field</strong> In MM03 MRP 1 view, put the cursor on "MRP type" → F1 → Technical Information: table <code>MARC</code>, field <code>DISMM</code>, data element, screen. Do the same in OMDQ to see the <code>T438A</code> fields.</li>
+      <li><strong>F4 value help</strong> F4 on "MRP type" shows only types in <code>T438A</code>; F4 on "MRP procedure" in OMDQ shows the fixed procedure values.</li>
+      <li><strong>SE11 domain fixed values</strong> SE11 → data element of <code>BESKZ</code> → domain → Value Range shows E, F, X.</li>
+      <li><strong>SE16N on the check table</strong> <code>T438A</code>, <code>T439A</code>, <code>T024D</code> show which keys already exist before you create a Z-entry.</li>
+      <li><strong>Compare with SAP reference</strong> Standard entries PD, VB, VM, ND, EX, HB come from client 000; compare DEV and QAS with <span class="tcode">SCU0</span>.</li>
+      <li><strong>Read the IMG documentation</strong> The OMDQ and OMI4 documentation explains every flag (for example scheduling of the lot within the period).</li>
+      <li><strong>Check the design document</strong> Which materials are reorder-point planned and with which lot sizes is a planning policy signed off by supply chain, not a consultant choice.</li>
+    </ol>
+
+    <h3>3A.4 How to change it safely</h3>
+    <ol class="steps">
+      <li><strong>Change in DEV</strong> OMDQ, OMI4, OMD0, OPPQ, OPPR in the customizing client. No SE16N edit mode on <code>T438A</code> or mass updates of <code>MARC</code> by table edit.</li>
+      <li><strong>Save into a customizing transport</strong> Record the entries in a customizing request; check it in <span class="tcode">SE09</span> / <span class="tcode">SE10</span>. Material master values (<code>MARC</code>) are master data: change them with MM02 / MM17 or Migration Cockpit in each system, not by transport.</li>
+      <li><strong>Unit test</strong> Run single-item MRP (<span class="tcode">MD03</span>) for a test material and check <span class="tcode">MD04</span>.</li>
+      <li><strong>Verify</strong> SE16N on the table and <span class="tcode">SCU0</span> across systems.</li>
+      <li><strong>Release and move</strong> Release → QAS → MRP regression test → PRD after sign-off.</li>
+    </ol>
+    <div class="callout danger"><span class="c-title">Never do this</span>Changing <code>T438A</code> or <code>MARC</code> directly (SE16N edit mode, update programs) skips the material master checks, writes no change documents, creates no planning file entries and no transport. MRP may silently ignore the material until its next change.</div>
+    <div class="callout warn"><span class="c-title">Business impact of changing MRP settings</span>
+      <ul>
+        <li>Changing the procedure of an MRP type in <code>T438A</code> changes planning for every material using it in all plants at the next MRP run.</li>
+        <li>Changing a lot-sizing procedure in <code>T439A</code> changes quantities of all future PRs; existing unconverted PRs may be deleted and recreated by MRP.</li>
+        <li>A higher purchasing processing time in <code>T399D</code> moves PR release dates earlier and can create a wave of "exception" messages in MD06 on the first run.</li>
+        <li>Deleting an MRP controller still assigned in <code>MARC-DISPO</code> breaks planner evaluations (MD06/MD07).</li>
+      </ul>
+    </div>
+
+    <h3>3A.5 Worked example: separate planner for packaging</h3>
+    <p>Requirement: ABC Manufacturing hires a packaging planner. Packaging materials like PACK01 should leave the spares planner's worklist and appear only under the new controller.</p>
+    <table>
+      <thead><tr><th>Step</th><th>Table / field</th><th>Before</th><th>After</th></tr></thead>
+      <tbody>
+        <tr><td>1. Create controller in <span class="tcode">OMD0</span> (DEV, transported)</td><td><code>T024D</code>: <code>WERKS</code> 1000, <code>DISPO</code> 003, <code>DSNAM</code></td><td>Entry does not exist</td><td>003 "Packaging planner"</td></tr>
+        <tr><td>2. Reassign material in MM02 (each system, master data)</td><td><code>MARC</code>: <code>MATNR</code> PACK01, <code>WERKS</code> 1000, <code>DISPO</code></td><td>002</td><td>003</td></tr>
+        <tr><td>3. Check MRP data stays the same</td><td><code>MARC-DISMM</code> / <code>DISLS</code></td><td>VB / WB</td><td>VB / WB (unchanged)</td></tr>
+        <tr><td>4. Run MRP and evaluate</td><td>MD07 with controller 003</td><td>PACK01 listed under 002</td><td>PACK01 listed under 003</td></tr>
+      </tbody>
+    </table>
+    <p>Validation: SE16N on <code>MARC</code> with <code>WERKS</code> = 1000 and <code>DISPO</code> = 003 returns PACK01 (and any other packaging items moved).</p>
+
+    <h3>3A.6 Analysis queries (SE16N)</h3>
+    <table>
+      <thead><tr><th>Question</th><th>Table</th><th>Selection fields</th><th>What you learn</th></tr></thead>
+      <tbody>
+        <tr><td>Which reorder-point materials have no reorder point?</td><td><code>MARC</code></td><td><code>WERKS</code> = 1000, <code>DISMM</code> = VB, <code>MINBE</code> = 0</td><td>Materials MRP will never replenish (data quality gap)</td></tr>
+        <tr><td>Which purchased materials lack a planned delivery time?</td><td><code>MARC</code></td><td><code>WERKS</code> = 1000, <code>BESKZ</code> = F, <code>PLIFZ</code> = 0</td><td>Materials whose PRs will be dated too late</td></tr>
+        <tr><td>Which MRP types are reorder-point types?</td><td><code>T438A</code></td><td><code>DISVF</code> = B</td><td>VB, VM, V1, V2 and any Z-copies</td></tr>
+        <tr><td>Does every planned material have a valid controller?</td><td><code>MARC</code></td><td><code>WERKS</code> = 1000, <code>DISMM</code> not ND, <code>DISPO</code> = blank</td><td>Materials no planner will see in MD06/MD07</td></tr>
+        <tr><td>What lot-sizing procedures exist and how are they used?</td><td><code>T439A</code>, then <code>MARC</code></td><td><code>T439A</code> all; <code>MARC</code> by <code>DISLS</code></td><td>Unused keys to clean up; materials on each lot-size policy</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>SAP S/4HANA UI Navigation</h2>
+
+    <h3>4.1 Maintain MRP data in the material master</h3>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">MM02</span> for SPR01, select MRP 1–4 views.</li>
+      <li><strong>Org data</strong> Plant 1000 (and storage location SP01 if needed).</li>
+      <li><strong>Fields</strong> MRP 1: MRP type VB, reorder point 50, MRP controller 002, lot size HB, maximum stock level 250. MRP 2: procurement type F, planned delivery time 7, GR processing time 1, safety stock 20.</li>
+      <li><strong>Save / Execute</strong> Save. A planning file entry is created automatically.</li>
+      <li><strong>Verify</strong> <span class="tcode">MM03</span> MRP views; <span class="tcode">MD04</span> shows safety stock line.</li>
+    </ol>
+
+    <h3>4.2 Run MRP Live</h3>
+    <table>
+      <thead><tr><th>Channel</th><th>How</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI</td><td><span class="tcode">MD01N</span> MRP Live (background: program PPH_MRP_START via job scheduling)</td></tr>
+        <tr><td>Classic (single material)</td><td><span class="tcode">MD03</span> single-item single-level, <span class="tcode">MD02</span> single-item multi-level</td></tr>
+        <tr><td>Fiori</td><td><em>Schedule MRP Runs</em> (application job for MRP Live)</td></tr>
+        <tr><td>Launchpad</td><td>Material planning / MRP space → Schedule MRP Runs</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>MD01N field</th><th>Example</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Planning scope: plant</td><td>1000</td><td>Plants to plan</td></tr>
+        <tr><td>Material / product group / MRP controller</td><td>SPR01 or blank</td><td>Restrict the run</td></tr>
+        <tr><td>Also plan unchanged components</td><td>Off for daily net-change</td><td>On = regenerative for selected materials</td></tr>
+        <tr><td>Planning mode</td><td>Adapt planning data (normal)</td><td>Re-explode BOM / delete and recreate planning data</td></tr>
+        <tr><td>Scheduling</td><td>Basic dates for planned orders</td><td>Lead-time scheduling is used for produced materials</td></tr>
+        <tr><td>Create PRs / schedule lines</td><td>Not on screen</td><td>From MRP group / plant parameters creation indicators</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> Enter <span class="tcode">MD01N</span>.</li>
+      <li><strong>Org data</strong> Plant 1000; optionally material SPR01 for a test.</li>
+      <li><strong>Fields</strong> Leave "Also plan unchanged components" off; planning mode "Adapt planning data"; scheduling "Determine basic dates".</li>
+      <li><strong>Save / Execute</strong> Execute (F8) or schedule as background job for the nightly run.</li>
+      <li><strong>Verify</strong> Result screen shows materials planned and failures; drill into <span class="tcode">MD04</span> SPR01: new PR 10000020 for 205 EA.</li>
+    </ol>
+
+    <h3>4.3 Stock/requirements list and collective evaluation</h3>
+    <table>
+      <thead><tr><th>T-code</th><th>Name</th><th>Use</th></tr></thead>
+      <tbody>
+        <tr><td><span class="tcode">MD04</span></td><td>Stock/Requirements List (single material, live)</td><td>Check stock, receipts (PR, PO item, SchLine), requirements, exception messages</td></tr>
+        <tr><td><span class="tcode">MD07</span></td><td>Collective Stock/Requirements List</td><td>Planner's worklist by MRP controller with traffic lights (days' supply)</td></tr>
+        <tr><td><span class="tcode">MD05</span> / <span class="tcode">MD06</span></td><td>MRP List single / collective</td><td>Static result of classic MRP (if lists created)</td></tr>
+        <tr><td><span class="tcode">MD61</span></td><td>Create Planned Independent Requirements</td><td>Demand plan for FG (PD planning)</td></tr>
+        <tr><td><span class="tcode">MD13</span> / <span class="tcode">MD14</span> / <span class="tcode">MD15</span></td><td>Display planned order / convert to PR / collective conversion</td><td>When creation indicator gives planned orders for bought items</td></tr>
+        <tr><td><span class="tcode">ME56</span> / <span class="tcode">ME57</span></td><td>Assign source to PRs</td><td>Buyer follow-up of MRP PRs</td></tr>
+        <tr><td><span class="tcode">ME59N</span></td><td>Automatic PO creation</td><td>Convert source-assigned PRs to POs (topic 13)</td></tr>
+      </tbody>
+    </table>
+    <h3>4.4 Reading MD04: common MRP elements</h3>
+    <table>
+      <thead><tr><th>MRP element (short text)</th><th>Meaning</th><th>Receipt or requirement</th></tr></thead>
+      <tbody>
+        <tr><td>Stock</td><td>Available plant stock at start</td><td>—</td></tr>
+        <tr><td>SafeSt</td><td>Safety stock</td><td>Requirement (reserved buffer)</td></tr>
+        <tr><td>PurRqs</td><td>Purchase requisition</td><td>Receipt (planned)</td></tr>
+        <tr><td>POitem</td><td>Purchase order item</td><td>Receipt (fixed)</td></tr>
+        <tr><td>SchLine</td><td>Scheduling agreement schedule line</td><td>Receipt (fixed)</td></tr>
+        <tr><td>PldOrd</td><td>Planned order</td><td>Receipt (planned)</td></tr>
+        <tr><td>IndReq</td><td>Planned independent requirement</td><td>Requirement</td></tr>
+        <tr><td>DepReq</td><td>Dependent requirement from BOM explosion</td><td>Requirement</td></tr>
+        <tr><td>Reserv / OrdRes</td><td>Reservation / order reservation</td><td>Requirement</td></tr>
+        <tr><td>CusOrd</td><td>Sales order</td><td>Requirement</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Tip</span>Exact short texts can differ slightly by release and language. Double-click any line in MD04 to jump to the document (PR, PO, SA) and use the "Header details" to see the material's key MRP settings without opening MM03.</div>
+
+    <h3>4.5 Planner worklist</h3>
+    <ol class="steps">
+      <li><strong>Open</strong> Enter <span class="tcode">MD07</span>.</li>
+      <li><strong>Org data</strong> Tab "MRP controller": plant 1000, MRP controller 002.</li>
+      <li><strong>Fields</strong> Optional filters: exception groups, days' supply ranges.</li>
+      <li><strong>Save / Execute</strong> Execute; red lights = coverage problems; double-click a material to open MD04.</li>
+      <li><strong>Verify</strong> SPR01 shows PR 10000020 covering the shortage; light green after receipt.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">Alternative navigation (Fiori)</span><em>Monitor Material Coverage</em> and <em>Manage Material Coverage</em> show shortages and let planners create or reschedule supply; <em>Monitor External Requirements</em> covers sales/stock transfer demand. The ME/MD GUI transactions remain available on-premise.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>End-to-End Business Process</h2>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Goods issue reduces stock"] --> B["Planning file entry"]
+  B --> C["Nightly MRP Live MD01N"]
+  C --> D{"Stock below reorder point?"}
+  D -->|No| E["No proposal"]
+  D -->|Yes| F["Lot size calculation"]
+  F --> G{"Source with SA?"}
+  G -->|Yes| H["Schedule line"]
+  G -->|No| I["Purchase Requisition"]
+  I --> J["Buyer ME57 and ME59N"]
+  J --> K["Purchase Order"]
+  H --> L["Goods Receipt MIGO"]
+  K --> L
+</pre>
+      <div class="diagram-caption">Figure: Reorder point planning to replenishment.</div>
+    </div>
+    <table>
+      <thead><tr><th>Business activity</th><th>T-code</th><th>Responsible department</th><th>Document generated</th><th>Next activity</th></tr></thead>
+      <tbody>
+        <tr><td>Maintain MRP data</td><td>MM02</td><td>Planning / master data</td><td>Material master change</td><td>MRP run</td></tr>
+        <tr><td>Consumption / goods issue</td><td>MIGO 201/261</td><td>Maintenance / production</td><td>Material document</td><td>Planning file entry</td></tr>
+        <tr><td>Run MRP</td><td>MD01N (job)</td><td>Planning (system)</td><td>PR 10000020 / schedule lines / planned orders</td><td>Evaluate</td></tr>
+        <tr><td>Evaluate results</td><td>MD07 / MD04</td><td>MRP controller</td><td>Exception list</td><td>Firm or adjust</td></tr>
+        <tr><td>Convert planned orders (if used)</td><td>MD14 / MD15</td><td>MRP controller</td><td>PR</td><td>Source assignment</td></tr>
+        <tr><td>Assign source</td><td>ME57</td><td>Purchasing</td><td>PR with supplier</td><td>PO</td></tr>
+        <tr><td>Create PO</td><td>ME59N / ME21N</td><td>Purchasing</td><td>PO 4500000101</td><td>GR</td></tr>
+        <tr><td>Goods receipt</td><td>MIGO 101</td><td>Stores</td><td>Material doc 5000000101</td><td>Invoice</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-Time Industry Scenario</h2>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Plant</div><div class="v">1000 Pune</div></div>
+      <div class="data-card"><div class="k">Material A</div><div class="v">SPR01 Bearing (VB)</div></div>
+      <div class="data-card"><div class="k">Material B</div><div class="v">RAW001 Steel (PD)</div></div>
+      <div class="data-card"><div class="k">MRP controllers</div><div class="v">001 RM, 002 Spares</div></div>
+      <div class="data-card"><div class="k">Supplier</div><div class="v">300000 Steel Suppliers Ltd.</div></div>
+      <div class="data-card"><div class="k">PR created</div><div class="v">10000020</div></div>
+      <div class="data-card"><div class="k">PO</div><div class="v">4500000101</div></div>
+      <div class="data-card"><div class="k">GR</div><div class="v">5000000101</div></div>
+    </div>
+
+    <h3>1. Business requirement</h3>
+    <p>Maintenance wants bearings never to fall below 20 EA, with automatic replenishment. Production wants steel planned from the FG100 production plan. Buyers want PRs (not planned orders) for all bought materials, created nightly.</p>
+
+    <h3>2. What procurement does</h3>
+    <ul>
+      <li>Agrees supplier lead times: bearings 7 days, steel 10 days.</li>
+      <li>Maintains info records and source lists so PRs get sources automatically.</li>
+      <li>Converts PRs daily via ME59N.</li>
+    </ul>
+
+    <h3>3. What the consultant configures</h3>
+    <table>
+      <thead><tr><th>Object</th><th>Setting</th></tr></thead>
+      <tbody>
+        <tr><td>OMDU</td><td>Plant 1000 active for MRP</td></tr>
+        <tr><td>OPPQ</td><td>Purchasing processing time 1 day; creation indicator purchase requisitions; QI stock excluded</td></tr>
+        <tr><td>OMD0</td><td>MRP controllers 001, 002</td></tr>
+        <tr><td>OMDQ / OMI4</td><td>Standard VB, PD; lot sizes HB, EX</td></tr>
+        <tr><td>Material SPR01</td><td>VB, reorder point 50, safety stock 20, HB max 250, planned delivery time 7, GR processing 1</td></tr>
+        <tr><td>Material RAW001</td><td>PD, EX with rounding 100 KG, safety stock 500 KG, planned delivery time 10</td></tr>
+        <tr><td>Background job</td><td>MD01N for plant 1000 nightly at 01:00</td></tr>
+      </tbody>
+    </table>
+    <p><strong>Reorder point check:</strong> average daily consumption of SPR01 = 4 EA; replenishment lead time = 1 + 7 + 1 = 9 days; 4 × 9 = 36 + safety 20 = 56. The client's 50 is slightly low; the consultant recommends 56 (business decides).</p>
+
+    <h3>4. How the end user executes</h3>
+    <ol class="steps">
+      <li><strong>Open</strong> Maintenance issues 15 EA SPR01 to CC1000 (MIGO 201); stock falls from 60 to 45.</li>
+      <li><strong>Org data</strong> Nightly MD01N job plans plant 1000 (only materials with planning file entries).</li>
+      <li><strong>Fields</strong> SPR01: 45 below reorder point 50 → HB lot size 250 − 45 = 205 EA → PR 10000020, delivery date today + 9 workdays.</li>
+      <li><strong>Save / Execute</strong> Buyer runs ME57 (source assigned from source list) and ME59N → PO 4500000101 (or next number).</li>
+      <li><strong>Verify</strong> MD04 SPR01 shows "POitem" instead of "PurRqs"; after GR, stock 250.</li>
+    </ol>
+
+    <h3>5. Expected documents and accounting</h3>
+    <table>
+      <thead><tr><th>Step</th><th>Document</th><th>Accounting</th></tr></thead>
+      <tbody>
+        <tr><td>Goods issue to CC1000</td><td>Material doc (201)</td><td>Dr consumption (CC1000) / Cr spares inventory</td></tr>
+        <tr><td>MRP run</td><td>PR 10000020 (205 EA)</td><td>None (CO commitment for PR only if account-assigned; here stock, so none)</td></tr>
+        <tr><td>PO</td><td>PO 4500000101</td><td>None</td></tr>
+        <tr><td>GR</td><td>Material doc 5000000101</td><td>See below</td></tr>
+      </tbody>
+    </table>
+    <p>GR of 205 EA at INR 450 = INR 92,250 (G/L examples; spares inventory G/L depends on valuation class of ERSA material):</p>
+    <table>
+      <thead><tr><th>Dr / Cr</th><th>G/L account</th><th>Amount INR</th><th>OBYC key</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>Spares inventory (example G/L for SPR01 valuation class)</td><td>92,250</td><td>BSX</td></tr>
+        <tr><td>Cr</td><td>21100000 GR/IR clearing</td><td>92,250</td><td>WRX</td></tr>
+      </tbody>
+    </table>
+    <p>Steel: PIR 100 FG100 (MD61) → dependent requirement 1,200 KG RAW001; stock 400, safety 500 → shortage 1,300 → rounded EX to 1,300 KG → PR or SA schedule line (if source list MRP indicator 2 for SA 5500000010).</p>
+
+    <h3>6. How to validate</h3>
+    <ul>
+      <li>MD04 SPR01: PR quantity 205, dates consistent with lead time.</li>
+      <li>MD01N log shows SPR01 planned; no failures.</li>
+      <li>Material without planning file entry is not planned in net change (expected).</li>
+      <li>RAW001 MD04 shows dependent requirements and receipts covering safety stock.</li>
+      <li>Repeat run without changes creates no duplicate PRs (MRP adapts existing proposals).</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Integration with Other SAP Modules</h2>
+    <table>
+      <thead><tr><th>Module</th><th>Trigger</th><th>SAP activity</th><th>Accounting / document impact</th><th>Business result</th></tr></thead>
+      <tbody>
+        <tr><td>PP</td><td>PIRs / production orders</td><td>BOM explosion creates dependent requirements for components</td><td>None at planning</td><td>Components planned to production schedule</td></tr>
+        <tr><td>MM Purchasing</td><td>MRP shortage for F materials</td><td>PRs / schedule lines with source</td><td>None</td><td>Automatic procurement start</td></tr>
+        <tr><td>MM Inventory</td><td>Goods issues and receipts</td><td>Planning file entries; stock changes</td><td>Material and FI documents at movement</td><td>Plans react to real consumption</td></tr>
+        <tr><td>SD</td><td>Sales orders / STO demand</td><td>Requirements for MTS/MTO and stock transfer</td><td>None at planning</td><td>Customer demand covered</td></tr>
+        <tr><td>CO</td><td>Account-assigned PRs (rare in MRP)</td><td>PR commitments if active</td><td>Commitment</td><td>Budget visibility</td></tr>
+        <tr><td>FI</td><td>Indirect: inventory levels</td><td>Lower safety stock / right lot sizes</td><td>Lower inventory value</td><td>Working capital optimisation</td></tr>
+      </tbody>
+    </table>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  SD["SD: Sales demand"] --> MRP["MRP Live"]
+  PP["PP: PIR and BOM"] --> MRP
+  IM["MM: Stock and movements"] --> MRP
+  MRP --> PR["MM: Purchase Requisition"]
+  MRP --> SL["MM: SA Schedule Line"]
+  MRP --> PL["PP: Planned Order"]
+  PR --> PO["MM: Purchase Order"]
+  PO --> GR["MM: Goods Receipt"]
+  GR --> FI["FI: Inventory value"]
+</pre>
+      <div class="diagram-caption">Figure: MRP as the integration point between demand and procurement.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Error Handling &amp; Troubleshooting</h2>
+    <p>Many MRP issues are "silent" (no PR created) rather than hard errors. Check MD04, the MD01N log and the material's MRP views first. MRP messages generally belong to message class 61; read the exact number from Technical information in your system.</p>
+
+    <h3>Error 1: Plant not activated for MRP</h3>
+    <table>
+      <thead><tr><th>Field</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Message in MD01N/MD03 that MRP is not active for plant 1100 (or the plant is not activated for requirements planning)</td></tr>
+        <tr><td>Message number</td><td>MRP message class 61; read the number via Technical information</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>OMDU not maintained for new plant 1100.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>1 MRP does not run. 2 Plant not active. 3 Plant created late in project. 4 MRP activation not part of plant setup checklist. 5 PP/MM scope boundary unclear.</td></tr>
+        <tr><td>Resolution</td><td>Activate MRP in OMDU and maintain OPPQ for 1100. Business impact: all 1100 materials with MRP types will start generating proposals; clean master data first.</td></tr>
+        <tr><td>T-code</td><td>OMDU, OPPQ</td></tr>
+        <tr><td>Validation</td><td>MD03 for a 1100 material runs; MD04 shows proposals.</td></tr>
+        <tr><td>Prevention</td><td>Plant setup checklist includes MRP activation.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 2: Material not planned (no planning file entry / MRP type ND)</h3>
+    <table>
+      <thead><tr><th>Field</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>No PR created; MD01N log does not list SPR01; MD04 shows stock below reorder point without proposal</td></tr>
+        <tr><td>Message number</td><td>Not applicable</td></tr>
+        <tr><td>Category</td><td><span class="badge md">Master data</span></td></tr>
+        <tr><td>Root cause</td><td>MRP type ND, or no planning file entry after data migration, or reorder point entered for MRP type PD (ignored).</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>1 Stock-out. 2 MRP skipped material. 3 No planning file entry. 4 Migration loaded MRP data without triggering entries. 5 No post-migration regenerative run planned.</td></tr>
+        <tr><td>Resolution</td><td>Correct MRP type to VB; run MD03 for the material or MD01N with "also plan unchanged components" once; check planning file.</td></tr>
+        <tr><td>T-code</td><td>MM02, MD03, MD01N, MD04</td></tr>
+        <tr><td>Validation</td><td>PR created for SPR01.</td></tr>
+        <tr><td>Prevention</td><td>Cutover task: regenerative MRP after migration; MRP data quality report.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 3: Planned orders instead of PRs for bought materials</h3>
+    <table>
+      <thead><tr><th>Field</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>No error: MD04 shows "PldOrd" for RAW001 (procurement type F)</td></tr>
+        <tr><td>Message number</td><td>Not applicable</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>Creation indicator in MRP group / plant parameters set to planned orders (or PRs only in opening period).</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>1 Buyers see no PRs. 2 MRP creates planned orders. 3 Creation indicator option 1 or 3. 4 Copied from a PP template plant. 5 Requirement "PRs for all bought items" not documented.</td></tr>
+        <tr><td>Resolution</td><td>Set creation indicator to purchase requisitions in OPPR/OPPQ; convert existing planned orders via MD15. Business impact: buyers receive PRs immediately, including far-future ones; agree with purchasing.</td></tr>
+        <tr><td>T-code</td><td>OPPR, OPPQ, MD15</td></tr>
+        <tr><td>Validation</td><td>Next MRP run creates PRs.</td></tr>
+        <tr><td>Prevention</td><td>Document creation indicator design per material group.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 4: PR dates in the past / start date in the past</h3>
+    <table>
+      <thead><tr><th>Field</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Exception message "Start date in the past" (shown in the MD04 exception column)</td></tr>
+        <tr><td>Message number</td><td>MRP exception message (shown in MD04 exception column)</td></tr>
+        <tr><td>Category</td><td><span class="badge md">Master data</span></td></tr>
+        <tr><td>Root cause</td><td>Requirement date minus total lead time (purchasing processing + planned delivery + GR processing) falls before today.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>1 Late delivery risk. 2 Order needed earlier than today. 3 Lead time longer than demand horizon. 4 Demand entered late by production. 5 No frozen planning horizon agreed.</td></tr>
+        <tr><td>Resolution</td><td>Expedite with supplier; review planned delivery time; increase safety stock or planning time fence. Business impact: higher safety stock ties up working capital.</td></tr>
+        <tr><td>T-code</td><td>MD04, MM02</td></tr>
+        <tr><td>Validation</td><td>New proposals have valid dates.</td></tr>
+        <tr><td>Prevention</td><td>Regular lead-time review vs actual supplier performance.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 5: Quality inspection stock counted as available</h3>
+    <table>
+      <thead><tr><th>Field</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>No error: MRP does not reorder although unrestricted stock is low, because QI stock is counted</td></tr>
+        <tr><td>Message number</td><td>Not applicable</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>Plant parameters / MRP group available stock settings include stock in quality inspection.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>1 Shortage on shop floor. 2 MRP saw enough stock. 3 QI stock included. 4 Default setting not reviewed. 5 QM process (rejections) not considered during design.</td></tr>
+        <tr><td>Resolution</td><td>Exclude QI stock in OPPQ (available stock) if rejections are frequent. Business impact: more PRs, possibly more inventory.</td></tr>
+        <tr><td>T-code</td><td>OPPQ, MD04</td></tr>
+        <tr><td>Validation</td><td>MD04 available quantity excludes QI; PR created.</td></tr>
+        <tr><td>Prevention</td><td>Review available stock settings with QM during blueprint.</td></tr>
+      </tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  S["No or wrong MRP proposal"] --> Q1{"Plant active for MRP?"}
+  Q1 -->|No| R1["OMDU and OPPQ"]
+  Q1 -->|Yes| Q2{"MRP type correct?"}
+  Q2 -->|No| R2["Fix MRP 1 view"]
+  Q2 -->|Yes| Q3{"Material in MRP log?"}
+  Q3 -->|No| R3["Planning file entry or run MD03"]
+  Q3 -->|Yes| Q4{"Wrong element type?"}
+  Q4 -->|Planned order| R4["Creation indicator OPPR"]
+  Q4 -->|Wrong quantity| R5["Lot size, stock availability settings"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshooting decision tree for MRP.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>Consultant-Level Knowledge</h2>
+    <h3>Responsibilities (MM perspective)</h3>
+    <ul>
+      <li>Classify materials (ABC/XYZ) and recommend MRP types and lot sizes for bought items.</li>
+      <li>Configure CBP settings (MRP types, lot sizes, controllers, plant parameters) with PP.</li>
+      <li>Set up source determination so MRP output flows straight to ME59N or schedule lines.</li>
+      <li>Define the MRP job schedule and planner worklists (MD07 / Fiori apps).</li>
+      <li>Plan post-migration MRP and validate the first live run.</li>
+    </ul>
+
+    <h3>Questions to ask the client</h3>
+    <ol>
+      <li>Which materials are planned today, and how (min/max in Excel, reorder levels, production plan)?</li>
+      <li>Which materials have stable consumption (reorder point) vs production-driven demand (PD)?</li>
+      <li>What are supplier lead times, and how reliable are they?</li>
+      <li>What lot size rules apply (minimum order quantity, pack sizes, weekly deliveries)?</li>
+      <li>Should MRP create PRs directly or planned orders for review?</li>
+      <li>Is stock in quality inspection, blocked stock or stock in transit available for planning?</li>
+      <li>Do some storage locations need separate planning (spares store vs main store)?</li>
+      <li>When should MRP run (nightly, weekly) and who reviews the exceptions?</li>
+    </ol>
+
+    <h3>AS-IS vs TO-BE</h3>
+    <table>
+      <thead><tr><th>Area</th><th>AS-IS</th><th>TO-BE</th></tr></thead>
+      <tbody>
+        <tr><td>Spares planning</td><td>Storekeeper checks bins weekly</td><td>VB reorder point, nightly MRP Live</td></tr>
+        <tr><td>Raw material planning</td><td>Excel based on sales plan</td><td>PD with PIRs and BOM explosion</td></tr>
+        <tr><td>Requisitions</td><td>Paper indent</td><td>MRP PRs with source, ME59N POs</td></tr>
+        <tr><td>Monitoring</td><td>Calls from shop floor</td><td>MD07 / Monitor Material Coverage</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Fit-gap</h3>
+    <table>
+      <thead><tr><th>Requirement</th><th>Fit / Gap</th><th>Solution</th></tr></thead>
+      <tbody>
+        <tr><td>Min/max replenishment</td><td>Fit</td><td>VB + lot size HB (max stock)</td></tr>
+        <tr><td>Separate spares store planning</td><td>Fit</td><td>MRP area for SP01</td></tr>
+        <tr><td>Weekly bundled orders</td><td>Fit</td><td>Lot size WB</td></tr>
+        <tr><td>Auto-calculated reorder point from history</td><td>Fit</td><td>VM + forecast</td></tr>
+        <tr><td>Email planners on critical shortages</td><td>Gap</td><td>Custom alert or Fiori situation handling (release-dependent)</td></tr>
+        <tr><td>Custom lot size by supplier pallet</td><td>Partial</td><td>Rounding value/profile; otherwise BAdI for lot size</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Choosing MRP types: ABC / XYZ guidance</h3>
+    <table>
+      <thead><tr><th>Material class</th><th>Characteristic</th><th>Suggested MRP type</th><th>Lot size</th></tr></thead>
+      <tbody>
+        <tr><td>A / X (high value, stable demand)</td><td>Production components</td><td>PD</td><td>EX or weekly</td></tr>
+        <tr><td>A / Z (high value, erratic)</td><td>Project or MTO parts</td><td>PD with individual requirements</td><td>EX</td></tr>
+        <tr><td>B / X</td><td>Packaging, regular consumables</td><td>VM or VB</td><td>WB / FX</td></tr>
+        <tr><td>C / any (low value)</td><td>Spares, office items</td><td>VB</td><td>HB (min/max)</td></tr>
+        <tr><td>Obsolete / one-off</td><td>No regular need</td><td>ND</td><td>—</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Design decisions to document</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Options</th><th>Recommendation</th></tr></thead>
+      <tbody>
+        <tr><td>MRP run frequency</td><td>Nightly net change vs weekly regenerative</td><td>Nightly net change; regenerative only after big master data changes</td></tr>
+        <tr><td>PR vs planned order for bought items</td><td>Creation indicator 1 / 2 / 3</td><td>PRs (2) for most MM clients; opening period (1) when planners must review</td></tr>
+        <tr><td>Available stock</td><td>Include/exclude QI, blocked, transit</td><td>Exclude QI when rejection rates are significant</td></tr>
+        <tr><td>Storage-location planning</td><td>Plant level vs MRP areas</td><td>MRP areas only where a store truly replenishes separately</td></tr>
+        <tr><td>Monitoring UI</td><td>MD07 vs Fiori coverage apps</td><td>Fiori for planners, MD04/MD07 for consultants and power users</td></tr>
+      </tbody>
+    </table>
+
+    <h3>FS basics</h3>
+    <ul>
+      <li><strong>Report:</strong> MRP exception dashboard per MRP controller.</li>
+      <li><strong>Conversion:</strong> MRP views in material migration; post-load regenerative run.</li>
+      <li><strong>Enhancement:</strong> custom lot size or requirement filter (BAdIs exist in MRP; confirm the exact BAdI and MRP Live compatibility for your release).</li>
+    </ul>
+
+    <h3>Test cases</h3>
+    <table>
+      <thead><tr><th>ID</th><th>Test</th><th>Expected</th></tr></thead>
+      <tbody>
+        <tr><td>MRP-01</td><td>SPR01 stock 45 (reorder point 50), run MD01N</td><td>PR 205 EA</td></tr>
+        <tr><td>MRP-02</td><td>Stock 60, run</td><td>No PR</td></tr>
+        <tr><td>MRP-03</td><td>RAW001 PIR for 100 FG100</td><td>Dependent requirement 1,200 KG; PR or schedule line</td></tr>
+        <tr><td>MRP-04</td><td>Source list MRP 2 with SA</td><td>Schedule lines, no PRs</td></tr>
+        <tr><td>MRP-05</td><td>Creation indicator planned orders</td><td>PldOrd; MD14 converts to PR</td></tr>
+        <tr><td>MRP-06</td><td>QI stock excluded</td><td>Available quantity excludes QI</td></tr>
+        <tr><td>MRP-07</td><td>Nightly background job</td><td>Job log OK, all plant materials with entries planned</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Transports, cutover, support</h3>
+    <ul>
+      <li>OMDQ, OMI4, OPPQ, OPPR, OMD0 are customizing (transported). OMDU activation is per plant customizing too; planning file entries are data.</li>
+      <li>Cutover: load stock and open POs/PRs first, then run a regenerative MRP; review PRs before buyers convert them.</li>
+      <li>Hypercare: duplicate PRs (old manual PRs + MRP), missing planning, wrong lot sizes. Use MD04 to explain every line.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Practical Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is the difference between MRP type PD and VB?</summary><div class="answer"><p>PD plans against requirements (deterministic MRP). VB is manual reorder point planning based on a stock level you maintain.</p></div></details>
+    <details class="qa"><summary>Q2. How is the reorder point calculated?</summary><div class="answer"><p>Average daily consumption × replenishment lead time + safety stock.</p></div></details>
+    <details class="qa"><summary>Q3. What is MD04?</summary><div class="answer"><p>The stock/requirements list: a live view of stock, receipts and requirements for one material and plant (or MRP area).</p></div></details>
+    <details class="qa"><summary>Q4. Name three lot-sizing procedures.</summary><div class="answer"><p>EX lot-for-lot, FX fixed lot size, HB replenish to maximum stock (also TB/WB/MB period lot sizes).</p></div></details>
+    <details class="qa"><summary>Q5. What is MRP Live?</summary><div class="answer"><p>The S/4HANA MRP run (MD01N) optimised for HANA, replacing classic MD01/MDBT as the recommended tool.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. Client wants min 50 / max 250 for bearings. Settings?</summary><div class="answer"><p>MRP type VB, reorder point 50, lot size HB with maximum stock level 250 (plus safety stock if needed).</p></div></details>
+    <details class="qa"><summary>Q7. Client wants SAP to calculate reorder points automatically. How?</summary><div class="answer"><p>MRP type VM (or V2 with external requirements), forecasting view maintained, run forecast (MP30/MP38 or within MRP); SAP calculates reorder point and safety stock.</p></div></details>
+    <details class="qa"><summary>Q8. Buyers want to review proposals before they become PRs. How?</summary><div class="answer"><p>Creation indicator: PRs only in the opening period or planned orders; planners convert with MD14/MD15 after review.</p></div></details>
+    <details class="qa"><summary>Q9. Spares store SP01 needs its own planning. How in S/4HANA?</summary><div class="answer"><p>Define an MRP area for SP01 and assign it in the material's MRP 1 view with area-specific MRP data.</p></div></details>
+    <details class="qa"><summary>Q10. Steel should be called off from a scheduling agreement by MRP. How?</summary><div class="answer"><p>Source list entry for the SA with MRP indicator 2 and creation indicator allowing schedule lines (MRP group/plant parameters).</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. MRP did not create a PR although stock is below reorder point. Checks?</summary><div class="answer"><p>MRP type, plant activated (OMDU), planning file entry, firm PRs/POs already covering, available stock settings (QI/blocked), MRP run scope (net change), MRP log errors.</p></div></details>
+    <details class="qa"><summary>Q12. MRP created PR quantity larger than expected. Why?</summary><div class="answer"><p>Lot size (HB/FX/period), rounding value, minimum lot size, safety stock, or additional requirements (reservations for V1/PD).</p></div></details>
+    <details class="qa"><summary>Q13. MD04 shows "Start date in the past". What does it mean?</summary><div class="answer"><p>The order should already have been placed given lead times; expedite, adjust lead times or increase buffers.</p></div></details>
+
+    <h3>Configuration</h3>
+    <details class="qa"><summary>Q14. Which T-codes configure MRP types, lot sizes, plant parameters and MRP groups?</summary><div class="answer"><p>OMDQ (MRP types), OMI4 (lot sizes), OPPQ (plant parameters), OPPR (MRP groups), OMD0 (controllers), OMDU (activate MRP).</p></div></details>
+    <details class="qa"><summary>Q15. Where do you control PR vs planned order creation in MRP Live?</summary><div class="answer"><p>Creation indicators in the MRP group (OPPR) or plant parameters (OPPQ), not on the MD01N screen.</p></div></details>
+
+    <h3>Real-time client scenario</h3>
+    <details class="qa"><summary>Q16. After go-live, buyers are flooded with thousands of PRs. Analyse.</summary><div class="answer"><p>Typical causes: regenerative MRP after migration with incomplete open POs (MRP did not see receipts), wrong safety stocks/max stocks from legacy, period lot sizes creating many small PRs, PRs created for far-future demand. Actions: verify open PO migration, correct MRP data, use opening-period creation indicator, delete wrong PRs (MRP re-plans), communicate with buyers. Business impact: avoid ordering duplicate stock.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">V-B = Very Basic</div>
+      <p><strong>Mnemonic:</strong> VB = "Very Basic" (manual reorder point), VM = "Very Machine" (automatic), PD = "Plan Demand", ND = "No Demand planning". Lot sizes: EX = Exact, FX = Fixed, HB = Hochbestand (fill up to max).</p>
+      <p><strong>One-line trick:</strong> MD01N runs, MD04 shows one, MD07 shows many.</p>
+      <p><strong>Real-life analogy:</strong> Reorder point planning is the fuel warning light in a car: when the fuel drops to the mark (reorder point) you refill up to full (HB lot size), and the reserve tank is safety stock.</p>
+      <div class="flow-line"><span>MRP views</span><i>→</i><span>Planning file</span><i>→</i><span>MD01N</span><i>→</i><span>PR</span><i>→</i><span>ME59N</span><i>→</i><span>PO</span><i>→</i><span>GR</span></div>
+    </div>
+    <table>
+      <thead><tr><th>T-code</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td>MD01N</td><td>MRP Live</td></tr>
+        <tr><td>MD02 / MD03</td><td>Single-item multi-level / single-level planning</td></tr>
+        <tr><td>MD04 / MD07</td><td>Stock/requirements list single / collective</td></tr>
+        <tr><td>MD61</td><td>Planned independent requirements</td></tr>
+        <tr><td>MD14 / MD15</td><td>Convert planned order to PR single / collective</td></tr>
+        <tr><td>OMDQ / OMI4</td><td>MRP types / lot-sizing procedures</td></tr>
+        <tr><td>OPPQ / OPPR / OMDU / OMD0</td><td>Plant parameters / MRP groups / activate MRP / MRP controllers</td></tr>
+        <tr><td>MD_MRP_FORCE_CLASSIC</td><td>Force classic MRP for selected materials in MRP Live</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>MRP / CBP — 3-minute revision</span><span>Topic 12</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Automatic planning: compares stock and receipts with requirements or reorder point; creates PRs, schedule lines or planned orders.</td></tr>
+          <tr><td>Business purpose</td><td>Avoid stock-outs and excess stock; remove manual planning effort.</td></tr>
+          <tr><td>Prerequisites</td><td>Plant activated, MRP views (type, controller, lot size, lead times, safety stock), factory calendar, sources.</td></tr>
+          <tr><td>SPRO path</td><td>MM → Consumption-Based Planning (Master Data: MRP types, controllers; Planning: lot sizes; Plant Parameters; MRP Groups; Planning File Entries) or Production → MRP.</td></tr>
+          <tr><td>T-codes</td><td>MD01N, MD02, MD03, MD04, MD07, MD61, MD14/15, OMDQ, OMI4, OPPQ, OPPR, OMDU, OMD0.</td></tr>
+          <tr><td>Process flow</td><td>Consumption → planning file entry → MRP Live → PR/schedule line → source → PO → GR.</td></tr>
+          <tr><td>Integration</td><td>PP (PIR, BOM), SD (demand), MM purchasing and inventory, FI inventory value.</td></tr>
+          <tr><td>Common errors</td><td>Plant not active, material not planned, planned orders instead of PRs, start date in past, QI stock counted.</td></tr>
+          <tr><td>Memory trick</td><td>VB Very Basic, VM automatic; MD01N runs, MD04 shows one, MD07 shows many.</td></tr>
+          <tr><td>Consultant tip</td><td>Run a regenerative MRP after migration and validate with buyers before they convert PRs; use MRP areas instead of storage-location MRP.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK YOUR UNDERSTANDING ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Self-Check</span>Check Your Understanding</h2>
+    <details class="qa"><summary>Q1. Stock 45, reorder point 50, lot size HB max 250. What does MRP propose?</summary><div class="answer"><p>205 (250 − 45), assuming no open receipts.</p></div></details>
+    <details class="qa"><summary>Q2. Which MRP type considers external requirements with a manual reorder point?</summary><div class="answer"><p>V1.</p></div></details>
+    <details class="qa"><summary>Q3. Which T-code activates MRP for a plant?</summary><div class="answer"><p>OMDU (Activate MRP and Set Up Planning File).</p></div></details>
+    <details class="qa"><summary>Q4. What replaces storage-location MRP in S/4HANA?</summary><div class="answer"><p>MRP areas.</p></div></details>
+    <details class="qa"><summary>Q5. Which list is live and which is static?</summary><div class="answer"><p>MD04 stock/requirements list is live; MD05 MRP list is a static snapshot of the last classic run.</p></div></details>
+    <div class="exercise"><span class="c-title">🛠 Practical exercise</span>
+      <p><strong>Task:</strong> For SPR01 in plant 1000 set MRP type VB, reorder point 50, safety stock 20, lot size HB, max stock 250, planned delivery time 7 days. Post a goods issue so stock falls to 45. Run MD01N (or MD03) for SPR01 and check MD04.</p>
+      <p><strong>Expected result:</strong> MD04 shows a PR for 205 EA with delivery date about 9 workdays ahead; after ME59N conversion the element changes to a PO item; after GR, stock is 250.</p>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../assets/nav.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>
