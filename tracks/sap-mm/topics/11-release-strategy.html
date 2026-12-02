@@ -1,0 +1,931 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Release Strategy Procedure · SAP MM Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-mm" data-topic="11-release-strategy.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 11 · Intermediate</div>
+    <h1>Release Strategy Procedure</h1>
+    <p>How SAP makes purchase requisitions and purchase orders wait for the right approvers, using classification (characteristics and a class) plus release groups, codes, indicators and strategies, or the S/4HANA flexible workflow.</p>
+    <div class="hero-chips"><span>CT04</span><span>CL02</span><span>OMGS</span><span>OMGQ</span><span>ME29N</span><span>ME28</span><span>ME54N</span><span>ME55</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Business Understanding</h2>
+    <p>A <strong>release strategy</strong> is SAP's approval mechanism for purchasing documents. When a PR or PO is saved, SAP reads document values (total value, document type, plant, purchasing group...), finds a matching strategy, and blocks the document until the defined people "release" (approve) it in the correct sequence. A blocked PO cannot be printed/sent; a blocked PR cannot be converted into a PO.</p>
+    <p>Why? Spending control and segregation of duties. Auditors (and internal control frameworks such as SOX or Indian IFC) require that large spends are approved by authorised managers, and that the approval is recorded in the system.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Characteristics are the "questions" (How much? Which document type? Which plant?). The class is the "questionnaire" holding those questions. The release strategy is the "answer sheet": for this combination of answers, these approvers must sign in this order.</div>
+
+    <div class="card-grid">
+      <div class="card"><h4>Business problem 1</h4><p>Buyers could order INR 50 lakh machines without manager approval.</p></div>
+      <div class="card"><h4>Business problem 2</h4><p>Paper approvals are slow and impossible to audit.</p></div>
+      <div class="card"><h4>Business problem 3</h4><p>Approvers change; the rules (value limits) must stay in the system, not in people's heads.</p></div>
+      <div class="card"><h4>Solution</h4><p>Value- and attribute-based strategies, release codes linked to authorisations, optional workflow notifications.</p></div>
+    </div>
+
+    <h3>Where it fits in P2P</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["PR created ME51N"] --> B{"PR strategy found?"}
+  B -->|Yes| C["PR release ME54N or ME55"]
+  B -->|No| D["PR free for PO"]
+  C --> D
+  D --> E["PO created ME21N"]
+  E --> F{"PO strategy found?"}
+  F -->|Yes| G["PO release ME29N or ME28"]
+  F -->|No| H["PO output to supplier"]
+  G --> H
+  H --> I["Goods Receipt"]
+</pre>
+      <div class="diagram-caption">Figure: Release strategies sit between document creation and the next step (PR conversion or PO output).</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Characteristic</td><td>A decision criterion based on a field of the communication structure, e.g. CEKKO-GNETW (PO total value). Created in CT04.</td></tr>
+        <tr><td>Communication structure</td><td>CEBAN for PRs (item-level fields), CEKKO for POs and other external purchasing documents (header-level fields).</td></tr>
+        <tr><td>Class (class type 032)</td><td>A container of characteristics used for release strategies. Created in CL02.</td></tr>
+        <tr><td>Release group</td><td>2-character key linking strategies to one class (e.g. 01 for POs). For PRs it also decides item-wise vs overall release.</td></tr>
+        <tr><td>Release code</td><td>2-character key representing an approver role (e.g. P1 purchasing manager, F1 finance head). Linked to users via authorization object M_EINK_FRG.</td></tr>
+        <tr><td>Release indicator</td><td>Status of the document: e.g. blocked (no follow-on activity) or released (output/conversion allowed). Also controls changeability after release.</td></tr>
+        <tr><td>Release strategy</td><td>2-character key within a release group: which codes approve, prerequisites (order), resulting indicators (release statuses), and classification values (when it applies).</td></tr>
+        <tr><td>Release prerequisite</td><td>Rule "code F1 can release only after P1".</td></tr>
+        <tr><td>Overall vs item-wise release</td><td>PRs can be released per item (CEBAN) or as a whole document; POs are always released as a whole.</td></tr>
+        <tr><td>Reset of release</td><td>If a released document is changed beyond tolerance, SAP restarts the approval.</td></tr>
+        <tr><td>Flexible workflow</td><td>S/4HANA approval framework configured in Fiori (conditions, steps, agents), alternative to classic release strategy.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>How SAP determines the strategy at save (step by step)</h3>
+    <ol>
+      <li>The buyer saves the PO. SAP fills the communication structure CEKKO from the document (document type NB, purchasing org 1000, total net value 4,20,000 INR...).</li>
+      <li>SAP reads the class used by the PO release groups (e.g. ZPO_REL).</li>
+      <li>It searches the classified objects (strategies) whose characteristic values match every CEKKO value. All characteristics in the class must match; a blank value in a strategy means it never matches for that characteristic.</li>
+      <li>If exactly one strategy matches, it is assigned to the PO (group + strategy), the release indicator becomes the initial status (e.g. B) and workflow work items are created for codes with workflow.</li>
+      <li>If no strategy matches, the PO is not subject to release. If several match, SAP takes the first found, which is a design error: bands must not overlap.</li>
+      <li>On every later change, SAP re-evaluates (depending on the release indicator's changeability) and may reset the release.</li>
+    </ol>
+
+    <h3>PR release vs PO release at a glance</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Purchase requisition</th><th>Purchase order</th></tr></thead>
+      <tbody>
+        <tr><td>Communication structure</td><td>CEBAN</td><td>CEKKO</td></tr>
+        <tr><td>Level</td><td>Item-wise or overall</td><td>Header (overall) only</td></tr>
+        <tr><td>Value characteristic</td><td>GSWRT (item value; for overall release the total)</td><td>GNETW (total net value)</td></tr>
+        <tr><td>Config T-code</td><td>OMGQ</td><td>OMGS</td></tr>
+        <tr><td>Individual / collective release</td><td>ME54N / ME55</td><td>ME29N / ME28</td></tr>
+        <tr><td>Blocked effect</td><td>Cannot be converted to RFQ/PO</td><td>Cannot be output; GR not allowed</td></tr>
+        <tr><td>Typical approver</td><td>Cost center owner / department head</td><td>Purchasing manager / plant head / CFO</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Real-world example</h3>
+    <p>At ABC Manufacturing, standard POs (NB) in purchasing org 1000 up to INR 1 lakh need no approval. From INR 1 lakh to 10 lakh the purchasing manager (code P1) releases. Above INR 10 lakh the purchasing manager and then the plant head (code H1) release. PO 4500000101 worth INR 69,500 needs no approval; PO 4500000105 worth INR 4,20,000 waits for P1.</p>
+
+    <div class="callout s4"><span class="c-title">ECC vs S/4HANA</span>The classic classification-based release procedure (CEKKO/CEBAN, OMGS/OMGQ) still works in S/4HANA on-premise. SAP's strategic direction is the <strong>flexible workflow</strong> for purchase requisitions, purchase orders, contracts, scheduling agreements, RFQs and supplier invoices, configured with Fiori apps (e.g. <em>Manage Workflows for Purchase Orders</em>) and approved in <em>My Inbox</em>. You must use one approach per document category, not both. S/4HANA public cloud uses flexible workflow only.</div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites &amp; Dependencies</h2>
+    <ul>
+      <li><strong>Org structure:</strong> purchasing org 1000, plants 1000/1100, purchasing groups 001/002, company code 1000.</li>
+      <li><strong>Document types:</strong> NB/ZIMP etc. already configured (topic 7 and 9).</li>
+      <li><strong>Approval matrix:</strong> signed-off Delegation of Authority (DoA) document from the client: who approves what, value bands, currency.</li>
+      <li><strong>Roles and authorizations:</strong> PFCG roles with M_EINK_FRG (release group + code) for each approver.</li>
+      <li><strong>Workflow (optional):</strong> SWU3 basic workflow customizing done by Basis/workflow team if email/inbox notification is needed; user-to-code assignment (directly or via HR org structure).</li>
+      <li><strong>Classification system</strong> available (class type 032 exists in standard).</li>
+    </ul>
+    <table>
+      <thead><tr><th>Prerequisite</th><th>Where</th><th>Needed for</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Approved DoA matrix</td><td>Business document</td><td>Strategy design</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Characteristics on CEKKO / CEBAN</td><td>CT04</td><td>Strategy determination</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Class of type 032</td><td>CL02</td><td>Grouping characteristics</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Release groups, codes, indicators, strategies</td><td>OMGS (PO), OMGQ (PR)</td><td>Approval logic</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Authorization object M_EINK_FRG in roles</td><td>PFCG</td><td>Users can release</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Workflow customizing / agent assignment</td><td>SWU3, OMGS workflow settings</td><td>Inbox notifications</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Flexible workflow activation (S/4HANA)</td><td>SPRO + Fiori apps</td><td>Fiori-based approvals</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Output determination respects release</td><td>Output config</td><td>No output before release</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>SAP Configuration (SPRO)</h2>
+    <p>The configuration is done in a strict sequence. Characteristics must exist before the class, the class before release groups, and groups/codes/indicators before strategies. The PO procedure lives under <span class="path">SPRO → Materials Management → Purchasing → Purchase Order → Release Procedure for Purchase Orders</span>; the PR procedure under <span class="path">SPRO → Materials Management → Purchasing → Purchase Requisition → Release Procedure → Procedure with Classification</span>.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Characteristics CT04"] --> B["Class type 032 CL02"]
+  B --> C["Release Group"]
+  D["Release Codes"] --> F["Release Strategy"]
+  C --> D
+  E["Release Indicators"] --> F
+  C --> F
+  F --> G["Classification values"]
+  F --> H["Prerequisites and Statuses"]
+  D --> I["Authorization M_EINK_FRG"]
+  D --> J["Workflow agent optional"]
+</pre>
+      <div class="diagram-caption">Figure: Release procedure configuration sequence and dependencies.</div>
+    </div>
+
+    <h3>3.1 Characteristics</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Edit Characteristic</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Purchase Order → Release Procedure for Purchase Orders → Edit Characteristic</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">CT04</span></td></tr>
+        <tr><td>Purpose</td><td>Create one characteristic per decision field, referencing the communication structure field (Additional data tab: table name CEKKO, field name e.g. GNETW). Value assignment: single or multiple values; for value, use interval values allowed.</td></tr>
+        <tr><td>Example</td><td>ZPO_VALUE → CEKKO-GNETW, data type CURR, currency INR, multiple values + intervals allowed. ZPO_DOCTYPE → CEKKO-BSART (values NB, ZIMP). ZPO_PORG → CEKKO-EKORG (1000).</td></tr>
+        <tr><td>Validation</td><td>CT04 display: Additional data shows CEKKO-GNETW; status "Released".</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Common CEKKO fields (PO)</th><th>Meaning</th><th>Common CEBAN fields (PR)</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>GNETW</td><td>Total net order value (header)</td><td>GSWRT</td><td>Total value of PR item</td></tr>
+        <tr><td>BSART</td><td>Document type</td><td>BSART</td><td>PR document type</td></tr>
+        <tr><td>EKORG</td><td>Purchasing organization</td><td>EKGRP</td><td>Purchasing group</td></tr>
+        <tr><td>EKGRP</td><td>Purchasing group</td><td>WERKS</td><td>Plant</td></tr>
+        <tr><td>BUKRS</td><td>Company code</td><td>MATKL</td><td>Material group</td></tr>
+        <tr><td>WERKS</td><td>Plant (header-level communication of item plant)</td><td>KNTTP</td><td>Account assignment category</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Watch out</span>For a currency characteristic always set the currency (INR). With multiple currencies, SAP converts the document value into the characteristic currency. Use intervals like "100000.01 - 1000000" (with a decimal step) so bands do not overlap; overlapping values cause the wrong strategy or none.</div>
+
+    <h3>3.2 Class</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Edit Class</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Purchase Order → Release Procedure for Purchase Orders → Edit Class</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">CL02</span></td></tr>
+        <tr><td>Purpose</td><td>Create a class of class type 032 (release strategy) and add the characteristics.</td></tr>
+        <tr><td>Example</td><td>Class ZPO_REL, type 032, status Released, characteristics ZPO_VALUE, ZPO_DOCTYPE, ZPO_PORG. Separate class ZPR_REL for PRs (CEBAN characteristics).</td></tr>
+        <tr><td>Validation</td><td>CL02 display: characteristics tab lists all three.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout interview"><span class="c-title">Interview point</span>All PO release groups must use the same class (one class for all PO groups). PRs use a different class with CEBAN characteristics. You cannot mix CEBAN and CEKKO in one class.</div>
+
+    <h3>3.3 Release groups</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define Release Procedure for Purchase Orders → Release Groups</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Purchase Order → Release Procedure for Purchase Orders → Define Release Procedure for Purchase Orders</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMGS</span> (PR: <span class="tcode">OMGQ</span>)</td></tr>
+        <tr><td>Purpose</td><td>Create a release group and assign the class. For PRs, the "OvRelPReq" indicator decides overall release (must also match the PR document type's overall release indicator).</td></tr>
+        <tr><td>Example</td><td>Group 01 "PO approvals ABC", class ZPO_REL.</td></tr>
+        <tr><td>Validation</td><td>Group 01 visible in OMGS → Release Groups.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 Release codes</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Release Codes</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Purchase Order → Release Procedure for Purchase Orders → Define Release Procedure for Purchase Orders → Release Codes</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMGS</span></td></tr>
+        <tr><td>Purpose</td><td>Define approver codes per group; set the workflow indicator if workflow should notify the agent (agent assigned via workflow settings or org structure).</td></tr>
+        <tr><td>Example</td><td>Group 01: P1 Purchasing Manager, H1 Plant Head.</td></tr>
+        <tr><td>Validation</td><td>Codes appear in strategy definition.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 Release indicators</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Release Indicator</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Purchase Order → Release Procedure for Purchase Orders → Define Release Procedure for Purchase Orders → Release Indicator</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMGS</span></td></tr>
+        <tr><td>Purpose</td><td>Define statuses: "Released" flag (released for output/follow-on), changeability (e.g. changes allowed with new strategy determination / re-release if value increases beyond %), value change tolerance %.</td></tr>
+        <tr><td>Example</td><td>B = Blocked (not released); R = Released, changeability "changeable, new release in case of new strategy or value change", value change 10%.</td></tr>
+        <tr><td>Validation</td><td>Increase a released PO value by 15% in ME22N → release reset to B.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Tip</span>Changeability and value tolerance protect against "approve small, then increase". Agree the tolerance % with internal audit; 0% is very strict and causes many re-approvals for small price corrections.</div>
+
+    <h3>3.6 Release strategies</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Release Strategies</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Purchase Order → Release Procedure for Purchase Orders → Define Release Procedure for Purchase Orders → Release Strategies</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMGS</span></td></tr>
+        <tr><td>Purpose</td><td>Per group + strategy: list release codes, set <strong>Release prerequisites</strong> (sequence), <strong>Release statuses</strong> (which indicator results after which combination of releases), <strong>Classification</strong> (characteristic values that select this strategy). Use "Release simulation" to test.</td></tr>
+        <tr><td>Example</td><td>01/S1 "1 lakh to 10 lakh": code P1; statuses: none = B, P1 = R. Classification: value 100000.01–1000000 INR, doc type NB, porg 1000. 01/S2 "above 10 lakh": codes P1, H1; prerequisite H1 after P1; statuses none = B, P1 = B, P1+H1 = R; value greater than 1000000 (entered as interval 1000000.01–99999999999).</td></tr>
+        <tr><td>Validation</td><td>Release simulation shows R only after P1+H1. Create PO 4500000105 (INR 4,20,000): Release strategy tab shows S1, P1 pending.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.7 Workflow and agent assignment (optional)</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Workflow (assign agents to release code)</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Purchase Order → Release Procedure for Purchase Orders → Define Release Procedure for Purchase Orders → Workflow</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMGS</span></td></tr>
+        <tr><td>Purpose</td><td>For codes with the workflow indicator, assign the agent (user, position, org unit) so approvers receive work items in the inbox (SBWP / My Inbox).</td></tr>
+        <tr><td>Example</td><td>Group 01, code P1 → user PURMGR01; H1 → position "Plant Head Pune".</td></tr>
+        <tr><td>Validation</td><td>After PO save, PURMGR01 sees a work item; approving it releases P1.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.8 Authorization for release codes</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Assign release group/code to roles</td></tr>
+        <tr><td>SPRO path</td><td>Not in SPRO; done in role maintenance (security team)</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">PFCG</span></td></tr>
+        <tr><td>Purpose</td><td>Object M_EINK_FRG with fields FRGGR (release group) and FRGCO (release code) decides who may release.</td></tr>
+        <tr><td>Example</td><td>Role Z_MM_PO_APPROVER_P1: FRGGR 01, FRGCO P1, plus ME29N/ME28 transaction access.</td></tr>
+        <tr><td>Validation</td><td>User without the role gets an authorization error in ME29N; with role can release.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.9 PR release procedure (comparison)</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Set Up Procedure with Classification (PR)</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Purchase Requisition → Release Procedure → Procedure with Classification → Set Up Procedure with Classification</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMGQ</span></td></tr>
+        <tr><td>Purpose</td><td>Same building blocks with CEBAN characteristics; release group decides item-wise or overall release (with PR document type setting "Overall release of purchase requisitions").</td></tr>
+        <tr><td>Example</td><td>Group 02, class ZPR_REL, code C1 cost center owner for PR item value above INR 50,000 with account assignment K.</td></tr>
+        <tr><td>Validation</td><td>ME51N PR 10000012 with K item INR 60,000 shows release strategy tab; ME54N releases it.</td></tr>
+      </tbody>
+    </table>
+    <p>SAP also offers a simple "procedure without classification" for PRs (release conditions by plant, account assignment, material group, value), but it supports only item-level release and few criteria; classification is the norm.</p>
+
+    <h3>3.10 Flexible workflow for purchase orders (S/4HANA)</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Activate flexible workflow for purchase orders; define workflow in Fiori</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Purchase Order → Flexible Workflow for Purchase Orders</span> (activation per document type; exact sub-node names vary by release)</td></tr>
+        <tr><td>T-code</td><td>SPRO for activation; Fiori apps for workflow definition</td></tr>
+        <tr><td>Purpose</td><td>Model approvals as workflow with start conditions (e.g. net value greater than INR 1,00,000, document type NB) and steps (approver determined by team/responsibility, manager of requester, or BAdI). Approvers use My Inbox.</td></tr>
+        <tr><td>Example</td><td>In <em>Manage Workflows for Purchase Orders</em>: workflow "ABC PO above 1 lakh", condition total net amount greater than 100000 INR; step 1 purchasing manager (responsibility rule from <em>Manage Teams and Responsibilities</em>); step 2 plant head if value greater than 1000000.</td></tr>
+        <tr><td>Validation</td><td>Create PO INR 4,20,000; approver sees it in My Inbox; after approval the PO status becomes released and output is sent.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">Classic vs flexible workflow</span>
+      <table>
+        <thead><tr><th>Aspect</th><th>Classic release strategy</th><th>Flexible workflow</th></tr></thead>
+        <tbody>
+          <tr><td>Configuration</td><td>CT04, CL02, OMGS/OMGQ (IT/consultant)</td><td>Fiori apps by key users, with SPRO activation</td></tr>
+          <tr><td>Criteria</td><td>Communication structure fields (CEKKO/CEBAN, extendable by user exit)</td><td>Predefined conditions plus BAdI for custom ones</td></tr>
+          <tr><td>Approver determination</td><td>Release code + authorization (M_EINK_FRG)</td><td>Teams and responsibilities, manager, BAdI</td></tr>
+          <tr><td>Approval UI</td><td>ME29N/ME28, optional SAP Business Workplace</td><td>My Inbox (Fiori), mobile friendly</td></tr>
+          <tr><td>Availability</td><td>ECC and S/4HANA on-premise/private cloud</td><td>S/4HANA only (incl. public cloud)</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 3A ============ -->
+  <section class="chapter" id="tables">
+    <h2><span class="ch-num">Chapter 3A</span>Table-Level Configuration: Tables, Fields &amp; Values</h2>
+    <p>The classic release procedure is stored in two worlds. The <strong>purchasing customizing tables</strong> (<code>T16FG</code>, <code>T16FC</code>, <code>T16FB</code>, <code>T16FS</code>) hold groups, codes, indicators and strategies. The <strong>classification tables</strong> (<code>CABN</code>, <code>KLAH</code>, <code>KSSK</code>, <code>AUSP</code>) hold the characteristics, the class and the values that pick a strategy. At runtime SAP fills communication structure <code>CEKKO</code> (PO) or <code>CEBAN</code> (PR) from the document and searches the classification for a strategy whose values match.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["SPRO: Release Strategies (OMGS)"] --> B["Tables T16FS and T16FC"]
+  C["Classification tab in strategy"] --> D["KSSK and AUSP class type 032"]
+  E["PO saved in ME21N"] --> F["CEKKO filled: GNETW BSART EKORG"]
+  F --> G["Search AUSP for matching values"]
+  D --> G
+  G --> H["EKKO FRGGR FRGSX FRGKE set"]
+  B --> H
+</pre>
+      <div class="diagram-caption">Figure: Release strategy determination from customizing and classification tables to the PO header.</div>
+    </div>
+
+    <h3>3A.1 Config table map for the release procedure</h3>
+    <table>
+      <thead><tr><th>Setting / business need</th><th>SPRO activity / T-code</th><th>Maintenance view (SM30)</th><th>Table</th><th>Key fields</th><th>Field to change (technical name + label)</th><th>Values &amp; meaning</th><th>Example value for ABC Manufacturing</th></tr></thead>
+      <tbody>
+        <tr><td>Decision criterion: PO value</td><td>Edit Characteristic / <span class="tcode">CT04</span></td><td>Not SM30 (classification transaction)</td><td><code>CABN</code> (texts <code>CABNT</code>)</td><td><code>ATINN</code> (internal characteristic number)</td><td><code>ATNAM</code> characteristic name; reference table and field on the Additional data tab (confirm field names with F1)</td><td>Reference to <code>CEKKO</code>-<code>GNETW</code> makes SAP read the PO total net value</td><td><code>ATNAM</code> ZPO_VALUE → <code>CEKKO-GNETW</code>, CURR, INR, intervals allowed</td></tr>
+        <tr><td>Group criteria into one class</td><td>Edit Class / <span class="tcode">CL02</span></td><td>Not SM30</td><td><code>KLAH</code> (class header), <code>KSML</code> (characteristics of class)</td><td><code>CLINT</code> internal class number; <code>KLART</code> class type</td><td><code>CLASS</code> class name, <code>KLART</code> class type</td><td><code>KLART</code> 032 = release strategy class</td><td>ZPO_REL, class type 032</td></tr>
+        <tr><td>Release group for POs</td><td>Release Groups / <span class="tcode">OMGS</span></td><td>Via OMGS</td><td><code>T16FG</code></td><td><code>FRGOT</code> (release object), <code>FRGGR</code> (release group)</td><td><code>FRGGR</code> new entry; class assignment (label "Class"); for PRs the "OvRelPReq" overall release flag (confirm field names with F1)</td><td><code>FRGOT</code> 1 = purchase requisition, 2 = purchasing document (PO, contract, SA, RFQ)</td><td><code>FRGOT</code> 2, <code>FRGGR</code> 01, class ZPO_REL</td></tr>
+        <tr><td>Approver codes</td><td>Release Codes / <span class="tcode">OMGS</span></td><td>Via OMGS</td><td><code>T16FC</code> (texts <code>T16FD</code>)</td><td><code>FRGGR</code>, <code>FRGCO</code></td><td><code>FRGCO</code> release code; workflow indicator <code>FRGWF</code> (confirm with F1)</td><td>Workflow indicator blank = no workflow; other values switch on workflow and select how the agent is found (check the options with F4)</td><td>01/P1 Purchasing Manager, 01/H1 Plant Head, workflow indicator set</td></tr>
+        <tr><td>Released / blocked statuses</td><td>Release Indicator / <span class="tcode">OMGS</span></td><td>Via OMGS</td><td><code>T16FB</code></td><td><code>FRGKE</code> (release indicator)</td><td>"Released" flag, changeability, value change % (confirm field names with F1)</td><td>Released flag set = PO may be output and goods received. Changeability e.g. 4 = changeable, new release if new strategy or value change (confirm with F4)</td><td>B = blocked; R = released, changeability 4, value change 10%</td></tr>
+        <tr><td>Which codes approve which band</td><td>Release Strategies / <span class="tcode">OMGS</span></td><td>Via OMGS</td><td><code>T16FS</code> (texts <code>T16FT</code>)</td><td><code>FRGGR</code>, <code>FRGSX</code> (release strategy)</td><td><code>FRGC1</code> to <code>FRGC8</code> release codes 1 to 8 of the strategy</td><td>Up to 8 codes per strategy, in sequence</td><td>01/S1: <code>FRGC1</code> P1. 01/S2: <code>FRGC1</code> P1, <code>FRGC2</code> H1</td></tr>
+        <tr><td>Approval sequence and resulting status</td><td>Release Strategies → Release prerequisites / Release statuses</td><td>Via OMGS</td><td>Maintained via the strategy screens in OMGS (stored in further <code>T16F*</code> tables; confirm with F1)</td><td><code>FRGGR</code>, <code>FRGSX</code></td><td>Prerequisite matrix; status per release combination</td><td>Status column holds a <code>T16FB</code> indicator</td><td>S2: H1 requires P1; none = B, P1 = B, P1 + H1 = R</td></tr>
+        <tr><td>Values that select the strategy</td><td>Release Strategies → Classification (or <span class="tcode">CL24N</span>)</td><td>Not SM30</td><td><code>KSSK</code> (object to class), <code>AUSP</code> (values)</td><td><code>OBJEK</code> (release group + strategy, e.g. 01S1), <code>KLART</code> 032, <code>ATINN</code></td><td><code>ATWRT</code> character value; <code>ATFLV</code> / <code>ATFLB</code> numeric from / to value</td><td>All characteristic values must match the document for the strategy to be found</td><td>01S1: ZPO_VALUE 100000.01 to 1000000, ZPO_DOCTYPE NB, ZPO_PORG 1000</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3A.2 Master and transaction data fields that drive release behaviour</h3>
+    <table>
+      <thead><tr><th>Table</th><th>Field</th><th>What it controls</th><th>Where it is maintained / seen in the UI</th></tr></thead>
+      <tbody>
+        <tr><td><code>CEKKO</code> (structure, not a table)</td><td><code>GNETW</code>, <code>BSART</code>, <code>EKORG</code>, <code>EKGRP</code>, <code>BUKRS</code>, <code>WERKS</code></td><td>Runtime values compared with the classification. Not stored; filled from <code>EKKO</code> / <code>EKPO</code> when the PO is checked or saved</td><td>Derived from the PO header and items in ME21N / ME22N</td></tr>
+        <tr><td><code>CEBAN</code> (structure)</td><td><code>GSWRT</code>, <code>BSART</code>, <code>WERKS</code>, <code>KNTTP</code>, <code>MATKL</code></td><td>Same role for purchase requisitions</td><td>Derived from the PR item in ME51N</td></tr>
+        <tr><td><code>EKKO</code></td><td><code>FRGGR</code>, <code>FRGSX</code></td><td>Release group and strategy determined for the PO</td><td>ME23N header, Release strategy tab</td></tr>
+        <tr><td><code>EKKO</code></td><td><code>FRGKE</code></td><td>Current release indicator (B blocked, R released)</td><td>Release strategy tab; set by ME29N / ME28</td></tr>
+        <tr><td><code>EKKO</code></td><td><code>FRGZU</code></td><td>Release status: which codes have already released (one position per code)</td><td>Release strategy tab, green ticks per code</td></tr>
+        <tr><td><code>EKKO</code></td><td><code>FRGRL</code></td><td>"Release not yet completely effected" flag</td><td>Set while approvals are pending</td></tr>
+        <tr><td><code>EBAN</code></td><td><code>FRGGR</code>, <code>FRGST</code>, <code>FRGKZ</code>, <code>FRGZU</code></td><td>PR release group, strategy, indicator and status</td><td>ME53N item, Release strategy tab</td></tr>
+        <tr><td>Authorization object <code>M_EINK_FRG</code></td><td><code>FRGGR</code>, <code>FRGCO</code></td><td>Who may release with which group and code</td><td>PFCG roles (security team)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3A.3 How to find the intended value</h3>
+    <ol class="steps">
+      <li><strong>F1 on the field</strong> In OMGS (for example on "Release indicator") press F1 → Technical Information: table/view, field name, data element and screen.</li>
+      <li><strong>F4 value help</strong> F4 on changeability or workflow indicator lists the fixed values with their meaning.</li>
+      <li><strong>SE11 domain fixed values</strong> SE11 → data element → domain → Value Range, for example for the release object (1 PR, 2 purchasing document).</li>
+      <li><strong>SE16N on the check table</strong> <code>T16FG</code>, <code>T16FC</code>, <code>T16FB</code>, <code>T16FS</code> show what already exists; <code>CABN</code> shows characteristics and their reference fields.</li>
+      <li><strong>Compare with SAP reference</strong> Check the SAP demo entries in client 000 (if present) or compare DEV and QAS with <span class="tcode">SCU0</span>. For classification, compare with <span class="tcode">CL24N</span> / <span class="tcode">CL30N</span> output in both systems.</li>
+      <li><strong>Read the IMG documentation</strong> The documentation of "Define Release Procedure for Purchase Orders" explains changeability values and the workflow indicator in detail.</li>
+      <li><strong>Check the design document</strong> The approval matrix (value bands, approvers per plant) is a business decision signed by finance and audit. Values in <code>AUSP</code> must match that matrix exactly.</li>
+    </ol>
+
+    <h3>3A.4 How to change it safely</h3>
+    <ol class="steps">
+      <li><strong>Change in DEV</strong> OMGS for groups, codes, indicators and strategies; CT04 / CL02 for characteristics and class. Never SE16N edit mode on <code>T16F*</code>, <code>KSSK</code> or <code>AUSP</code>.</li>
+      <li><strong>Save into a transport</strong> OMGS entries go into a customizing request (<span class="tcode">SE09</span> / <span class="tcode">SE10</span>). Classification values are master data: transport them via the OMGS "Transport" function or the classification transport (ALE/CTS) agreed in the project, or maintain them in each client with <span class="tcode">CL24N</span>.</li>
+      <li><strong>Unit test</strong> Use "Release simulation" in the strategy and create test POs in each value band.</li>
+      <li><strong>Verify</strong> SE16N on <code>T16FS</code> and <code>AUSP</code>; <span class="tcode">SCU0</span> for customizing tables.</li>
+      <li><strong>Release and move</strong> Release → QAS → test all bands and document types → PRD after sign-off.</li>
+    </ol>
+    <div class="callout danger"><span class="c-title">Never do this</span>Updating <code>AUSP</code> or <code>T16FS</code> directly bypasses the consistency check of OMGS (the "Check releases" function), creates no change document and no transport. A single wrong <code>ATFLB</code> value can leave a value band uncovered, so POs are created with no approval at all.</div>
+    <div class="callout warn"><span class="c-title">Business impact of changing release settings</span>
+      <ul>
+        <li>Changed classification values affect only POs whose strategy is re-determined (new POs or changed POs). Already released POs keep their status; open blocked POs may get a new strategy on the next change and lose earlier approvals.</li>
+        <li>Deleting a release code or strategy that open POs still reference makes those POs impossible to release; release or close them first.</li>
+        <li>Lowering the value change tolerance in <code>T16FB</code> creates more re-approvals for small price corrections.</li>
+        <li>New codes need <code>M_EINK_FRG</code> roles at the same time, otherwise nobody can release.</li>
+      </ul>
+    </div>
+
+    <h3>3A.5 Worked example: include import POs (ZIMP) in strategy S1</h3>
+    <p>Requirement: ABC Manufacturing created document type ZIMP. Import POs between INR 1 lakh and 10 lakh must follow the same approval as NB. Today a ZIMP PO of INR 4,20,000 gets no strategy because the classification only contains NB.</p>
+    <table>
+      <thead><tr><th>Table / field</th><th>Before</th><th>After</th></tr></thead>
+      <tbody>
+        <tr><td><code>CABN</code>: ZPO_DOCTYPE allowed values (CT04 Values tab)</td><td>NB</td><td>NB, ZIMP</td></tr>
+        <tr><td><code>AUSP</code>: <code>OBJEK</code> 01S1, <code>KLART</code> 032, characteristic ZPO_DOCTYPE, <code>ATWRT</code></td><td>NB</td><td>NB and ZIMP (two value rows)</td></tr>
+        <tr><td><code>AUSP</code>: <code>OBJEK</code> 01S2, characteristic ZPO_DOCTYPE, <code>ATWRT</code></td><td>NB</td><td>NB and ZIMP</td></tr>
+        <tr><td><code>T16FS</code> 01/S1 <code>FRGC1</code></td><td>P1</td><td>P1 (unchanged)</td></tr>
+        <tr><td>Test PO <code>EKKO</code> (ZIMP, INR 4,20,000): <code>FRGGR</code> / <code>FRGSX</code> / <code>FRGKE</code></td><td>blank / blank / blank (no approval)</td><td>01 / S1 / B</td></tr>
+      </tbody>
+    </table>
+    <p>Validation: after P1 releases the test PO in ME29N, <code>FRGKE</code> becomes R and output can be sent.</p>
+
+    <h3>3A.6 Analysis queries (SE16N)</h3>
+    <table>
+      <thead><tr><th>Question</th><th>Table</th><th>Selection fields</th><th>What you learn</th></tr></thead>
+      <tbody>
+        <tr><td>Which strategies and codes exist for group 01?</td><td><code>T16FS</code></td><td><code>FRGGR</code> = 01</td><td>Each <code>FRGSX</code> with its codes <code>FRGC1</code> to <code>FRGC8</code></td></tr>
+        <tr><td>Is every strategy classified?</td><td><code>KSSK</code></td><td><code>KLART</code> = 032</td><td>Objects like 01S1, 01S2. A strategy missing here is never determined</td></tr>
+        <tr><td>Do the value bands have gaps or overlaps?</td><td><code>AUSP</code></td><td><code>KLART</code> = 032, <code>ATINN</code> = ZPO_VALUE (internal number from <code>CABN</code>)</td><td><code>ATFLV</code> / <code>ATFLB</code> per strategy, sorted by value</td></tr>
+        <tr><td>Which POs are waiting for approval?</td><td><code>EKKO</code></td><td><code>BSTYP</code> = F, <code>FRGKE</code> = B, <code>BUKRS</code> = 1000</td><td>Blocked POs with <code>FRGSX</code> and <code>FRGZU</code> (who has already approved)</td></tr>
+        <tr><td>Which document field does each characteristic read?</td><td><code>CABN</code></td><td><code>ATNAM</code> = ZPO*</td><td>Reference table and field (e.g. <code>CEKKO</code> / <code>GNETW</code>) per characteristic</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>SAP S/4HANA UI Navigation</h2>
+
+    <h3>4.1 Individual release of a PO</h3>
+    <table>
+      <thead><tr><th>Channel</th><th>How</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI</td><td><span class="tcode">ME29N</span> Release Purchase Order</td></tr>
+        <tr><td>Fiori</td><td>My Inbox (classic workflow items or flexible workflow); <em>Approve Purchase Orders</em> app</td></tr>
+        <tr><td>Launchpad</td><td>Home → My Inbox tile (approvers)</td></tr>
+        <tr><td>Menu</td><td>Logistics → Materials Management → Purchasing → Purchase Order → Release → Individual Release</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Field / element</th><th>Where</th><th>Example</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Release group</td><td>Header → Release strategy tab</td><td>01</td><td>Group found by classification</td></tr>
+        <tr><td>Release strategy</td><td>Header → Release strategy tab</td><td>S1</td><td>Strategy determined from values</td></tr>
+        <tr><td>Release codes with status icons</td><td>Header → Release strategy tab</td><td>P1 (pending)</td><td>Green tick = released, cross = pending, release possible icon</td></tr>
+        <tr><td>Release indicator</td><td>Header → Release strategy tab</td><td>B → R</td><td>Current status</td></tr>
+        <tr><td>Release / Cancel release buttons</td><td>Header tab / toolbar</td><td>Release</td><td>Approve or reset own release</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> Enter <span class="tcode">ME29N</span>; use "Other Purchase Order" and enter 4500000105.</li>
+      <li><strong>Org data</strong> Check header supplier, purchasing org 1000, total value INR 4,20,000.</li>
+      <li><strong>Fields</strong> Header → Release strategy tab: group 01, strategy S1, code P1 shows "release possible".</li>
+      <li><strong>Save / Execute</strong> Click Release (flag icon), then Save. Message "Purchase order 4500000105 changed".</li>
+      <li><strong>Verify</strong> ME23N → Release strategy tab: P1 green, indicator R; output sent (Messages button shows processed status).</li>
+    </ol>
+
+    <h3>4.2 Collective release of POs</h3>
+    <ol class="steps">
+      <li><strong>Open</strong> Enter <span class="tcode">ME28</span>.</li>
+      <li><strong>Org data</strong> Release group 01, release code P1, purchasing org 1000 (optional filters: document type NB, supplier).</li>
+      <li><strong>Fields</strong> Keep "Set release" selected and "Release prerequisite fulfilled" checked to see only POs waiting for you.</li>
+      <li><strong>Save / Execute</strong> Execute (F8), select POs, click Release, then Save.</li>
+      <li><strong>Verify</strong> Status column shows released; ME2N lists them with release indicator R.</li>
+    </ol>
+
+    <h3>4.3 PR release</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>SAP GUI</th><th>Fiori</th></tr></thead>
+      <tbody>
+        <tr><td>Individual release of PR</td><td><span class="tcode">ME54N</span></td><td>My Inbox / <em>Approve Purchase Requisitions</em></td></tr>
+        <tr><td>Collective release of PRs</td><td><span class="tcode">ME55</span></td><td>My Inbox</td></tr>
+        <tr><td>Release contracts</td><td><span class="tcode">ME35K</span></td><td>My Inbox (flexible workflow for contracts)</td></tr>
+        <tr><td>Release scheduling agreements</td><td><span class="tcode">ME35L</span></td><td>My Inbox</td></tr>
+        <tr><td>List POs by release status</td><td>ME2N / ME28 (display mode)</td><td>Manage Purchase Orders filter "Status"</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">ME55</span>.</li>
+      <li><strong>Org data</strong> Release code C1, release group 02, plant 1000.</li>
+      <li><strong>Fields</strong> Check "Items for overall release" if group 02 uses overall release; otherwise item-wise list.</li>
+      <li><strong>Save / Execute</strong> Execute, select PR 10000012, release, save.</li>
+      <li><strong>Verify</strong> ME53N → Release strategy tab shows C1 released; PR now appears in ME57/ME21N document overview.</li>
+    </ol>
+
+    <h3>4.4 Approve in My Inbox (flexible workflow)</h3>
+    <ol class="steps">
+      <li><strong>Open</strong> Fiori launchpad → My Inbox.</li>
+      <li><strong>Org data</strong> Filter by task type "Approve Purchase Order".</li>
+      <li><strong>Fields</strong> Review supplier, net amount, items, attachments; add a comment if needed.</li>
+      <li><strong>Save / Execute</strong> Click Approve (or Reject with reason).</li>
+      <li><strong>Verify</strong> In Manage Purchase Orders, status shows approved; process flow/approval details show the approver and timestamp.</li>
+    </ol>
+    <h3>4.5 Release simulation in configuration</h3>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">OMGS</span> → Release Strategies → double-click group 01 / strategy S2.</li>
+      <li><strong>Org data</strong> Check the Classification button: values for value band, document type NB, purchasing org 1000.</li>
+      <li><strong>Fields</strong> Click "Release simulation"; select code P1 and press "Simulate release".</li>
+      <li><strong>Save / Execute</strong> Observe the resulting indicator (B); then select H1 and simulate again (R).</li>
+      <li><strong>Verify</strong> Use "Check release strategies" (where available in your release) to detect missing statuses or prerequisites before transporting.</li>
+    </ol>
+
+    <div class="callout tip"><span class="c-title">Alternative navigation</span>Buyers can check why a PO is blocked in ME23N → header Release strategy tab (classic) or in Manage Purchase Orders → approval details (flexible). ME28 with "list only" mode is a quick monitor of pending approvals per code.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>End-to-End Business Process</h2>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Buyer saves PO ME21N"] --> B["SAP reads CEKKO values"]
+  B --> C{"Strategy matched?"}
+  C -->|No| D["PO released by default"]
+  C -->|Yes| E["PO blocked, indicator B"]
+  E --> F["Notify P1 via inbox"]
+  F --> G["P1 releases ME29N"]
+  G --> H{"More codes?"}
+  H -->|Yes| I["H1 releases"]
+  H -->|No| J["Indicator R"]
+  I --> J
+  J --> K["Output to supplier"]
+  D --> K
+</pre>
+      <div class="diagram-caption">Figure: Release flow for a PO with classic release strategy.</div>
+    </div>
+    <table>
+      <thead><tr><th>Business activity</th><th>T-code</th><th>Responsible department</th><th>Document generated</th><th>Next activity</th></tr></thead>
+      <tbody>
+        <tr><td>Create PO</td><td>ME21N</td><td>Purchasing (buyer)</td><td>PO 4500000105, indicator B</td><td>Notification</td></tr>
+        <tr><td>Strategy determination</td><td>Automatic at save</td><td>System</td><td>Release strategy 01/S1 on PO</td><td>Approval</td></tr>
+        <tr><td>First-level release</td><td>ME29N / ME28 / My Inbox</td><td>Purchasing manager (P1)</td><td>Release status P1</td><td>Second level or output</td></tr>
+        <tr><td>Second-level release</td><td>ME29N / ME28</td><td>Plant head (H1)</td><td>Indicator R</td><td>Output</td></tr>
+        <tr><td>Send PO</td><td>Automatic output after release</td><td>System / buyer</td><td>PO output</td><td>Supplier delivers</td></tr>
+        <tr><td>Change after release</td><td>ME22N</td><td>Buyer</td><td>Change document; reset if beyond tolerance</td><td>Re-approval</td></tr>
+        <tr><td>Monitor pending approvals</td><td>ME28 / ME2N</td><td>Purchasing</td><td>List</td><td>Escalate</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-Time Industry Scenario</h2>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Company code</div><div class="v">1000 (INR)</div></div>
+      <div class="data-card"><div class="k">Purch. org</div><div class="v">1000</div></div>
+      <div class="data-card"><div class="k">Doc types</div><div class="v">NB, ZIMP</div></div>
+      <div class="data-card"><div class="k">Class</div><div class="v">ZPO_REL (type 032)</div></div>
+      <div class="data-card"><div class="k">Release group</div><div class="v">01</div></div>
+      <div class="data-card"><div class="k">Codes</div><div class="v">P1 Purch. Mgr, H1 Plant Head</div></div>
+      <div class="data-card"><div class="k">Test PO 1</div><div class="v">4500000101 INR 69,500</div></div>
+      <div class="data-card"><div class="k">Test PO 2</div><div class="v">4500000105 INR 4,20,000</div></div>
+    </div>
+
+    <h3>1. Business requirement</h3>
+    <table>
+      <thead><tr><th>Value band (INR)</th><th>Document types</th><th>Approvers</th></tr></thead>
+      <tbody>
+        <tr><td>0 – 1,00,000</td><td>NB</td><td>None</td></tr>
+        <tr><td>1,00,000.01 – 10,00,000</td><td>NB</td><td>P1</td></tr>
+        <tr><td>Above 10,00,000</td><td>NB</td><td>P1 then H1</td></tr>
+        <tr><td>Any value</td><td>ZIMP (import)</td><td>P1 then H1</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. What procurement does</h3>
+    <p>Provides the DoA matrix, names the approvers and their deputies, and agrees that a released PO whose value increases more than 10% must be re-approved.</p>
+
+    <h3>3. What the consultant configures</h3>
+    <table>
+      <thead><tr><th>Object</th><th>Setting</th></tr></thead>
+      <tbody>
+        <tr><td>CT04</td><td>ZPO_VALUE (CEKKO-GNETW, INR, intervals), ZPO_DOCTYPE (CEKKO-BSART), ZPO_PORG (CEKKO-EKORG)</td></tr>
+        <tr><td>CL02</td><td>ZPO_REL class type 032 with three characteristics</td></tr>
+        <tr><td>OMGS group</td><td>01 → ZPO_REL</td></tr>
+        <tr><td>OMGS codes</td><td>P1, H1 (workflow indicator on)</td></tr>
+        <tr><td>OMGS indicators</td><td>B blocked; R released, changeable with new release if value increase above 10%</td></tr>
+        <tr><td>Strategy S1</td><td>P1; value 100000.01–1000000; NB; 1000</td></tr>
+        <tr><td>Strategy S2</td><td>P1, H1 (H1 after P1); value 1000000.01–99999999999; NB; 1000</td></tr>
+        <tr><td>Strategy S3</td><td>P1, H1; value 0.01–99999999999; ZIMP; 1000</td></tr>
+        <tr><td>PFCG</td><td>M_EINK_FRG: role P1 (01/P1), role H1 (01/H1)</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Design note</span>Values below INR 1 lakh for NB match no strategy, so the PO is released immediately. This is intentional and saves approvers from low-value noise. Make sure auditors accept "no strategy = no approval needed" for the lowest band, and that every value above 1 lakh is covered by exactly one strategy (no gaps between intervals).</div>
+
+    <h3>4. How the end user executes</h3>
+    <ol class="steps">
+      <li><strong>Open</strong> Buyer creates PO 4500000105 (NB, supplier 300000, INR 4,20,000) in ME21N.</li>
+      <li><strong>Org data</strong> Purchasing org 1000 matches the classification.</li>
+      <li><strong>Fields</strong> After save, ME23N Release strategy tab shows 01/S1, P1 pending, indicator B. Output is not sent yet.</li>
+      <li><strong>Save / Execute</strong> Purchasing manager releases in ME29N (or My Inbox if workflow active).</li>
+      <li><strong>Verify</strong> Indicator R; output processed; buyer sees PO in ME2N with release status released.</li>
+    </ol>
+
+    <h3>5. Expected documents and output</h3>
+    <table>
+      <thead><tr><th>Document</th><th>Value</th><th>Strategy</th><th>Status after save</th><th>Status after approval</th></tr></thead>
+      <tbody>
+        <tr><td>PO 4500000101</td><td>69,500</td><td>None</td><td>Released (no strategy)</td><td>—</td></tr>
+        <tr><td>PO 4500000105</td><td>4,20,000</td><td>01/S1</td><td>B (blocked)</td><td>R after P1</td></tr>
+        <tr><td>PO 4500000106</td><td>15,00,000</td><td>01/S2</td><td>B</td><td>B after P1, R after H1</td></tr>
+        <tr><td>PO 4100000001 (ZIMP)</td><td>2,00,000</td><td>01/S3</td><td>B</td><td>R after P1 + H1</td></tr>
+      </tbody>
+    </table>
+    <p>No accounting entries result from release. Releasing only allows follow-on steps (output, GR). The accounting entries at GR/IR are as in topic 9 (Dr 13100000 Inventory, Cr 21100000 GR/IR; then Dr GR/IR, Cr 21000000 vendor; YCOA example numbers).</p>
+
+    <h3>6. How to validate</h3>
+    <ul>
+      <li>OMGS → Release strategy S2 → Release simulation: P1 alone gives B; P1+H1 gives R.</li>
+      <li>Change PO 4500000105 value to 4,40,000 (+4.8%): stays released. Change to 4,80,000 (+14%): reset to B.</li>
+      <li>User without M_EINK_FRG for H1 tries ME29N: authorization error.</li>
+      <li>MIGO GR for blocked PO 4500000106: rejected until released.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Integration with Other SAP Modules</h2>
+    <table>
+      <thead><tr><th>Module</th><th>Trigger</th><th>SAP activity</th><th>Accounting / document impact</th><th>Business result</th></tr></thead>
+      <tbody>
+        <tr><td>MM (output)</td><td>PO released</td><td>Output determination processes PO output only when released</td><td>None</td><td>Supplier never receives unapproved POs</td></tr>
+        <tr><td>MM (inventory)</td><td>GR attempted on blocked PO</td><td>MIGO checks release status</td><td>No material document until release</td><td>No receipt without approval</td></tr>
+        <tr><td>CO</td><td>Account-assigned PR/PO saved</td><td>Commitment created (PR commitment and PO commitment depending on CO settings) regardless of release</td><td>Commitment line items</td><td>Budget shows planned spend early</td></tr>
+        <tr><td>Basis / Workflow</td><td>Strategy with workflow-relevant code</td><td>Work item created for agent</td><td>Workflow log</td><td>Approvers notified automatically</td></tr>
+        <tr><td>HR / Org management</td><td>Agent determination by position</td><td>Workflow reads org structure</td><td>None</td><td>Approvals follow organizational changes</td></tr>
+        <tr><td>FI</td><td>None directly</td><td>Release does not post</td><td>None</td><td>Control precedes posting</td></tr>
+      </tbody>
+    </table>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  PO["MM: PO saved"] --> CL["Classification CEKKO"]
+  CL --> RS["Release Strategy"]
+  RS --> WF["Workflow Inbox"]
+  RS --> AU["Authorization M_EINK_FRG"]
+  WF --> REL["PO Released"]
+  AU --> REL
+  REL --> OUT["Output to Supplier"]
+  REL --> GR["MIGO allowed"]
+  PO --> CO["CO Commitment"]
+</pre>
+      <div class="diagram-caption">Figure: Release strategy integration points.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Error Handling &amp; Troubleshooting</h2>
+    <p>Several release issues show no error at all (the strategy simply is not found). Always start with the release simulation in OMGS and the classification values. For messages, read class and number from Technical information in your system.</p>
+
+    <h3>Error 1: No release strategy determined</h3>
+    <table>
+      <thead><tr><th>Field</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>No message: PO of INR 4,20,000 saved and released immediately; no Release strategy tab</td></tr>
+        <tr><td>Message number</td><td>Not applicable</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>Classification values do not match (e.g. value interval missing decimals, currency not set, document type value missing, or characteristic value for plant blank when plant is in the class).</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>1 PO not blocked. 2 No strategy matches CEKKO values. 3 Characteristic ZPO_PORG has no value 1000 in S1. 4 Value deleted during transport/recreation of classification. 5 No regression test after transports.</td></tr>
+        <tr><td>Resolution</td><td>OMGS → strategy → Classification: maintain all characteristic values; check characteristic currency INR. Business impact: until fixed, unapproved POs go out.</td></tr>
+        <tr><td>T-code</td><td>OMGS, CT04, CL24N (objects in class)</td></tr>
+        <tr><td>Validation</td><td>New PO shows 01/S1 and indicator B.</td></tr>
+        <tr><td>Prevention</td><td>Test each value band after every transport; document classification values.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 2: Strategy inconsistent / class assignment problem</h3>
+    <table>
+      <thead><tr><th>Field</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Message during OMGS maintenance stating that release groups of the same object must use the same class (or a check report shows inconsistencies)</td></tr>
+        <tr><td>Message number</td><td>Purchasing release customizing message; read via Technical information</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>A new release group 02 was created for POs with a different class ZPO_REL2.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>1 Cannot save group. 2 Two classes for PO groups. 3 Consultant wanted extra characteristic for one group. 4 Did not know one-class rule. 5 No design review.</td></tr>
+        <tr><td>Resolution</td><td>Add the new characteristic to the existing class ZPO_REL and use it in all strategies (maintain value for every strategy). Business impact: all existing strategies need the new value or they stop matching.</td></tr>
+        <tr><td>T-code</td><td>CL02, OMGS</td></tr>
+        <tr><td>Validation</td><td>Check function in OMGS (Release strategies → check) shows no errors; simulation OK.</td></tr>
+        <tr><td>Prevention</td><td>Design all characteristics upfront.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 3: User cannot release</h3>
+    <table>
+      <thead><tr><th>Field</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Authorization message in ME29N/ME28 that the user has no authorization for release code H1 in group 01 (or the release button is not offered)</td></tr>
+        <tr><td>Message number</td><td>Authorization message; analyse with SU53</td></tr>
+        <tr><td>Category</td><td><span class="badge auth">Authorization</span></td></tr>
+        <tr><td>Root cause</td><td>Role lacks M_EINK_FRG with FRGGR 01 / FRGCO H1, or user tries before prerequisite P1 is released.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>1 Plant head cannot release. 2 Missing authorization value. 3 Role built from old design (code H2). 4 Code renamed late. 5 Security and functional design not synchronized.</td></tr>
+        <tr><td>Resolution</td><td>Run SU53 after the failure; security adds 01/H1 to the role. If prerequisite issue, P1 must release first.</td></tr>
+        <tr><td>T-code</td><td>SU53, PFCG, SU01</td></tr>
+        <tr><td>Validation</td><td>User releases successfully; indicator R.</td></tr>
+        <tr><td>Prevention</td><td>Role-to-code matrix in the design document; UAT with real approver users.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 4: GR or output blocked because PO not released</h3>
+    <table>
+      <thead><tr><th>Field</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>MIGO message that purchase order 4500000106 is not yet released (wording varies by release)</td></tr>
+        <tr><td>Message number</td><td>Read via Technical information (purchasing/inventory message class)</td></tr>
+        <tr><td>Category</td><td><span class="badge enduser">Transaction data</span></td></tr>
+        <tr><td>Root cause</td><td>H1 has not released; goods arrived because the buyer shared the PO informally.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>1 Stores cannot receive. 2 PO indicator B. 3 Plant head on leave. 4 No deputy. 5 No substitution rule defined.</td></tr>
+        <tr><td>Resolution</td><td>Approver or deputy releases; define substitutes (workflow substitution, or extra role for deputy). Do not remove the strategy.</td></tr>
+        <tr><td>T-code</td><td>ME29N, ME28, MIGO</td></tr>
+        <tr><td>Validation</td><td>GR posts after release.</td></tr>
+        <tr><td>Prevention</td><td>Substitution policy; ME28 pending approvals report daily.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 5: Release not reset after big change (or reset too often)</h3>
+    <table>
+      <thead><tr><th>Field</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>No message: PO value increased 30% after release, still released</td></tr>
+        <tr><td>Message number</td><td>Not applicable</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>Release indicator R has changeability that does not trigger new strategy determination, or value tolerance set very high.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>1 Audit finding. 2 Change not re-approved. 3 Indicator changeability wrong. 4 Copied from SAP sample without review. 5 Audit not involved in design.</td></tr>
+        <tr><td>Resolution</td><td>Set changeability to re-determine strategy and re-release when value increase above 10%. Business impact: more re-approvals; inform buyers.</td></tr>
+        <tr><td>T-code</td><td>OMGS</td></tr>
+        <tr><td>Validation</td><td>Increase value 15% → indicator back to B.</td></tr>
+        <tr><td>Prevention</td><td>Audit sign-off of indicator settings.</td></tr>
+      </tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  S["Release issue"] --> Q1{"Strategy on document?"}
+  Q1 -->|No| R1["Check classification values in OMGS"]
+  R1 --> R2["Check characteristic currency and intervals"]
+  Q1 -->|Yes| Q2{"User cannot release?"}
+  Q2 -->|Yes| Q3{"Prerequisite done?"}
+  Q3 -->|No| R3["Earlier code must release first"]
+  Q3 -->|Yes| R4["SU53 and M_EINK_FRG"]
+  Q2 -->|No| Q4{"Reset behaviour wrong?"}
+  Q4 -->|Yes| R5["Check release indicator changeability"]
+  Q4 -->|No| R6["Check workflow agent and inbox"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshooting decision tree for release strategies.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>Consultant-Level Knowledge</h2>
+    <h3>Responsibilities</h3>
+    <ul>
+      <li>Translate the DoA matrix into characteristics, classes and strategies (or flexible workflow conditions/steps).</li>
+      <li>Decide classic vs flexible workflow with the client (S/4HANA roadmap, Fiori adoption, public vs private cloud).</li>
+      <li>Coordinate with security (M_EINK_FRG roles) and workflow/Basis (agents, inbox, email).</li>
+      <li>Plan transport of classification data and test every band.</li>
+    </ul>
+
+    <h3>Questions to ask the client</h3>
+    <ol>
+      <li>Do you have a written Delegation of Authority? Which value bands and currencies?</li>
+      <li>Which documents need approval: PR, PO, contracts, scheduling agreements?</li>
+      <li>Do criteria differ by plant, purchasing org, document type, material group or account assignment?</li>
+      <li>Should PRs be approved per item (cost center owner) or as a whole?</li>
+      <li>How many approval levels, and in which sequence? Can levels be skipped?</li>
+      <li>What happens when a released document is changed? What % increase triggers re-approval?</li>
+      <li>How are approvers notified (email, inbox, mobile)? Who substitutes during leave?</li>
+      <li>Is Fiori My Inbox planned? Is flexible workflow acceptable?</li>
+    </ol>
+
+    <h3>AS-IS vs TO-BE</h3>
+    <table>
+      <thead><tr><th>Area</th><th>AS-IS</th><th>TO-BE</th></tr></thead>
+      <tbody>
+        <tr><td>Approval</td><td>Signature on printed PO</td><td>System release with audit trail</td></tr>
+        <tr><td>Rules</td><td>Known by people</td><td>Classification values / workflow conditions</td></tr>
+        <tr><td>Notification</td><td>Walk to manager's desk</td><td>Inbox / email</td></tr>
+        <tr><td>Changes after approval</td><td>Uncontrolled</td><td>Reset above tolerance</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Fit-gap</h3>
+    <table>
+      <thead><tr><th>Requirement</th><th>Fit / Gap</th><th>Solution</th></tr></thead>
+      <tbody>
+        <tr><td>Value-based approval</td><td>Fit</td><td>CEKKO-GNETW characteristic</td></tr>
+        <tr><td>Approval by material group for POs (item field)</td><td>Partial</td><td>CEKKO is header-level; use user exit for release strategy communication structure (enhancement M06E0004 / exit EXIT_SAPLEBND_002) or flexible workflow conditions</td></tr>
+        <tr><td>Approver = requester's manager</td><td>Gap in classic</td><td>Flexible workflow (manager of requester) or custom workflow agent rule</td></tr>
+        <tr><td>Mobile approval</td><td>Fit</td><td>My Inbox on Fiori mobile</td></tr>
+        <tr><td>Email with approve link</td><td>Gap</td><td>Custom development or actionable notification setup</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Accuracy note</span>The enhancement/exit names above are commonly used for release strategy customer fields (CEKKO user fields). Confirm in SMOD/CMOD in your system before writing the FS.</div>
+
+    <h3>Design decisions to document</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Options</th><th>Recommendation</th></tr></thead>
+      <tbody>
+        <tr><td>Approval framework</td><td>Classic release strategy vs flexible workflow</td><td>Flexible workflow for new S/4HANA implementations with Fiori; classic for brownfield conversions with stable strategies</td></tr>
+        <tr><td>Number of characteristics</td><td>Few (value, doc type) vs many (plant, group, material group)</td><td>Only what the DoA really needs; every characteristic multiplies strategies</td></tr>
+        <tr><td>Approver assignment</td><td>Release code per person vs per role</td><td>Per role/position; people change, roles stay</td></tr>
+        <tr><td>Notification</td><td>None (ME28 pull) vs workflow push</td><td>Workflow/My Inbox for timeliness; ME28 as backup</td></tr>
+        <tr><td>Reset tolerance</td><td>0% vs agreed %</td><td>Small % (e.g. 5–10%) agreed with audit</td></tr>
+        <tr><td>PR approval level</td><td>Item vs overall</td><td>Overall for simpler approver experience; item-wise when items go to different cost owners</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Sizing the strategy matrix</h3>
+    <p>Strategies needed = combinations of characteristic values that lead to different approver chains. Example: 3 value bands × 2 document types × 2 plants = up to 12 strategies. Release strategy keys are only 2 characters per group, and each strategy holds up to 8 release codes, so keep the matrix small. If it explodes, it is usually a sign that flexible workflow (with agent rules) is the better tool.</p>
+
+    <h3>Configuration documentation</h3>
+    <p>Maintain a release matrix sheet: group, strategy, codes, prerequisites, statuses, all characteristic values, indicator settings, roles. This sheet is the test basis and audit evidence.</p>
+
+    <h3>Test cases</h3>
+    <table>
+      <thead><tr><th>ID</th><th>Test</th><th>Expected</th></tr></thead>
+      <tbody>
+        <tr><td>RS-01</td><td>NB PO INR 99,999</td><td>No strategy, released</td></tr>
+        <tr><td>RS-02</td><td>NB PO INR 1,00,000.01</td><td>S1, P1 pending</td></tr>
+        <tr><td>RS-03</td><td>NB PO INR 10,00,000.01</td><td>S2, P1 then H1</td></tr>
+        <tr><td>RS-04</td><td>ZIMP PO INR 50,000</td><td>S3</td></tr>
+        <tr><td>RS-05</td><td>H1 releases before P1</td><td>Not possible (prerequisite)</td></tr>
+        <tr><td>RS-06</td><td>Released PO +15% value</td><td>Reset to B</td></tr>
+        <tr><td>RS-07</td><td>Output before release</td><td>Not sent</td></tr>
+        <tr><td>RS-08</td><td>Purchasing org other than 1000</td><td>No strategy (or other strategy as designed)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Transports and cutover</h3>
+    <ul>
+      <li>OMGS settings (groups, codes, indicators, strategies) are customizing and go in a transport.</li>
+      <li>Characteristics, class and the classification values of strategies are classification data: plan how they reach QA/PRD (manual creation in each client, ALE distribution or the transport function your Basis team uses). Recheck classification values in OMGS after every import; missing values are the most common go-live failure.</li>
+      <li>Cutover: decide whether open legacy POs are migrated as released (usual) and ensure approvers' roles exist in production on day 1.</li>
+      <li>Hypercare: monitor pending approvals; quick fixes for missing authorizations.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Practical Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is a release strategy?</summary><div class="answer"><p>An approval procedure that blocks a purchasing document until authorized release codes approve it, determined by classification values.</p></div></details>
+    <details class="qa"><summary>Q2. Which class type is used?</summary><div class="answer"><p>032 (release strategy).</p></div></details>
+    <details class="qa"><summary>Q3. Which communication structures are used for PR and PO?</summary><div class="answer"><p>CEBAN for PRs, CEKKO for POs and other external purchasing documents.</p></div></details>
+    <details class="qa"><summary>Q4. Name the T-codes for PO and PR release.</summary><div class="answer"><p>PO: ME29N individual, ME28 collective. PR: ME54N individual, ME55 collective. Contracts ME35K, SAs ME35L.</p></div></details>
+    <details class="qa"><summary>Q5. Can a PO be released item-wise?</summary><div class="answer"><p>No. POs are released at header level. PRs can be item-wise or overall.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. Client wants different approvers for Pune and Chennai POs. How?</summary><div class="answer"><p>Add a plant (or purchasing group) characteristic to the class and create strategies per plant with plant-specific codes, or keep codes and control via different strategies/authorizations.</p></div></details>
+    <details class="qa"><summary>Q7. Released PO price corrected by 2%; client does not want re-approval. How?</summary><div class="answer"><p>Release indicator changeability with value tolerance (e.g. 10%): changes within tolerance keep the release.</p></div></details>
+    <details class="qa"><summary>Q8. PR cost center owner should approve each item separately. How?</summary><div class="answer"><p>Item-wise PR release: release group without overall release, CEBAN characteristics like account assignment and cost-related fields (or value), codes per approver.</p></div></details>
+    <details class="qa"><summary>Q9. Client is moving to Fiori and wants manager-based approvals. Recommendation?</summary><div class="answer"><p>Flexible workflow for purchase orders: conditions on value/document type, steps with manager of requester or responsibility-based agents, approval in My Inbox. Deactivate classic strategy for that document category.</p></div></details>
+    <details class="qa"><summary>Q10. Plant head is on leave; POs stuck. Solution?</summary><div class="answer"><p>Workflow substitution or a deputy role with the same release code; never temporarily delete strategies.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. Strategy works in DEV but not in QA. Why?</summary><div class="answer"><p>Classification data (characteristics, class, strategy values) did not arrive in QA, or values differ. Recheck CT04/CL02 and OMGS classification in QA.</p></div></details>
+    <details class="qa"><summary>Q12. A PO of exactly INR 10,00,000 gets no strategy. Why?</summary><div class="answer"><p>Gap/overlap in intervals (e.g. S1 up to 999999.99 and S2 from 1000000.01). Correct the intervals so every value is covered once.</p></div></details>
+    <details class="qa"><summary>Q13. Approver sees the PO in ME28 but cannot release. Why?</summary><div class="answer"><p>Prerequisite code not yet released, missing authorization (SU53), or the PO is locked by another user.</p></div></details>
+
+    <h3>Configuration</h3>
+    <details class="qa"><summary>Q14. List the PO release configuration steps.</summary><div class="answer"><p>CT04 characteristics on CEKKO → CL02 class type 032 → OMGS release groups (assign class) → release codes → release indicators → strategies (codes, prerequisites, statuses, classification) → workflow agents (optional) → PFCG M_EINK_FRG → test with simulation.</p></div></details>
+    <details class="qa"><summary>Q15. What do "release statuses" in a strategy define?</summary><div class="answer"><p>Which release indicator the document gets after each combination of codes has released, e.g. P1 only = B, P1+H1 = R.</p></div></details>
+
+    <h3>Real-time client scenario</h3>
+    <details class="qa"><summary>Q16. After go-live, auditors find unapproved POs above INR 1 lakh. How do you investigate and fix?</summary><div class="answer"><p>List the POs (ME2N with release indicator), check their CEKKO values (doc type, purchasing org, value, currency) against the strategy classification. Typical causes: missing classification values in PRD, a new document type not in the characteristic values, foreign currency POs, or changes after release with lenient changeability. Fix the configuration (with impact analysis), retro-approve the affected POs, and add a periodic control report.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">C-C-G-C-I-S</div>
+      <p><strong>Mnemonic:</strong> "Clever Consultants Get Clean Implementations Smoothly": <strong>C</strong>haracteristic (CT04) → <strong>C</strong>lass (CL02) → <strong>G</strong>roup → <strong>C</strong>ode → <strong>I</strong>ndicator → <strong>S</strong>trategy.</p>
+      <p><strong>One-line trick:</strong> BAN = Banf (PR) → CEBAN; KKO = Bestellung Kopf (PO header) → CEKKO. OMGS = "Order", OMGQ = "reQuisition".</p>
+      <p><strong>Real-life analogy:</strong> A bank loan desk: the form questions (amount, branch, loan type) are characteristics; the form is the class; the rule book ("above 10 lakh needs branch manager then regional head") is the strategy; the officers' signing powers are release codes and authorizations.</p>
+      <div class="flow-line"><span>CT04</span><i>→</i><span>CL02</span><i>→</i><span>OMGS</span><i>→</i><span>PFCG</span><i>→</i><span>ME21N</span><i>→</i><span>ME29N</span></div>
+    </div>
+    <table>
+      <thead><tr><th>T-code</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td>CT04</td><td>Characteristics</td></tr>
+        <tr><td>CL02</td><td>Class (type 032)</td></tr>
+        <tr><td>OMGS / OMGQ</td><td>Release procedure PO / PR</td></tr>
+        <tr><td>ME29N / ME28</td><td>Release PO individual / collective</td></tr>
+        <tr><td>ME54N / ME55</td><td>Release PR individual / collective</td></tr>
+        <tr><td>ME35K / ME35L</td><td>Release contracts / scheduling agreements</td></tr>
+        <tr><td>SU53</td><td>Authorization check analysis</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Release Strategy — 3-minute revision</span><span>Topic 11</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Approval procedure for PR/PO via classification (CEBAN/CEKKO, class type 032) or S/4HANA flexible workflow.</td></tr>
+          <tr><td>Business purpose</td><td>Spend control, segregation of duties, audit trail.</td></tr>
+          <tr><td>Prerequisites</td><td>DoA matrix, document types, roles with M_EINK_FRG, optional workflow setup.</td></tr>
+          <tr><td>SPRO path</td><td>MM → Purchasing → Purchase Order → Release Procedure for Purchase Orders (Edit Characteristic, Edit Class, Define Release Procedure); PR → Release Procedure → Procedure with Classification.</td></tr>
+          <tr><td>T-codes</td><td>CT04, CL02, OMGS, OMGQ, ME29N, ME28, ME54N, ME55, ME35K, ME35L, SU53.</td></tr>
+          <tr><td>Process flow</td><td>Save → strategy determined → blocked → codes release in sequence → released → output / GR.</td></tr>
+          <tr><td>Integration</td><td>Output, MIGO, workflow/inbox, authorizations, CO commitments.</td></tr>
+          <tr><td>Common errors</td><td>No strategy (classification values), class mismatch, authorization, PO not released at GR, wrong reset behaviour.</td></tr>
+          <tr><td>Memory trick</td><td>C-C-G-C-I-S; OMGS Order, OMGQ reQuisition.</td></tr>
+          <tr><td>Consultant tip</td><td>Design all characteristics upfront (one class per object); recheck classification values after each transport.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK YOUR UNDERSTANDING ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Self-Check</span>Check Your Understanding</h2>
+    <details class="qa"><summary>Q1. Which CEKKO field represents the total PO value?</summary><div class="answer"><p>GNETW.</p></div></details>
+    <details class="qa"><summary>Q2. What links a user to a release code?</summary><div class="answer"><p>Authorization object M_EINK_FRG (release group + code) in the user's role; optionally the workflow agent assignment.</p></div></details>
+    <details class="qa"><summary>Q3. What happens if no strategy matches a PO?</summary><div class="answer"><p>The PO is not subject to release; it is immediately free for output and GR.</p></div></details>
+    <details class="qa"><summary>Q4. Where do you define that H1 can release only after P1?</summary><div class="answer"><p>Release prerequisites in the release strategy (OMGS).</p></div></details>
+    <details class="qa"><summary>Q5. Name the S/4HANA alternative to classic release strategy.</summary><div class="answer"><p>Flexible workflow (e.g. for purchase orders), configured via Fiori apps and approved in My Inbox.</p></div></details>
+    <div class="exercise"><span class="c-title">🛠 Practical exercise</span>
+      <p><strong>Task:</strong> Create characteristics ZPO_VALUE (CEKKO-GNETW, INR) and ZPO_DOCTYPE (CEKKO-BSART), class ZPO_REL (type 032), release group 01, codes P1/H1, indicators B/R, strategy S1 (P1, 1,00,000.01–10,00,000, NB) and S2 (P1+H1, above 10,00,000, NB). Create a PO of INR 4,20,000 and one of INR 15,00,000.</p>
+      <p><strong>Expected result:</strong> First PO shows 01/S1 blocked until P1 releases in ME29N. Second PO shows 01/S2; after P1 it remains blocked, after H1 indicator R and output is sent. Release simulation in OMGS matches.</p>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

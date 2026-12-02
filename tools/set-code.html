@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Access Code Tool</title>
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="../assets/style.css">
+<style>
+  .tool { max-width: 640px; margin: 40px auto; padding: 0 16px; }
+  .tool label { display: block; font-weight: 600; margin: 14px 0 6px; }
+  .tool input { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; }
+  .tool .row { display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap; }
+  .tool button { padding: 10px 16px; border: 0; border-radius: 10px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  .tool button.alt { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
+  .tool textarea { width: 100%; min-height: 220px; font-family: var(--mono); font-size: 13px; padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); }
+  .tool .code-out { font-family: var(--mono); font-size: 28px; letter-spacing: .3em; color: var(--accent); }
+  #msg { min-height: 1.4em; color: var(--muted); }
+</style>
+</head>
+<body>
+<main class="tool">
+  <h1>Access Code Tool</h1>
+  <p>Creates the <code>access.js</code> file that locks a skill behind a 6-digit code. Everything runs in this page, so nothing is sent anywhere and nothing is saved.</p>
+
+  <form id="f" autocomplete="off">
+    <label for="track">Skill id (folder name under <code>tracks/</code>)</label>
+    <input id="track" placeholder="sap-mm" pattern="[a-z0-9][a-z0-9-]*" required spellcheck="false">
+    <label for="code">6-digit code (leave empty for a random one)</label>
+    <input id="code" inputmode="numeric" maxlength="6" placeholder="random" autocomplete="off">
+    <div class="row"><button type="submit">Generate access.js</button></div>
+  </form>
+
+  <p id="msg" role="status"></p>
+  <div id="out" hidden>
+    <p>Code: <span class="code-out" id="codeOut"></span></p>
+    <p>Save this file as <code id="pathOut"></code>, replacing the old one. Then write the code down: it cannot be recovered from the file.</p>
+    <textarea id="js" readonly></textarea>
+    <div class="row"><button type="button" id="dl">Download access.js</button><button type="button" class="alt" id="cp">Copy</button></div>
+  </div>
+</main>
+<script>
+(function () {
+  var ITER = 250000;
+  function hex(b) { return [].map.call(new Uint8Array(b), function (x) { return ("0" + x.toString(16)).slice(-2); }).join(""); }
+  var $ = function (id) { return document.getElementById(id); };
+  $("code").addEventListener("input", function () { this.value = this.value.replace(/\D/g, "").slice(0, 6); });
+  $("f").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var id = $("track").value.trim(), code = $("code").value;
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) { $("msg").textContent = "Skill id: lowercase letters, digits and dashes only."; return; }
+    if (code && !/^\d{6}$/.test(code)) { $("msg").textContent = "The code must be exactly 6 digits."; return; }
+    if (!code) { var r = new Uint32Array(1); crypto.getRandomValues(r); code = String(r[0] % 1000000).padStart(6, "0"); }
+    var salt = crypto.getRandomValues(new Uint8Array(16));
+    $("msg").textContent = "Generating…";
+    crypto.subtle.importKey("raw", new TextEncoder().encode(code), "PBKDF2", false, ["deriveBits"]).then(function (k) {
+      return crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: salt, iterations: ITER }, k, 256);
+    }).then(function (bits) {
+      var data = { algorithm: "PBKDF2-SHA256", iterations: ITER, salt: hex(salt), hash: hex(bits), updated: new Date().toISOString().slice(0, 10) };
+      $("js").value = '/* Access code for this skill: salted PBKDF2-SHA256 hash, never the plain code.\n' +
+        '   Generate or rotate it with tools/set-code.html (open it in a browser) and paste the result here. */\n' +
+        'window.ACADEMY_ACCESS = window.ACADEMY_ACCESS || {};\n' +
+        'window.ACADEMY_ACCESS["' + id + '"] = ' + JSON.stringify(data, null, 2) + ';\n';
+      $("codeOut").textContent = code;
+      $("pathOut").textContent = "tracks/" + id + "/access.js";
+      $("out").hidden = false; $("msg").textContent = ""; $("code").value = "";
+    }, function () { $("msg").textContent = "This browser cannot generate the hash here."; });
+  });
+  $("dl").addEventListener("click", function () {
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([$("js").value], { type: "text/javascript" }));
+    a.download = "access.js"; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  });
+  $("cp").addEventListener("click", function () {
+    $("js").select();
+    (navigator.clipboard ? navigator.clipboard.writeText($("js").value) : Promise.reject()).then(
+      function () { $("msg").textContent = "Copied."; }, function () { document.execCommand("copy"); $("msg").textContent = "Copied."; });
+  });
+})();
+</script>
+</body>
+</html>

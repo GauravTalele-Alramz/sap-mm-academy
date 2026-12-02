@@ -1,0 +1,998 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Split Valuation · SAP MM Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-mm" data-topic="27-split-valuation.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 27 · Advanced</div>
+    <h1>Split Valuation</h1>
+    <p>Valuing the same material differently by origin, procurement type, batch or quality, so that imported steel and local steel sit in one material number but carry their own prices and stock values.</p>
+    <div class="hero-chips"><span>OMWC</span><span>MM01</span><span>MM02</span><span>MIGO</span><span>MMBE</span><span>OMSK</span><span>OBYC</span><span>MR21</span><span>CKM3</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Business Understanding</h2>
+
+    <p>Normally one material in one valuation area (usually the plant) has <strong>one</strong> price: either a standard price (S) or a moving average price (V). That works until the business buys the <em>same</em> material from two worlds that cost very different amounts. ABC Manufacturing buys steel sheet <strong>RAW001</strong> from a local mill at roughly INR 62/KG and imports the same grade at roughly INR 78/KG after customs and freight. If both lots are mixed into one moving average, the price is meaningless for costing, margin analysis and inventory valuation.</p>
+
+    <p><strong>Split valuation</strong> solves this. You keep <strong>one material number</strong> (one BOM, one MRP, one planning view), but stock is divided into <strong>partial stocks</strong>, each identified by a <strong>valuation type</strong> (for example <code>DOMESTIC</code> and <code>IMPORT</code>). Each valuation type has its own accounting record, its own price and, if you want, its own valuation class and G/L account.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Split valuation = one material, several "price buckets". MRP sees the total quantity; Finance sees each bucket separately with its own price.</div>
+
+    <h3>Why companies use it</h3>
+    <div class="card-grid">
+      <div class="card"><h4>Origin</h4><p>Imported vs domestic stock carries very different landed cost (duty, freight, exchange rate).</p></div>
+      <div class="card"><h4>Procurement type</h4><p>In-house produced vs externally purchased versions of the same part (make-or-buy).</p></div>
+      <div class="card"><h4>Quality / condition</h4><p>New vs refurbished spares, grade A vs grade B, repaired vs unrepaired rotables.</p></div>
+      <div class="card"><h4>Batch-level value</h4><p>Each batch valued at its own actual cost (e.g. chemicals, precious metals) using automatic batch valuation.</p></div>
+    </div>
+
+    <h3>The business problem it solves</h3>
+    <table>
+      <thead><tr><th>Without split valuation</th><th>With split valuation</th></tr></thead>
+      <tbody>
+        <tr><td>One moving average price mixes cheap and expensive stock; consumption cost is distorted.</td><td>Each valuation type has its own price; consumption posts at the price of the bucket actually issued.</td></tr>
+        <tr><td>Workaround: create two material numbers (RAW001-L, RAW001-I). MRP, BOMs and info records are duplicated.</td><td>One material number for MRP and BOMs; valuation split only in accounting.</td></tr>
+        <tr><td>No separate G/L view of imported stock.</td><td>Optional different valuation class per type gives different inventory G/L accounts.</td></tr>
+        <tr><td>Refurbished spares overvalued at the new-part price.</td><td>Refurbished type valued separately at a lower price.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Where it fits in P2P</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["Material Master - header V plus valuation types"] --> B["Purchase Order with valuation type"]
+  B --> C["Goods Receipt MIGO 101 - type mandatory"]
+  C --> D["Partial stock DOMESTIC or IMPORT"]
+  D --> E["Invoice MIRO - updates price of that type"]
+  D --> F["Goods Issue 261 or 201 - type chosen"]
+  F --> G["Consumption at price of that type"]
+  E --> H["Material Ledger per valuation type"]
+</pre>
+      <div class="diagram-caption">Figure: Split valuation touches the material master, purchasing, every goods movement and invoice verification.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Valuation area</td><td>The org level where stock is valued. Usually the plant (valuation level set in OX14); can be the company code.</td></tr>
+        <tr><td>Split valuation</td><td>Valuing partial stocks of one material separately inside one valuation area.</td></tr>
+        <tr><td>Valuation category</td><td>The <em>criterion</em> used to split: e.g. B = procurement type, H = origin, X = automatic batch. Entered in the material master Accounting 1 view (field "Valuation Category").</td></tr>
+        <tr><td>Valuation type</td><td>A concrete <em>value</em> of that criterion: e.g. EIGEN (in-house) and FREMD (external) under category B; DOMESTIC and IMPORT under your origin category.</td></tr>
+        <tr><td>Header record</td><td>The accounting record of the material without a valuation type. It summarises all types; price control must be V; it holds the total quantity and value.</td></tr>
+        <tr><td>Partial stock</td><td>Stock held under one valuation type. Each has its own quantity, value and price.</td></tr>
+        <tr><td>Global vs local definition</td><td>Categories and types are defined globally (client-wide); local definitions activate which categories are allowed in which valuation area.</td></tr>
+        <tr><td>Account category reference (ACR)</td><td>A group of allowed valuation classes. Linking an ACR to a valuation type restricts which valuation class that type may carry (OMSK).</td></tr>
+        <tr><td>Valuation class</td><td>Key in Accounting 1 that, with OBYC, decides the inventory G/L account. Can differ per valuation type.</td></tr>
+        <tr><td>Batch-specific valuation</td><td>Using automatic valuation category (X in standard) so that each batch becomes its own valuation type.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Real-world example</h3>
+    <p>ABC Manufacturing, plant 1000 Pune, consumes 40 tonnes of RAW001 per month. 60% comes from Steel Suppliers Ltd. (vendor 300000, domestic) and 40% is imported for a high-tensile order. Product costing wants to know which cabinets (FG100) used imported steel. With split valuation, RAW001 has types <code>DOMESTIC</code> (INR 62/KG) and <code>IMPORT</code> (INR 78/KG). When production issues imported steel, the production order is charged INR 78/KG, not a blended INR 68.4/KG.</p>
+
+    <div class="callout interview"><span class="c-title">Interview point</span>"Why not just create two material numbers?" Because two numbers duplicate MRP, BOMs, routings, info records and reporting. Split valuation keeps logistics on one number and splits only valuation. Use separate material numbers only when the items are technically different for planning.</div>
+
+    <h3>Split valuation vs batch management vs separate materials</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Split valuation</th><th>Batch management</th><th>Separate material numbers</th></tr></thead>
+      <tbody>
+        <tr><td>What it separates</td><td>Value (price, valuation class)</td><td>Quantity lots and characteristics</td><td>Everything (planning, value, BOM)</td></tr>
+        <tr><td>MRP view</td><td>One material, total stock</td><td>One material, total stock</td><td>Two materials planned separately</td></tr>
+        <tr><td>Price</td><td>One per valuation type</td><td>One per material (unless combined with automatic batch valuation)</td><td>One per material</td></tr>
+        <tr><td>G/L split possible</td><td>Yes, via valuation class per type</td><td>No (on its own)</td><td>Yes</td></tr>
+        <tr><td>Traceability</td><td>No (only value bucket)</td><td>Yes (where-used, shelf life)</td><td>Only at material level</td></tr>
+        <tr><td>Master data effort</td><td>Header + one accounting record per type</td><td>Batch records, classification</td><td>Full duplicate material</td></tr>
+        <tr><td>Combine?</td><td colspan="3">Yes: a split-valuated material can be batch-managed; each batch then belongs to one valuation type. With automatic batch valuation every batch is its own type.</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout tip"><span class="c-title">Rule of thumb</span>Use split valuation only when the cost difference is material and recurring. For small price differences a moving average price is enough and much simpler for users, because every goods movement of a split-valuated material requires a valuation type.</div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites &amp; Dependencies</h2>
+
+    <h3>Org structure</h3>
+    <ul>
+      <li><strong>Valuation level</strong> decided (plant level strongly recommended and standard practice). Here: valuation area = plant 1000 / 1100.</li>
+      <li>Plants assigned to company code 1000; company code has an active Material Ledger (mandatory in S/4HANA).</li>
+    </ul>
+
+    <h3>Master data</h3>
+    <ul>
+      <li>Material RAW001 exists with Basic data and Purchasing views.</li>
+      <li>Accounting 1 view: valuation category entered, header record price control <strong>V</strong>, then one accounting record per valuation type.</li>
+      <li>Valuation classes per type allowed by the account category reference (if differentiated G/L accounts are needed).</li>
+      <li>Batch master records if you use automatic batch valuation (category X).</li>
+    </ul>
+
+    <h3>Prior configuration</h3>
+    <ul>
+      <li>Split valuation activated in the client (IMG activity "Activate Split Valuation").</li>
+      <li>Valuation classes and account category references (OMSK) designed.</li>
+      <li>Automatic account determination (OBYC, transaction BSX etc.) for every valuation class used by the types.</li>
+      <li>Material type allows the valuation classes you intend to use.</li>
+    </ul>
+
+    <h3>Related modules</h3>
+    <p><strong>FI</strong> (inventory G/L per valuation class), <strong>CO</strong> (product costing reads the price of the type; Material Ledger actual costing per type), <strong>PP</strong> (component issue to production orders needs the type; in-house production receives into a type), <strong>QM</strong> (quality-based types such as refurbished), <strong>SD</strong> (deliveries of split-valuated materials need the type for goods issue).</p>
+
+    <h3>Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Where</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Valuation level = plant</td><td>OX14</td><td><span class="badge mandatory">Mandatory</span> (decided once, not changed later)</td></tr>
+        <tr><td>Split valuation activated</td><td>SPRO, Activate Split Valuation</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Global valuation types defined</td><td>OMWC</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Global valuation category defined and types assigned</td><td>OMWC</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Category activated for valuation area (local definition)</td><td>OMWC</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Account category reference per type</td><td>OMSK + OMWC</td><td><span class="badge optional">Optional</span> (needed only for different valuation classes)</td></tr>
+        <tr><td>OBYC BSX for each valuation class</td><td>OBYC</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Material master header + type records</td><td>MM01 / MM02</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Batch management active</td><td>Material master / batch level config</td><td><span class="badge optional">Optional</span> (mandatory only for automatic batch valuation)</td></tr>
+        <tr><td>Default valuation types in category</td><td>OMWC</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">Watch out</span>The valuation category of a material cannot be changed freely once stock, open purchase orders or open production orders exist for it. Decide split valuation <em>before</em> the material is used, or plan a clean-up (post stock out, close documents) first.</div>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>SAP Configuration (SPRO)</h2>
+
+    <p>Configuration happens in a fixed order: valuation level → activate split valuation → global valuation types → global valuation categories (assign types) → local definitions (activate categories per valuation area) → account category reference → account determination. Most of it is done in a single transaction, <span class="tcode">OMWC</span>, which has three entry buttons: <strong>Global Types</strong>, <strong>Global Categories</strong> and <strong>Local Definitions</strong>.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Valuation level OX14 - plant"] --> B["Activate Split Valuation"]
+  B --> C["Global valuation types - OMWC"]
+  C --> D["Global valuation category - OMWC"]
+  D --> E["Assign types to category"]
+  E --> F["Local definition - activate category per plant"]
+  G["Valuation classes and ACR - OMSK"] --> C
+  G --> H["OBYC - BSX per valuation class"]
+  F --> I["Material master header and type records"]
+  H --> I
+  I --> J["Goods movements with valuation type"]
+</pre>
+      <div class="diagram-caption">Figure: Dependency chain. A type cannot be assigned to a category before it exists; a category cannot be used in a plant before it is activated locally.</div>
+    </div>
+
+    <h3>3.1 Set valuation level</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define Valuation Level</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Enterprise Structure → Definition → Logistics - General → Define Valuation Level</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OX14</span></td></tr>
+        <tr><td>Purpose</td><td>Decides whether stock is valued per plant or per company code. Split valuation then operates inside that valuation area.</td></tr>
+        <tr><td>Example</td><td>Valuation level = Plant. Valuation areas 1000 (Pune) and 1100 (Chennai).</td></tr>
+        <tr><td>Validation</td><td>Material Accounting 1 view asks for plant as org level; table T001K shows valuation areas.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout danger"><span class="c-title">Never do this</span>Do not try to switch the valuation level in a productive system. It is effectively a one-time decision and changing it later requires a major data conversion. Plant level is the norm and is required for several functions (e.g. PP and some product costing scenarios).</div>
+
+    <h3>3.2 Activate split valuation</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Activate Split Valuation</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Valuation and Account Assignment → Split Valuation → Activate Split Valuation</span></td></tr>
+        <tr><td>T-code</td><td>Executed via SPRO (no commonly used dedicated T-code)</td></tr>
+        <tr><td>Purpose</td><td>Client-wide switch that makes the valuation category field and valuation type records usable. Activating it does not change any existing material; only materials given a valuation category are split.</td></tr>
+        <tr><td>Example</td><td>Select "Split material valuation active" and save.</td></tr>
+        <tr><td>Validation</td><td>Accounting 1 view of a material now shows the field "Valuation Category" as maintainable.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Tip</span>Activation is reversible only while no material uses a valuation category. In practice treat it as permanent.</div>
+
+    <h3>3.3 Define global valuation types</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Configure Split Valuation → Global Types</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Valuation and Account Assignment → Split Valuation → Configure Split Valuation</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMWC</span> → button "Global Types"</td></tr>
+        <tr><td>Purpose</td><td>Create each valuation type (the bucket names) and control whether external POs and internal (production) orders may use it, and which account category reference it uses.</td></tr>
+        <tr><td>Example</td><td>DOMESTIC: Ext. POs = 2 (allowed), Int. POs = 0 (not allowed), ACR = 0001 (raw materials). IMPORT: Ext. POs = 2, Int. POs = 0, ACR = 0001. Standard types EIGEN (in-house, Int. POs allowed) and FREMD (external) are typically delivered.</td></tr>
+        <tr><td>Validation</td><td>Type appears in the global list; creating a PO with an "Int. POs only" type gives an error or warning per the setting.</td></tr>
+      </tbody>
+    </table>
+
+    <table>
+      <thead><tr><th>Valuation type field</th><th>Meaning</th><th>Typical value</th></tr></thead>
+      <tbody>
+        <tr><td>Ext. POs</td><td>Whether purchase orders may use this type: 0 = not allowed, 1 = allowed with warning, 2 = allowed</td><td>2 for purchased types</td></tr>
+        <tr><td>Int. POs</td><td>Same control for internal (production) orders</td><td>0 for purchased types, 2 for EIGEN</td></tr>
+        <tr><td>Acct cat. ref.</td><td>Account category reference: restricts allowed valuation classes for this type</td><td>0001 for raw material</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 Define global valuation categories and assign types</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Configure Split Valuation → Global Categories → Types→Cat.</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Valuation and Account Assignment → Split Valuation → Configure Split Valuation</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMWC</span> → button "Global Categories", then "Types→Cat."</td></tr>
+        <tr><td>Purpose</td><td>Create the criterion (category) and attach the valid valuation types to it. A category can also carry default valuation types for external procurement and in-house production.</td></tr>
+        <tr><td>Example</td><td>Category <code>O</code> "Origin" (customer-defined) with types DOMESTIC and IMPORT, default for external procurement = DOMESTIC. Standard category B "Procurement type" with EIGEN/FREMD; H "Origin"; X "Automatic for batch".</td></tr>
+        <tr><td>Validation</td><td>Select the category → Types→Cat. shows the assigned types as active.</td></tr>
+      </tbody>
+    </table>
+
+    <table>
+      <thead><tr><th>Category (standard examples)</th><th>Criterion</th><th>Typical types</th><th>Use</th></tr></thead>
+      <tbody>
+        <tr><td>B</td><td>Procurement type</td><td>EIGEN (in-house), FREMD (external)</td><td>Make-or-buy parts</td></tr>
+        <tr><td>H</td><td>Origin</td><td>Country or region based types defined by you</td><td>Imported vs local</td></tr>
+        <tr><td>X</td><td>Automatic for batch</td><td>Valuation type created automatically = batch number</td><td>Batch-specific valuation</td></tr>
+        <tr><td>Customer-defined (e.g. Q, O)</td><td>Quality, condition, origin</td><td>NEW, REFURB, GRADEA, GRADEB</td><td>Spares, quality grades</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Watch out</span>Delivered categories and types differ slightly between systems and clients. Always check what exists in OMWC of your system before designing; do not assume H or X are already configured exactly as you need.</div>
+
+    <h3>3.5 Local definitions: activate categories per valuation area</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Configure Split Valuation → Local Definitions → Cats→OU</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Valuation and Account Assignment → Split Valuation → Configure Split Valuation</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMWC</span> → button "Local Definitions", select valuation area, "Cats→OU"</td></tr>
+        <tr><td>Purpose</td><td>Allow a global category (and therefore its types) in a specific valuation area. A category that is not activated locally cannot be entered in the material master for that plant. Activation generates the local valuation types for the area.</td></tr>
+        <tr><td>Example</td><td>Valuation area 1000 Pune: activate category O (Origin). Valuation area 1100 Chennai: not activated (Chennai only stocks domestic steel).</td></tr>
+        <tr><td>Validation</td><td>MM01 for RAW001 in plant 1000 accepts valuation category O; in plant 1100 the system rejects it.</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout info"><span class="c-title">Global vs local in one line</span>Global = "what categories and types exist in the client". Local = "which of them plant X is allowed to use".</div>
+
+    <h3>3.6 Account category reference (optional but common)</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define Valuation Classes (account category reference and its link to valuation classes)</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Valuation and Account Assignment → Account Determination → Account Determination Without Wizard → Define Valuation Classes</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMSK</span></td></tr>
+        <tr><td>Purpose</td><td>An account category reference groups valuation classes. The material type points to an ACR; a valuation type can point to an ACR too. That way the IMPORT type can carry a different valuation class (and G/L) than DOMESTIC.</td></tr>
+        <tr><td>Example</td><td>ACR 0001 (raw materials) allows valuation class 3000 (raw material) and a new class 3001 (raw material - imported). Type IMPORT uses ACR 0001 and the material record for type IMPORT gets valuation class 3001.</td></tr>
+        <tr><td>Validation</td><td>MM01 for type IMPORT accepts class 3001; entering a class from another ACR gives an error.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.7 Account determination for the valuation classes</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Configure Automatic Postings</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Valuation and Account Assignment → Account Determination → Account Determination Without Wizard → Configure Automatic Postings</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OBYC</span></td></tr>
+        <tr><td>Purpose</td><td>Every valuation class used by any valuation type needs at least BSX (inventory) and usually GBB-VBR (consumption) entries. Missing entries stop GR and GI.</td></tr>
+        <tr><td>Example (G/L numbers are examples)</td><td>Chart YCOA, valuation grouping code 0001: BSX / 3000 → 13100000; BSX / 3001 → 13100100 (raw material imported, example); GBB-VBR / 3001 → 51100000.</td></tr>
+        <tr><td>Validation</td><td>Post a test GR with type IMPORT; the accounting document shows 13100100.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.8 End-to-end configuration validation</h3>
+    <table>
+      <thead><tr><th>#</th><th>Check</th><th>How</th><th>Pass criterion</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Split valuation active</td><td>SPRO activity display</td><td>Indicator set</td></tr>
+        <tr><td>2</td><td>Types exist with correct PO controls</td><td>OMWC → Global Types</td><td>DOMESTIC/IMPORT Ext. POs 2, Int. POs 0</td></tr>
+        <tr><td>3</td><td>Types assigned to category</td><td>OMWC → Global Categories → Types→Cat.</td><td>Both types active under O</td></tr>
+        <tr><td>4</td><td>Category active in plant</td><td>OMWC → Local Definitions → 1000 → Cats→OU</td><td>O active for 1000</td></tr>
+        <tr><td>5</td><td>Valuation class allowed</td><td>OMSK</td><td>3001 in ACR 0001</td></tr>
+        <tr><td>6</td><td>G/L determination</td><td>OBYC BSX, GBB; simulate in MIGO</td><td>13100100 for class 3001</td></tr>
+        <tr><td>7</td><td>Master data</td><td>MM03 Accounting 1</td><td>Header V + both type records</td></tr>
+        <tr><td>8</td><td>Postings</td><td>PO → GR → MIRO → GI test cycle</td><td>Each type updates only its own price</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout s4"><span class="c-title">ECC vs S/4HANA</span>
+      <ul>
+        <li>The split valuation IMG activities and OMWC are functionally the same in ECC and S/4HANA on-premise / private cloud.</li>
+        <li>In S/4HANA the <strong>Material Ledger is mandatory</strong>; every valuation type has its own ML record, so prices and values are kept per type in the ML (and actual costing, if active, runs per type). Analyse with <span class="tcode">CKM3</span>.</li>
+        <li>Stock quantities and values come from the universal journal (ACDOCA) and MATDOC; classic tables such as MBEW are still readable but are served through compatibility views. Valuation type is field BWTAR.</li>
+        <li>Material numbers are 40 characters; valuation type remains a 10-character key.</li>
+        <li>Public cloud: there is no SPRO; split valuation settings, where available in your scope, are handled through the configuration apps in "Manage Your Solution". Confirm scope before promising it.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 3A ============ -->
+  <section class="chapter" id="tables">
+    <h2><span class="ch-num">Chapter 3A</span>Table-Level Configuration: Tables, Fields &amp; Values</h2>
+
+    <p>OMWC hides several tables behind three buttons. Knowing them lets you answer "why can plant 1100 not use valuation type IMPORT?" or "why did this GR post to 13100100?" directly. The key idea: global valuation types live in <code>T149D</code>, valuation categories in <code>T149</code>, and the material master carries one <strong>header</strong> valuation record (<code>MBEW</code> with <code>BWTAR</code> blank and <code>BWTTY</code> filled) plus one record per valuation type (<code>MBEW</code> with <code>BWTAR</code> = DOMESTIC / IMPORT).</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["OMWC Global Types"] --> B["Table T149D"]
+  B --> C["Fields Ext. POs, Int. POs, ACR"]
+  D["OMWC Global Categories"] --> E["Table T149"]
+  E --> F["Local definition per valuation area"]
+  F --> G["MBEW header record BWTTY O"]
+  C --> H["MBEW type records BWTAR"]
+  G --> H
+  H --> I["Runtime: GR posts to type price and G/L"]
+</pre>
+      <div class="diagram-caption">Figure 3A: Customizing tables behind OMWC and the material master records they enable.</div>
+    </div>
+
+    <h3>Config table map</h3>
+    <table>
+      <thead><tr><th>Setting / business need</th><th>SPRO activity / T-code</th><th>Maintenance view (SM30)</th><th>Table</th><th>Key fields</th><th>Field to change (technical name + label)</th><th>Values &amp; meaning</th><th>Example value for ABC Manufacturing</th></tr></thead>
+      <tbody>
+        <tr><td>Valuation per plant or company code</td><td>Define Valuation Level / <span class="tcode">OX14</span></td><td>Maintained via OX14</td><td><code>TCURM</code></td><td>Client</td><td><code>BWKRS_CUS</code> Valuation level</td><td>Plant or company code. One-time decision.</td><td>Plant</td></tr>
+        <tr><td>Valuation areas</td><td>Assign plant to company code / <span class="tcode">OX18</span></td><td>Maintained via the SPRO activity</td><td><code>T001K</code></td><td><code>BWKEY</code></td><td><code>BUKRS</code> Company code; <code>BWMOD</code> Valuation grouping code (set in OMWD)</td><td>One row per valuation area; grouping code feeds T030</td><td>1000 and 1100 → company code 1000, grouping code 0001</td></tr>
+        <tr><td>Client-wide split valuation switch</td><td>Activate Split Valuation</td><td>Maintained via the SPRO activity</td><td>Client-level MM control setting (confirm table / field with F1 → Technical Information)</td><td>Client</td><td>"Split material valuation active" checkbox</td><td>Set = valuation category becomes usable in Accounting 1</td><td>Active</td></tr>
+        <tr><td>Valuation types (the buckets)</td><td><span class="tcode">OMWC</span> → Global Types</td><td>Maintained via OMWC</td><td><code>T149D</code></td><td><code>BWTAR</code></td><td>"Ext. POs" and "Int. POs" indicators (confirm technical names with F1); <code>KKREF</code> Account category reference</td><td>PO indicators 0 = not allowed, 1 = allowed with warning, 2 = allowed (verify with F4). KKREF restricts valuation classes.</td><td>DOMESTIC: 2 / 0 / 0001; IMPORT: 2 / 0 / 0001</td></tr>
+        <tr><td>Valuation categories (the criterion)</td><td><span class="tcode">OMWC</span> → Global Categories</td><td>Maintained via OMWC</td><td><code>T149</code></td><td><code>BWTTY</code></td><td>Default valuation type for external procurement / in-house production; "valuation type mandatory" for purchase orders (labels on screen; confirm with F1)</td><td>Defaults are proposed in PO / production order when the user leaves the type blank</td><td>O "Origin": default ext. procurement DOMESTIC</td></tr>
+        <tr><td>Types allowed under a category</td><td><span class="tcode">OMWC</span> → Global Categories → Types→Cat.</td><td>Maintained via OMWC</td><td>Assignment table behind "Types→Cat." (confirm name with F1)</td><td>Category, type</td><td>Active / inactive flag per type</td><td>Only active types can be created for materials of this category</td><td>O: DOMESTIC active, IMPORT active</td></tr>
+        <tr><td>Category usable in a plant</td><td><span class="tcode">OMWC</span> → Local Definitions → Cats→OU</td><td>Maintained via OMWC</td><td>Local-definition table (confirm name with F1)</td><td>Valuation area, category</td><td>Active / inactive</td><td>Activation generates local types for the area</td><td>1000: O active; 1100: not active</td></tr>
+        <tr><td>Valuation class allowed per type</td><td>Define Valuation Classes / <span class="tcode">OMSK</span></td><td>Maintained via OMSK</td><td><code>T025</code></td><td><code>BKLAS</code></td><td><code>KKREF</code> Account category reference</td><td>Valuation class is allowed only if its KKREF matches the type's (or material type's) KKREF</td><td>3000 and 3001 → KKREF 0001</td></tr>
+        <tr><td>Inventory G/L per valuation class</td><td>Configure Automatic Postings / <span class="tcode">OBYC</span></td><td>Maintained via OBYC</td><td><code>T030</code></td><td><code>KTOPL</code>, <code>KTOSL</code>, <code>BWMOD</code>, <code>KOMOK</code>, <code>BKLAS</code></td><td><code>KONTS</code> / <code>KONTH</code> G/L accounts</td><td>BSX per class gives a separate inventory account for imported stock</td><td>YCOA / BSX / 0001 / 3001 → 13100100 (example)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Master and transaction data fields that drive the behaviour</h3>
+    <table>
+      <thead><tr><th>Table</th><th>Field</th><th>What it controls</th><th>Where it is maintained in the UI</th></tr></thead>
+      <tbody>
+        <tr><td><code>MBEW</code> (header record, <code>BWTAR</code> blank)</td><td><code>BWTTY</code></td><td>Valuation category O: the material is split-valuated in this valuation area</td><td>MM01 / MM02 Accounting 1 view without valuation type</td></tr>
+        <tr><td><code>MBEW</code> (header record)</td><td><code>VPRSV</code></td><td>Price control of the header; must be V (moving average) because the header only totals the types</td><td>Accounting 1 view (header)</td></tr>
+        <tr><td><code>MBEW</code> (type records)</td><td><code>BWTAR</code>, <code>BKLAS</code>, <code>VPRSV</code>, <code>VERPR</code>, <code>STPRS</code></td><td>Per type: valuation class (3000 / 3001), price control and price</td><td>MM01 Accounting 1 with valuation type DOMESTIC / IMPORT</td></tr>
+        <tr><td><code>MBEW</code></td><td><code>LBKUM</code>, <code>SALK3</code></td><td>Total valuated stock and value; header = sum of types</td><td>Read-only (updated by postings)</td></tr>
+        <tr><td><code>MARC</code></td><td><code>BWTTY</code></td><td>Valuation category at plant level (filled with the header record)</td><td>Set automatically from Accounting 1</td></tr>
+        <tr><td><code>EKPO</code></td><td><code>BWTAR</code></td><td>Valuation type of the PO item (IMPORT for vendor 300000's imported steel)</td><td>ME21N item detail → Delivery / Material data tab</td></tr>
+        <tr><td><code>MCHA</code></td><td><code>BWTAR</code></td><td>Valuation type of the batch (category X: equals the batch)</td><td>Batch master / MIGO</td></tr>
+        <tr><td><code>MATDOC</code> / <code>ACDOCA</code></td><td><code>BWTAR</code></td><td>Valuation type posted in the goods movement and in the universal journal</td><td>MIGO item (Material tab: valuation type)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>How to find the intended value</h3>
+    <ol class="steps">
+      <li><strong>F1 → Technical Information</strong> on "Ext. POs" in OMWC Global Types, or "Valuation Category" in MM02: shows table, field, data element.</li>
+      <li><strong>F4 value help</strong> on the PO indicators to read 0 / 1 / 2 meanings in your release.</li>
+      <li><strong>SE11</strong> → data element → domain → <em>Value Range</em> (e.g. VPRSV S / V).</li>
+      <li><strong>SE16N on the check table</strong>: <code>T149D</code> for valid types, <code>T149</code> for categories, <code>T025</code> for classes.</li>
+      <li><strong>Compare with SAP standard</strong>: client 000 categories B, H, X and types EIGEN / FREMD, or <span class="tcode">SCU0</span> across systems.</li>
+      <li><strong>Read the IMG documentation</strong> of "Configure Split Valuation" (OMWC).</li>
+      <li><strong>Check the design document</strong>: which origins (domestic / import) Finance wants valued separately and in which plants.</li>
+    </ol>
+
+    <h3>How to change it safely</h3>
+    <ol class="steps">
+      <li>Change in <strong>DEV</strong> via OMWC / OMSK / OBYC only; never edit T149D or MBEW in SE16N or in QAS/PRD.</li>
+      <li>Save in a <strong>customizing transport</strong> (SE09 / SE10). Note: the local definitions are tied to valuation areas, so check they exist in target systems.</li>
+      <li><strong>Unit test</strong>: MM01 header + types, PO with IMPORT, GR, MIRO, GI.</li>
+      <li><strong>Verify</strong> in SE16N (T149D, T149, MBEW) and compare with SCU0.</li>
+      <li><strong>Release</strong> → QAS with Finance (CKM3, inventory G/L balances) → PRD.</li>
+    </ol>
+    <div class="callout danger"><span class="c-title">Danger</span>Direct edits of T149D, T149 or MBEW bypass checks, create no change log and no transport. Editing <code>MBEW-BWTTY</code> or <code>BWTAR</code> directly corrupts the link between stock, Material Ledger and ACDOCA and is not repairable by customizing.</div>
+    <div class="callout warn"><span class="c-title">Business impact</span>Changing the KKREF of a type, or the BSX account of class 3001, affects all future postings of every split material using that type: inventory moves to a different balance sheet G/L while old stock stays on the old one (reconciliation effort). Deactivating a category locally is impossible while materials use it. A material's valuation category cannot be changed while it has stock or open POs. Plan with Finance and do it at period start.</div>
+
+    <h3>Worked example: add valuation type REFURB for spare bearing SPR01</h3>
+    <p>Requirement: in plant 1000, refurbished bearings (SPR01) must be valued separately from new ones. Create category Q "Condition" with types NEW and REFURB; REFURB uses its own valuation class (example 3051) so it appears on a separate inventory G/L.</p>
+    <table>
+      <thead><tr><th>Table</th><th>Key</th><th>Field</th><th>Before</th><th>After</th></tr></thead>
+      <tbody>
+        <tr><td><code>T149D</code></td><td>REFURB</td><td>Entry / Ext. POs / Int. POs / <code>KKREF</code></td><td>Not existing</td><td>Created / 2 / 0 / ACR of spare parts</td></tr>
+        <tr><td><code>T149</code></td><td>Q</td><td>Entry</td><td>Not existing</td><td>"Condition", types NEW and REFURB active</td></tr>
+        <tr><td>Local definitions</td><td>1000 / Q</td><td>Active</td><td>No</td><td>Yes</td></tr>
+        <tr><td><code>T025</code></td><td>3051 (example)</td><td><code>KKREF</code></td><td>Not existing</td><td>Same ACR as REFURB</td></tr>
+        <tr><td><code>T030</code></td><td>YCOA / BSX / 0001 / 3051</td><td><code>KONTS</code></td><td>Not maintained</td><td>13300100 (example)</td></tr>
+        <tr><td><code>MBEW</code></td><td>SPR01 / 1000 / blank</td><td><code>BWTTY</code></td><td>Blank (no split)</td><td>Q (only possible with no stock and no open documents)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Analysis queries (SE16N)</h3>
+    <table>
+      <thead><tr><th>Question</th><th>Table</th><th>Selection fields</th><th>What you learn</th></tr></thead>
+      <tbody>
+        <tr><td>Which materials are split-valuated in Pune?</td><td><code>MBEW</code></td><td><code>BWKEY</code> = 1000, <code>BWTAR</code> = blank, <code>BWTTY</code> not blank</td><td>All header records and their category</td></tr>
+        <tr><td>Stock and value per valuation type</td><td><code>MBEW</code></td><td><code>MATNR</code> = RAW001, <code>BWKEY</code> = 1000; show <code>BWTAR</code>, <code>LBKUM</code>, <code>SALK3</code>, <code>VERPR</code></td><td>Price per type (DOMESTIC vs IMPORT); header = total</td></tr>
+        <tr><td>Which types may be used on POs?</td><td><code>T149D</code></td><td>all; show PO indicators and <code>KKREF</code></td><td>Types that cause PO errors, or types allowing internal orders</td></tr>
+        <tr><td>Which POs are missing a valuation type?</td><td><code>EKPO</code></td><td><code>MATNR</code> = RAW001, <code>WERKS</code> = 1000, <code>BWTAR</code> = blank</td><td>POs where GR will force the user to choose a type</td></tr>
+        <tr><td>Is BSX maintained for every class used by types?</td><td><code>T030</code></td><td><code>KTOPL</code> = YCOA, <code>KTOSL</code> = BSX</td><td>Missing classes explain account determination errors at GR</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>SAP S/4HANA UI Navigation</h2>
+
+    <h3>4.1 Create the split-valuated material (header + types)</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI</td><td><span class="tcode">MM01</span> (new) / <span class="tcode">MM02</span> (extend existing)</td></tr>
+        <tr><td>Fiori</td><td>"Manage Product Master Data" (product master app; app availability depends on release) or the GUI-based tile "Create Material" / "Change Material"</td></tr>
+        <tr><td>Launchpad navigation</td><td>Product Master / Material Master group → Change Material</td></tr>
+        <tr><td>Screen / tab</td><td>Accounting 1 view</td></tr>
+      </tbody>
+    </table>
+
+    <table>
+      <thead><tr><th>Field</th><th>Header record</th><th>Type record DOMESTIC</th><th>Type record IMPORT</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Plant (org level)</td><td>1000</td><td>1000</td><td>1000</td><td>Valuation area</td></tr>
+        <tr><td>Valuation type (org level)</td><td>blank</td><td>DOMESTIC</td><td>IMPORT</td><td>Blank = header</td></tr>
+        <tr><td>Valuation Category</td><td>O</td><td>O (copied)</td><td>O (copied)</td><td>Criterion for split</td></tr>
+        <tr><td>Valuation Class</td><td>3000</td><td>3000</td><td>3001</td><td>Drives inventory G/L</td></tr>
+        <tr><td>Price control</td><td><strong>V</strong> (mandatory)</td><td>V or S</td><td>V or S</td><td>Header must be V</td></tr>
+        <tr><td>Moving price / standard price</td><td>calculated</td><td>62.00 INR</td><td>78.00 INR</td><td>Price per KG</td></tr>
+        <tr><td>Price unit</td><td>1</td><td>1</td><td>1</td><td>Price per 1 KG</td></tr>
+      </tbody>
+    </table>
+
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">MM02</span>, material RAW001, select view Accounting 1.</li>
+      <li><strong>Org data</strong> Plant 1000, valuation type <em>blank</em> (this is the header record).</li>
+      <li><strong>Fields</strong> Enter Valuation Category = O, valuation class 3000, price control V. Save.</li>
+      <li><strong>Save/Execute</strong> Run <span class="tcode">MM01</span> (extend) again for RAW001, plant 1000, valuation type DOMESTIC: valuation class 3000, price control V, moving price 62.00. Save. Repeat for IMPORT with class 3001 and price 78.00.</li>
+      <li><strong>Verify</strong> <span class="tcode">MM03</span> → Accounting 1 → "Valuation types" / org-level selection lists header + both types; <span class="tcode">MMBE</span> shows stock split by valuation type once stock exists.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">Tip</span>The header record must exist first. The type records are created by "extending" the material with the valuation type in the org-level popup. In data migration, header and type records are separate rows in the accounting data.</div>
+
+    <h3>4.2 Purchase order with valuation type</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI</td><td><span class="tcode">ME21N</span></td></tr>
+        <tr><td>Fiori</td><td>"Manage Purchase Orders" (F0842A) / "Create Purchase Order - Advanced"</td></tr>
+        <tr><td>Screen / tab</td><td>Item overview: Valuation Type column (also visible in item detail)</td></tr>
+        <tr><td>Key fields</td><td>Material RAW001, plant 1000, quantity, valuation type IMPORT</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">ME21N</span>, doc type NB, vendor (e.g. an import vendor BP).</li>
+      <li><strong>Org data</strong> Purch. org 1000, purch. group 001, company code 1000.</li>
+      <li><strong>Fields</strong> Item: RAW001, 10,000 KG, plant 1000, storage location RM01, Valuation Type = IMPORT, net price.</li>
+      <li><strong>Save/Execute</strong> Save → PO 4500000101.</li>
+      <li><strong>Verify</strong> <span class="tcode">ME23N</span> item shows valuation type; if left blank, it must be entered at GR.</li>
+    </ol>
+
+    <h3>4.3 Goods receipt</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI</td><td><span class="tcode">MIGO</span> → A01 Goods Receipt → R01 Purchase Order, movement 101</td></tr>
+        <tr><td>Fiori</td><td>"Post Goods Receipt for Purchasing Document"</td></tr>
+        <tr><td>Screen / tab</td><td>Item detail → Material tab / Where tab: Valuation Type field</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">MIGO</span>, Goods Receipt, Purchase Order 4500000101.</li>
+      <li><strong>Org data</strong> Plant 1000, storage location RM01 (defaulted from PO).</li>
+      <li><strong>Fields</strong> Valuation type defaults from PO (IMPORT). If the PO had none, enter it now; it is mandatory for split-valuated materials.</li>
+      <li><strong>Save/Execute</strong> Item OK → Check → Post → material document 5000000101.</li>
+      <li><strong>Verify</strong> <span class="tcode">MMBE</span> shows 10,000 KG under IMPORT; accounting document shows inventory G/L of class 3001.</li>
+    </ol>
+
+    <h3>4.4 Goods issue, transfer and price analysis</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>T-code / app</th><th>Valuation type handling</th></tr></thead>
+      <tbody>
+        <tr><td>Issue to production order</td><td><span class="tcode">MIGO</span> 261</td><td>User or batch determination specifies type; cost = price of that type</td></tr>
+        <tr><td>Issue to cost center</td><td><span class="tcode">MIGO</span> 201</td><td>Type mandatory</td></tr>
+        <tr><td>Change type of stock (DOMESTIC to IMPORT is rare; e.g. NEW to REFURB is common)</td><td><span class="tcode">MIGO</span> transfer posting 309 (material to material), same material, different valuation types</td><td>Value moves at the issuing type's price; price difference handling per standard</td></tr>
+        <tr><td>Stock overview</td><td><span class="tcode">MMBE</span>, Fiori "Stock - Single Material"</td><td>Shows quantities per valuation type</td></tr>
+        <tr><td>Valuated stock list</td><td><span class="tcode">MB52</span>, <span class="tcode">MB5L</span></td><td>Value per valuation type</td></tr>
+        <tr><td>Price change</td><td><span class="tcode">MR21</span></td><td>Enter material, plant and valuation type</td></tr>
+        <tr><td>Material Ledger analysis</td><td><span class="tcode">CKM3</span></td><td>Select valuation type to see price history</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Alternative navigation</span>All GUI transactions above are available as SAP GUI for HTML tiles in the Fiori launchpad. Use the search bar with the T-code or app name.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>End-to-End Business Process</h2>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Requirement for RAW001 - MRP or PR"] --> B["Buyer decides source: domestic or import"]
+  B --> C["PO ME21N with valuation type"]
+  C --> D["GR MIGO 101 into type"]
+  D --> E["Invoice MIRO"]
+  E --> F["Price of that type updated - V price"]
+  D --> G["Issue MIGO 261 to production order"]
+  G --> H["Order charged at type price"]
+  F --> I["Period-End ML closing per type"]
+  H --> I
+  I --> J["Reports MB52 and CKM3 per type"]
+</pre>
+      <div class="diagram-caption">Figure: Procurement, consumption and closing of a split-valuated material.</div>
+    </div>
+
+    <table>
+      <thead><tr><th>Step</th><th>Business activity</th><th>T-code</th><th>Responsible department</th><th>Document generated</th><th>Next activity</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Requirement generated (MRP on total stock of RAW001)</td><td>MD01N / MD04, ME51N</td><td>Planning</td><td>PR 10000010</td><td>Source decision</td></tr>
+        <tr><td>2</td><td>Buyer chooses domestic or import vendor and valuation type</td><td>ME21N / ME59N</td><td>Purchasing</td><td>PO 4500000101 (type IMPORT)</td><td>Goods receipt</td></tr>
+        <tr><td>3</td><td>Goods receipt into partial stock</td><td>MIGO 101</td><td>Stores</td><td>Material doc 5000000101 + accounting doc</td><td>Invoice</td></tr>
+        <tr><td>4</td><td>Invoice verification</td><td>MIRO</td><td>Accounts payable</td><td>Invoice 5105600101</td><td>Payment, price update</td></tr>
+        <tr><td>5</td><td>Issue to production</td><td>MIGO 261</td><td>Production / stores</td><td>Material doc 5000000102</td><td>Order costing</td></tr>
+        <tr><td>6</td><td>Reclassify stock between types if needed</td><td>MIGO 309</td><td>Stores / controlling</td><td>Material doc 5000000103</td><td>Reporting</td></tr>
+        <tr><td>7</td><td>Period-end Material Ledger closing</td><td>CKMLCP (if actual costing)</td><td>Controlling</td><td>ML documents per type</td><td>Reporting</td></tr>
+        <tr><td>8</td><td>Stock value reporting</td><td>MB52, MB5L, CKM3</td><td>Finance / controlling</td><td>Report</td><td>Audit</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Movement types and the valuation type</h3>
+    <table>
+      <thead><tr><th>Movement</th><th>Meaning</th><th>Valuation type rule</th></tr></thead>
+      <tbody>
+        <tr><td>101</td><td>GR for PO or production order</td><td>Mandatory; defaulted from PO / order or category default</td></tr>
+        <tr><td>122</td><td>Return delivery to vendor</td><td>Taken from the original GR</td></tr>
+        <tr><td>201 / 261</td><td>Issue to cost center / order</td><td>Mandatory; user chooses which partial stock to consume</td></tr>
+        <tr><td>309</td><td>Transfer posting material to material</td><td>Issuing and receiving types both entered (same or different material)</td></tr>
+        <tr><td>311</td><td>Storage location transfer</td><td>Type stays the same; it is entered so the right partial stock moves</td></tr>
+        <tr><td>561</td><td>Initial stock entry</td><td>Mandatory per type at data migration</td></tr>
+        <tr><td>601</td><td>Goods issue for delivery (SD)</td><td>Type (or batch) must be in the delivery before PGI</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout info"><span class="c-title">How MRP sees it</span>MRP plans on the <strong>total</strong> plant stock of the material, regardless of valuation type. The split exists only in valuation. The buyer (or a default valuation type) decides which type a new PO will receive into.</div>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-Time Industry Scenario</h2>
+
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Company</div><div class="v">ABC Manufacturing Pvt. Ltd.</div></div>
+      <div class="data-card"><div class="k">Company code</div><div class="v">1000 (INR)</div></div>
+      <div class="data-card"><div class="k">Plant / valuation area</div><div class="v">1000 Pune</div></div>
+      <div class="data-card"><div class="k">Material</div><div class="v">RAW001 Steel Sheet (KG)</div></div>
+      <div class="data-card"><div class="k">Valuation category</div><div class="v">O (Origin)</div></div>
+      <div class="data-card"><div class="k">Types</div><div class="v">DOMESTIC, IMPORT</div></div>
+      <div class="data-card"><div class="k">Domestic vendor</div><div class="v">300000 Steel Suppliers Ltd.</div></div>
+      <div class="data-card"><div class="k">Storage location</div><div class="v">RM01</div></div>
+    </div>
+
+    <h3>1. Business requirement</h3>
+    <p>The CFO wants imported steel shown separately in inventory (it has a separate G/L for duty audit) and product costing wants the real cost of imported steel to reach production orders. Logistics insists on a single material number RAW001 for MRP and BOMs.</p>
+
+    <h3>2. What procurement does</h3>
+    <ul>
+      <li>Creates domestic POs with type DOMESTIC to vendor 300000, and import POs with type IMPORT.</li>
+      <li>Ensures customs and freight conditions are on the import PO so they are capitalised into the IMPORT type's price.</li>
+    </ul>
+
+    <h3>3. What the consultant configures</h3>
+    <table>
+      <thead><tr><th>Object</th><th>Value</th><th>T-code</th></tr></thead>
+      <tbody>
+        <tr><td>Split valuation</td><td>Active</td><td>SPRO</td></tr>
+        <tr><td>Global types</td><td>DOMESTIC (Ext. POs 2, Int. POs 0, ACR 0001); IMPORT (Ext. POs 2, Int. POs 0, ACR 0001)</td><td>OMWC</td></tr>
+        <tr><td>Global category</td><td>O "Origin", types DOMESTIC + IMPORT, default external = DOMESTIC</td><td>OMWC</td></tr>
+        <tr><td>Local definition</td><td>Category O active in valuation area 1000</td><td>OMWC</td></tr>
+        <tr><td>Valuation class</td><td>3001 "Raw material imported" in ACR 0001</td><td>OMSK</td></tr>
+        <tr><td>Account determination</td><td>BSX 3001 → 13100100 (example), GBB-VBR 3001 → 51100000</td><td>OBYC</td></tr>
+      </tbody>
+    </table>
+
+    <h3>4. How the end user executes</h3>
+    <ol class="steps">
+      <li><strong>Material master</strong> MM02 header (category O, class 3000, V) then extend DOMESTIC (3000, V, 62.00) and IMPORT (3001, V, 78.00).</li>
+      <li><strong>PO</strong> ME21N 4500000101: RAW001, 10,000 KG, type IMPORT, price 78.00/KG.</li>
+      <li><strong>GR</strong> MIGO 101 → material doc 5000000101.</li>
+      <li><strong>Invoice</strong> MIRO at 79.00/KG (exchange rate difference) → invoice 5105600101.</li>
+      <li><strong>Issue</strong> MIGO 261 to production order for FG100, 2,000 KG of type IMPORT.</li>
+    </ol>
+
+    <h3>5. Expected documents and accounting entries</h3>
+    <p>Goods receipt 10,000 KG × INR 78 = INR 7,80,000 (material doc 5000000101). G/L numbers are examples.</p>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>G/L</th><th>Transaction key</th><th>Amount INR</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>13100100 Inventory raw material - imported (class 3001)</td><td>BSX</td><td>7,80,000</td></tr>
+        <tr><td>Cr</td><td>21100000 GR/IR clearing</td><td>WRX</td><td>7,80,000</td></tr>
+      </tbody>
+    </table>
+
+    <p>Invoice 10,000 KG × INR 79 = INR 7,90,000 (all stock still on hand, type IMPORT is moving average):</p>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>G/L</th><th>Transaction key</th><th>Amount INR</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>21100000 GR/IR clearing</td><td>WRX</td><td>7,80,000</td></tr>
+        <tr><td>Dr</td><td>13100100 Inventory raw material - imported</td><td>BSX</td><td>10,000</td></tr>
+        <tr><td>Cr</td><td>21000000 Vendor (reconciliation)</td><td>-</td><td>7,90,000</td></tr>
+      </tbody>
+    </table>
+    <p>New moving price of IMPORT = 7,90,000 / 10,000 = INR 79.00. DOMESTIC price is untouched (62.00). The header record shows the total quantity and total value of all types.</p>
+
+    <p>Goods issue 2,000 KG IMPORT to production order (material doc 5000000102):</p>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>G/L</th><th>Transaction key</th><th>Amount INR</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>51100000 Consumption raw material (production order as CO object)</td><td>GBB-VBR</td><td>1,58,000</td></tr>
+        <tr><td>Cr</td><td>13100100 Inventory raw material - imported</td><td>BSX</td><td>1,58,000</td></tr>
+      </tbody>
+    </table>
+
+    <h3>6. How to validate</h3>
+    <table>
+      <thead><tr><th>Check</th><th>T-code</th><th>Expected result</th></tr></thead>
+      <tbody>
+        <tr><td>Stock per type</td><td>MMBE</td><td>IMPORT 8,000 KG; DOMESTIC unchanged</td></tr>
+        <tr><td>Value per type</td><td>MB52 (with values) / MB5L</td><td>IMPORT 6,32,000 INR in G/L 13100100</td></tr>
+        <tr><td>Price per type</td><td>MM03 Accounting 1 for type IMPORT</td><td>Moving price 79.00</td></tr>
+        <tr><td>ML history</td><td>CKM3, valuation type IMPORT</td><td>Receipts and consumption at 79.00</td></tr>
+        <tr><td>G/L reconciliation</td><td>MB5L vs FAGLB03 / Fiori "Display G/L Account Balances"</td><td>Stock value equals G/L balance</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Integration with Other SAP Modules</h2>
+
+    <table>
+      <thead><tr><th>Module</th><th>Trigger</th><th>SAP activity</th><th>Accounting / document impact</th><th>Business result</th></tr></thead>
+      <tbody>
+        <tr><td>MM</td><td>PO/GR with valuation type</td><td>Stock posted to partial stock</td><td>Material doc with BWTAR</td><td>Correct quantity per bucket</td></tr>
+        <tr><td>FI</td><td>Every valuated movement</td><td>OBYC uses valuation class of the type</td><td>Separate inventory G/L if classes differ</td><td>Audit-ready inventory split</td></tr>
+        <tr><td>CO</td><td>Goods issue to order / cost center</td><td>Consumption at type price</td><td>Actual costs on order reflect origin</td><td>True product cost</td></tr>
+        <tr><td>CO-PC / ML</td><td>Costing run, period-end</td><td>Costing may use a specific valuation type (valuation variant / BOM item); ML closes per type</td><td>ML documents per type</td><td>Actual costing per partial stock</td></tr>
+        <tr><td>PP</td><td>Production order GR (101) of a split-valuated finished good</td><td>Receipt into EIGEN or defined type (must allow Int. POs)</td><td>Inventory of that type</td><td>Make vs buy visibility</td></tr>
+        <tr><td>QM</td><td>Inspection result / repair</td><td>Transfer NEW→REFURB via 309</td><td>Revaluation between types</td><td>Correct value of used spares</td></tr>
+        <tr><td>SD</td><td>Outbound delivery of split-valuated material</td><td>Valuation type (or batch) needed before PGI</td><td>COGS at price of that type</td><td>Correct margin</td></tr>
+      </tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  MM["MM - PO and GR with valuation type"] --> FI["FI - inventory G/L per valuation class"]
+  MM --> ML["Material Ledger - price per type"]
+  PP["PP - order GR into EIGEN"] --> MM
+  MM --> CO["CO - consumption at type price"]
+  QM["QM - quality decision"] --> MM
+  MM --> SD["SD - PGI with type, COGS"]
+  ML --> CO
+</pre>
+      <div class="diagram-caption">Figure: Split valuation sits in MM but its effects reach FI, CO, PP, QM and SD.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Error Handling &amp; Troubleshooting</h2>
+
+    <div class="callout info"><span class="c-title">How to read the message number</span>Texts below are what users typically see. The exact message class and number can vary by release; always open the message long text (double-click the message → Technical Information, or F1) to read the class/number in your system before searching SAP Notes.</div>
+
+    <h3>Error 1: Valuation type missing at goods receipt</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>"Enter valuation type" (MIGO, item not OK)</td></tr>
+        <tr><td>Message number</td><td>Read via Technical Information in your system</td></tr>
+        <tr><td>Category</td><td><span class="badge enduser">Transaction data</span></td></tr>
+        <tr><td>Root cause</td><td>PO item created without valuation type; no default type in the category; GR clerk left the field blank.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why can't GR post? Type blank. Why blank? PO had none. Why? Buyer didn't know the field. Why? No training / no default. Why? Category O has no default external type configured.</td></tr>
+        <tr><td>Resolution</td><td>Enter the valuation type in MIGO (or change PO item via ME22N), then post.</td></tr>
+        <tr><td>T-code</td><td>MIGO, ME22N</td></tr>
+        <tr><td>Validation</td><td>MIGO item OK; MMBE shows quantity in the type.</td></tr>
+        <tr><td>Prevention</td><td>Configure default valuation type for external procurement in OMWC (business impact: all receipts default to that type unless changed, so pick the most frequent one); train buyers.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 2: Valuation type not allowed for purchase orders</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Message stating the valuation type is not allowed for external purchase orders (warning or error)</td></tr>
+        <tr><td>Message number</td><td>Read via Technical Information</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>Global type has Ext. POs = 0 (not allowed) or 1 (warning), e.g. EIGEN used on a PO.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why blocked? Ext. POs = 0. Why? Type meant for in-house production. Why used? Buyer picked wrong type. Why? F4 shows all types of category. Why? No naming convention / training.</td></tr>
+        <tr><td>Resolution</td><td>Use the correct purchased type (FREMD/DOMESTIC/IMPORT). Change Ext. POs only if business really buys into that type (impact: in-house and purchased costs would mix in one price).</td></tr>
+        <tr><td>T-code</td><td>ME21N/ME22N, OMWC</td></tr>
+        <tr><td>Validation</td><td>PO saves without message.</td></tr>
+        <tr><td>Prevention</td><td>Clear type naming; document which type is for which procurement route.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 3: Valuation category cannot be changed</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Message in MM02 that the valuation category cannot be changed because stock, open purchase orders or production orders exist</td></tr>
+        <tr><td>Message number</td><td>Read via Technical Information</td></tr>
+        <tr><td>Category</td><td><span class="badge md">Master data</span></td></tr>
+        <tr><td>Root cause</td><td>Trying to introduce split valuation on a material that already has stock or open documents.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why rejected? Stock exists. Why does that matter? Existing stock has no valuation type and would be orphaned. Why wasn't category set earlier? Requirement came late. Why? Not captured in blueprint. Why? No question on origin/quality valuation in workshops.</td></tr>
+        <tr><td>Resolution</td><td>Close/complete open POs and orders, post stock out (e.g. transfer 309 to a temporary material, or issue 562/561 pair per finance approval), change category, create type records, post stock back into the right types.</td></tr>
+        <tr><td>T-code</td><td>MM02, MIGO, ME22N, MMBE</td></tr>
+        <tr><td>Validation</td><td>MM02 accepts the category; stock reappears per type with unchanged total value.</td></tr>
+        <tr><td>Prevention</td><td>Decide split valuation in design; include it in data migration templates.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 4: Valuation type not defined for valuation area</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Message that valuation category / valuation type is not defined (or not allowed) for valuation area 1100</td></tr>
+        <tr><td>Message number</td><td>Read via Technical Information</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>Category O activated locally only for valuation area 1000, not for 1100.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why error? No local definition. Why? Chennai not in original scope. Why extended now? Imported steel now stocked in Chennai. Why not configured? Change request missed OMWC local step. Why? Checklist didn't include local definitions.</td></tr>
+        <tr><td>Resolution</td><td>OMWC → Local Definitions → valuation area 1100 → Cats→OU → activate O. Transport.</td></tr>
+        <tr><td>T-code</td><td>OMWC, MM01</td></tr>
+        <tr><td>Validation</td><td>MM01 accepts category O for plant 1100.</td></tr>
+        <tr><td>Prevention</td><td>Plant roll-out checklist includes split valuation local definitions. Business impact: Chennai stock will now be split and users there must enter types at GR.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 5: Account determination missing for new valuation class</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>"Account determination for entry YCOA BSX ____ 3001 not possible" (structure varies)</td></tr>
+        <tr><td>Message number</td><td>Read via Technical Information (commonly from the account determination message class)</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>Valuation class 3001 created for IMPORT, but BSX not maintained for it in OBYC.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why fails? No G/L for BSX/3001. Why? New class. Why not maintained? FI consultant not informed. Why? Design document didn't list OBYC impact. Why? MM and FI designs done separately.</td></tr>
+        <tr><td>Resolution</td><td>OBYC: maintain BSX and GBB (VBR, etc.) for class 3001 with G/L agreed with FI.</td></tr>
+        <tr><td>T-code</td><td>OBYC, FS00</td></tr>
+        <tr><td>Validation</td><td>Test GR posts to 13100100.</td></tr>
+        <tr><td>Prevention</td><td>Every new valuation class triggers an OBYC checklist (BSX, GBB, PRD, UMB as relevant).</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 6: Header record price control</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Message that price control S is not allowed / price control must be V for a split-valuated header record</td></tr>
+        <tr><td>Message number</td><td>Read via Technical Information</td></tr>
+        <tr><td>Category</td><td><span class="badge md">Master data</span></td></tr>
+        <tr><td>Root cause</td><td>User sets standard price on the header (valuation type blank) record.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why error? Header must be V. Why? Its price is a calculated average of all types (total value / total quantity). Why did user enter S? Company policy says raw materials are S. Why conflict? Policy applies to type records, not header. Why unclear? Not documented.</td></tr>
+        <tr><td>Resolution</td><td>Set header to V; set S on individual type records if standard price is wanted.</td></tr>
+        <tr><td>T-code</td><td>MM01/MM02</td></tr>
+        <tr><td>Validation</td><td>MM03 shows header V, types as designed.</td></tr>
+        <tr><td>Prevention</td><td>Migration template validation rule: header price control V.</td></tr>
+      </tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Split valuation error"] --> B{"At which step?"}
+  B -->|Material master| C{"Category accepted?"}
+  C -->|No| D["Check OMWC local definition and stock or open docs"]
+  C -->|Yes| E["Header must be V - check ACR for class"]
+  B -->|PO| F["Check Ext. POs flag of type in OMWC"]
+  B -->|GR or GI| G{"Type entered?"}
+  G -->|No| H["Enter type or set default in category"]
+  G -->|Yes| I{"Account determination error?"}
+  I -->|Yes| J["Maintain OBYC BSX for class of the type"]
+  I -->|No| K["Check type record exists for plant - MM01"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshooting decision tree for split valuation issues.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>Consultant-Level Knowledge</h2>
+
+    <h3>Responsibilities for this topic</h3>
+    <ul>
+      <li>Decide with Finance and Controlling whether split valuation is really needed (vs batch, separate materials, or simply reporting).</li>
+      <li>Design categories, types, Ext./Int. PO controls, defaults and ACR/valuation classes.</li>
+      <li>Coordinate OBYC with FI and costing variants with CO.</li>
+      <li>Prepare data migration (header + type records, opening stock per type).</li>
+      <li>Train buyers, stores and production on entering the valuation type.</li>
+    </ul>
+
+    <h3>Requirement gathering: questions to ask the client</h3>
+    <ol>
+      <li>Which materials have the same specification but materially different cost? By what criterion (origin, make/buy, quality, batch)?</li>
+      <li>Do you need a separate G/L account for each partial stock, or only separate prices?</li>
+      <li>Should consumption be charged at the actual type price, or do you prefer a single average?</li>
+      <li>How does the buyer know at PO time which type applies? Can we default it?</li>
+      <li>Can stock change from one type to another (e.g. NEW to REFURB)? Who approves?</li>
+      <li>Is batch management active? Do you need valuation per individual batch?</li>
+      <li>Which plants need the split? Are any shared materials in plants without split?</li>
+      <li>Standard or moving average price per type? How does product costing pick the type?</li>
+      <li>What is the volume of stock and open POs for the affected materials at go-live?</li>
+    </ol>
+
+    <h3>AS-IS vs TO-BE</h3>
+    <table>
+      <thead><tr><th>AS-IS</th><th>TO-BE</th></tr></thead>
+      <tbody>
+        <tr><td>Two material codes RAW001-L / RAW001-I in legacy, duplicate BOMs.</td><td>One RAW001 with category O, types DOMESTIC and IMPORT.</td></tr>
+        <tr><td>Imported cost tracked in Excel by finance.</td><td>Separate valuation class 3001 → G/L 13100100.</td></tr>
+        <tr><td>Production orders costed at blended price.</td><td>Issue at actual type price; ML per type.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Fit-gap</h3>
+    <table>
+      <thead><tr><th>Requirement</th><th>Fit / Gap</th><th>Solution</th></tr></thead>
+      <tbody>
+        <tr><td>Value imported vs domestic separately</td><td>Fit</td><td>Standard split valuation</td></tr>
+        <tr><td>Separate G/L for imported stock</td><td>Fit</td><td>ACR + valuation class per type + OBYC</td></tr>
+        <tr><td>Auto-select type based on vendor country at PO</td><td>Gap</td><td>Enhancement (BAdI/user exit in PO processing) - FS required</td></tr>
+        <tr><td>Issue cheapest type first automatically</td><td>Partial</td><td>With batches: batch determination sort; without batches: user choice or enhancement</td></tr>
+        <tr><td>Report stock value by type with trend</td><td>Fit</td><td>MB52/MB5L, CKM3, Fiori analytics; custom report only if format specific</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Configuration documentation</h3>
+    <p>Document in the configuration workbook: category key and text, each type with Ext./Int. PO flags and ACR, local activation per valuation area, valuation classes per type, OBYC entries, default types, and the transport numbers.</p>
+
+    <h3>FS basics (when RICEFW is needed)</h3>
+    <ul>
+      <li><strong>Enhancement</strong>: default valuation type in PO from vendor country or info record.</li>
+      <li><strong>Report</strong>: inventory ageing by valuation type if standard layouts are insufficient.</li>
+      <li><strong>Conversion</strong>: migration of header and type accounting records and opening stock per type (Migration Cockpit objects for material and stock).</li>
+      <li><strong>Form</strong>: GR slip / pick list printing valuation type so stores label stock physically.</li>
+    </ul>
+
+    <h3>Unit and integration testing</h3>
+    <table>
+      <thead><tr><th>ID</th><th>Test case</th><th>Steps</th><th>Expected result</th></tr></thead>
+      <tbody>
+        <tr><td>SV-01</td><td>Create split material</td><td>MM02 header + MM01 types</td><td>Header V, 2 type records</td></tr>
+        <tr><td>SV-02</td><td>PO with type IMPORT</td><td>ME21N</td><td>Saves, type on item</td></tr>
+        <tr><td>SV-03</td><td>PO with EIGEN</td><td>ME21N</td><td>Blocked/warned per Ext. POs flag</td></tr>
+        <tr><td>SV-04</td><td>GR without type</td><td>MIGO 101</td><td>Error, cannot post</td></tr>
+        <tr><td>SV-05</td><td>GR IMPORT</td><td>MIGO 101</td><td>Dr 13100100 / Cr GR/IR</td></tr>
+        <tr><td>SV-06</td><td>Invoice price difference</td><td>MIRO</td><td>Only IMPORT price changes</td></tr>
+        <tr><td>SV-07</td><td>Issue to production order</td><td>MIGO 261</td><td>Order cost at IMPORT price</td></tr>
+        <tr><td>SV-08</td><td>Transfer NEW→REFURB (spares)</td><td>MIGO 309</td><td>Quantity and value move between types</td></tr>
+        <tr><td>SV-09</td><td>Period-end ML</td><td>CKMLCP / CKM3</td><td>Separate results per type</td></tr>
+      </tbody>
+    </table>
+
+    <h3>UAT, defects, transports, cutover, support</h3>
+    <ul>
+      <li><strong>UAT</strong>: business posts real scenarios (import shipment, refurbishment) and reconciles MB5L with G/L.</li>
+      <li><strong>Typical defects</strong>: missing OBYC for new class, missing local activation in a plant, users skipping type in GI.</li>
+      <li><strong>Transports</strong>: OMWC, OMSK, OBYC settings are customizing (workbench-independent client-specific) transports; move them before master data loads.</li>
+      <li><strong>Cutover</strong>: load headers first, then type records, then opening stock per type (561 with valuation type); reconcile value per type with legacy.</li>
+      <li><strong>Production support</strong>: wrong-type postings corrected with 309 or reversal; price corrections per type with MR21; investigate with CKM3.</li>
+    </ul>
+
+    <div class="callout interview"><span class="c-title">Interview point</span>Batch vs split valuation: batch management tracks <em>quantity and characteristics</em> of lots; split valuation tracks <em>value</em>. They are independent, but they can be combined. With automatic batch valuation (category X in standard), each batch becomes its own valuation type. When a material is split-valuated and batch-managed, each batch belongs to exactly one valuation type. Note: using automatic batch valuation requires the material to be batch-managed; the system sets/expects the batch management indicator in that case.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Practical Assessment</h2>
+
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is split valuation?</summary><div class="answer"><p>Valuing partial stocks of the same material in one valuation area separately, each identified by a valuation type with its own price, quantity and optionally valuation class.</p></div></details>
+    <details class="qa"><summary>Q2. Difference between valuation category and valuation type?</summary><div class="answer"><p>Category is the criterion (e.g. origin, procurement type); type is the individual value (e.g. DOMESTIC, IMPORT). The category is entered in the material header record; type records are created per type.</p></div></details>
+    <details class="qa"><summary>Q3. Which T-code configures split valuation?</summary><div class="answer"><p>OMWC (global types, global categories, local definitions), after activating split valuation in SPRO.</p></div></details>
+    <details class="qa"><summary>Q4. What price control must the header record have?</summary><div class="answer"><p>Moving average (V), because the header price is total value divided by total quantity of all types. Individual types can be S or V.</p></div></details>
+    <details class="qa"><summary>Q5. Name standard valuation categories.</summary><div class="answer"><p>B procurement type (EIGEN/FREMD), H origin, X automatic batch. Customers can define their own (e.g. quality).</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. The client wants imported stock in a separate G/L. How?</summary><div class="answer"><p>Create a new valuation class (3001) in an ACR (OMSK), link the ACR to type IMPORT in OMWC, give the IMPORT type record class 3001, and maintain BSX/GBB in OBYC for 3001.</p></div></details>
+    <details class="qa"><summary>Q7. Spare parts are repaired and returned to stock. How do you value them lower?</summary><div class="answer"><p>Category for condition with types NEW and REFURB; after repair, post into REFURB (e.g. via 309 from a scrap/repair type or receipt from repair PO with type REFURB). REFURB has its own lower price.</p></div></details>
+    <details class="qa"><summary>Q8. A plant should not use split valuation for RAW001 but another plant should. Possible?</summary><div class="answer"><p>Yes. Valuation is per valuation area: set the category only in the plant 1000 accounting data and activate the category locally only where needed. Plant 1100 keeps a normal non-split record.</p></div></details>
+    <details class="qa"><summary>Q9. Should we use split valuation or batch management for chemical lots with different costs?</summary><div class="answer"><p>If you need traceability and characteristics, use batch management. If each lot must also carry its own value, combine them with automatic batch valuation (category X). If only two or three cost groups exist, a simple category (e.g. origin) with batches assigned to types is lighter.</p></div></details>
+    <details class="qa"><summary>Q10. A finished good is both produced and bought. How do you value both?</summary><div class="answer"><p>Category B: EIGEN (Int. POs allowed) for production order receipts and FREMD (Ext. POs allowed) for purchase. Each gets its own price; costing can be told which type to use.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. MIGO says "Enter valuation type". What do you do?</summary><div class="answer"><p>Enter the type in MIGO or fix the PO item. For prevention, maintain a default external valuation type in the category, and train buyers.</p></div></details>
+    <details class="qa"><summary>Q12. MM02 will not let you set the valuation category. Why?</summary><div class="answer"><p>Either the category is not activated locally for that valuation area (OMWC local definitions), or stock/open POs/orders exist. Clear the documents and stock first.</p></div></details>
+    <details class="qa"><summary>Q13. GR for type IMPORT fails with an account determination error but DOMESTIC works. Why?</summary><div class="answer"><p>IMPORT uses a different valuation class (3001) without OBYC BSX entry. Maintain OBYC for that class.</p></div></details>
+
+    <h3>Configuration</h3>
+    <details class="qa"><summary>Q14. Walk through the configuration steps.</summary><div class="answer"><p>OX14 valuation level (plant) → SPRO Activate Split Valuation → OMWC Global Types (Ext./Int. POs, ACR) → OMWC Global Categories + Types→Cat. (defaults) → OMWC Local Definitions Cats→OU per valuation area → OMSK valuation classes/ACR → OBYC → material header + type records.</p></div></details>
+    <details class="qa"><summary>Q15. What do Ext. POs and Int. POs control on a valuation type?</summary><div class="answer"><p>Whether purchase orders (external) and production orders (internal) may use the type: 0 not allowed, 1 allowed with warning, 2 allowed.</p></div></details>
+
+    <h3>Real-time client scenario</h3>
+    <details class="qa"><summary>Q16. Client: "We import 40% of our steel; costing is wrong and finance wants a separate inventory account. But don't create new material codes." Design it.</summary><div class="answer">
+      <p>Design: category O (Origin) with DOMESTIC (default external) and IMPORT, both Ext. POs 2, Int. POs 0. Activate in plant 1000. New valuation class 3001 in ACR 0001 → OBYC BSX 13100100. RAW001 header V, DOMESTIC class 3000 and IMPORT class 3001, both V. Import POs include duty and freight conditions so IMPORT price includes landed cost. Migration: move legacy stock to the two types at go-live. Testing SV-01 to SV-09. Training: buyers enter type, stores label stock physically per type. Risk: wrong type at GI distorts cost; mitigate with batch management if physical separation is hard.</p>
+    </div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">A-T-C-L-A-M</div>
+      <p><strong>Memory trick:</strong> <strong>A</strong>ctivate → <strong>T</strong>ypes → <strong>C</strong>ategories → <strong>L</strong>ocal → <strong>A</strong>ccounts (OMSK/OBYC) → <strong>M</strong>aterial master. "Always Type Carefully, Locals Ask More."</p>
+      <p><strong>One-line trick:</strong> Category = the question ("Where from?"); Type = the answer ("India" / "Import").</p>
+      <p><strong>Real-life analogy:</strong> A fruit shop sells one product "Mango" but keeps two crates: Alphonso and local. The billboard (MRP) says "Mangoes: 200 kg". The cashier (FI) prices each crate differently. The crate label is the valuation type; "variety" is the valuation category; the total shown on the board is the header record.</p>
+      <div class="flow-line"><span>OX14</span><i>→</i><span>Activate</span><i>→</i><span>OMWC Types</span><i>→</i><span>OMWC Categories</span><i>→</i><span>OMWC Local</span><i>→</i><span>OMSK/OBYC</span><i>→</i><span>MM01 header + types</span><i>→</i><span>PO/GR with type</span></div>
+    </div>
+
+    <table>
+      <thead><tr><th>T-code</th><th>Use</th></tr></thead>
+      <tbody>
+        <tr><td>OX14</td><td>Valuation level</td></tr>
+        <tr><td>OMWC</td><td>Configure split valuation (types, categories, local)</td></tr>
+        <tr><td>OMSK</td><td>Valuation classes and account category reference</td></tr>
+        <tr><td>OBYC</td><td>Automatic account determination</td></tr>
+        <tr><td>MM01 / MM02 / MM03</td><td>Header and type records</td></tr>
+        <tr><td>ME21N</td><td>PO with valuation type</td></tr>
+        <tr><td>MIGO</td><td>GR 101, GI 261/201, transfer 309</td></tr>
+        <tr><td>MMBE / MB52 / MB5L</td><td>Stock and value per type</td></tr>
+        <tr><td>MR21</td><td>Price change per type</td></tr>
+        <tr><td>CKM3</td><td>Material Ledger price analysis per type</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Split Valuation — 3-minute revision</span><span>Topic 27</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>One material, several partial stocks (valuation types) each with own price/value inside one valuation area.</td></tr>
+          <tr><td>Business purpose</td><td>Separate value by origin, make/buy, quality or batch without duplicating material numbers.</td></tr>
+          <tr><td>Prerequisites</td><td>Valuation level (plant), split valuation active, OBYC for all classes, no stock/open docs when setting category.</td></tr>
+          <tr><td>SPRO path</td><td>MM → Valuation and Account Assignment → Split Valuation → Activate Split Valuation / Configure Split Valuation.</td></tr>
+          <tr><td>T-codes</td><td>OMWC, OX14, OMSK, OBYC, MM01/MM02, ME21N, MIGO, MMBE, MB52, MR21, CKM3.</td></tr>
+          <tr><td>Process flow</td><td>Header (V) + type records → PO with type → GR type mandatory → MIRO updates that type → GI at type price → ML per type.</td></tr>
+          <tr><td>Integration</td><td>FI (G/L per valuation class), CO (type price on orders), PP (EIGEN receipts), SD (COGS), QM (NEW/REFURB).</td></tr>
+          <tr><td>Common errors</td><td>Type missing at GR, type not allowed for POs, category not active locally, cannot change category with stock, OBYC missing, header not V.</td></tr>
+          <tr><td>Memory trick</td><td>A-T-C-L-A-M; Category = question, Type = answer.</td></tr>
+          <tr><td>Consultant tip</td><td>Decide before go-live; get FI sign-off on valuation classes; consider batch valuation only when value really differs per batch.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK YOUR UNDERSTANDING ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Self-Check</span>Check Your Understanding</h2>
+    <details class="qa"><summary>Q1. Where is the valuation category entered?</summary><div class="answer"><p>In the material master Accounting 1 view of the header record (valuation type blank) for the plant.</p></div></details>
+    <details class="qa"><summary>Q2. What is the difference between global and local definitions in OMWC?</summary><div class="answer"><p>Global defines categories and types for the whole client; local activates categories for a specific valuation area.</p></div></details>
+    <details class="qa"><summary>Q3. Does MRP see stock per valuation type?</summary><div class="answer"><p>No. MRP plans on total plant stock; valuation types matter only for valuation and postings.</p></div></details>
+    <details class="qa"><summary>Q4. How do you move stock from type NEW to REFURB?</summary><div class="answer"><p>Transfer posting with movement 309 in MIGO (same material, different valuation types).</p></div></details>
+    <details class="qa"><summary>Q5. Can two valuation types post to different inventory G/L accounts?</summary><div class="answer"><p>Yes, if each type record carries a different valuation class (allowed via the account category reference) and OBYC BSX is maintained for both.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Practical exercise</span>
+      <p>In a sandbox: create category O with types DOMESTIC and IMPORT in OMWC, activate it for plant 1000, set RAW001 header (V) with both types (DOMESTIC 62.00, IMPORT 78.00). Create a PO for 1,000 KG type IMPORT, post GR in MIGO, then issue 200 KG IMPORT to cost center CC1000 (201).</p>
+      <p><strong>Expected result:</strong> MMBE shows 800 KG under IMPORT; GR accounting Dr inventory INR 78,000 / Cr GR/IR; GI Dr consumption INR 15,600 / Cr inventory; DOMESTIC price unchanged at 62.00; MM03 header shows total quantity and value of both types.</p>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

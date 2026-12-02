@@ -1,0 +1,836 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scales in Conditions · SAP MM Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-mm" data-topic="15-scales.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 15 · Intermediate</div>
+    <h1>Scales in Conditions</h1>
+    <p>Tiered pricing in SAP MM: buy more, pay less. How quantity, value and weight scales are configured in the condition type and maintained in info records and condition records.</p>
+    <div class="hero-chips"><span>M/06</span><span>MEK1</span><span>MEK2</span><span>MEK3</span><span>ME11</span><span>ME12</span><span>PB00</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Business Understanding</h2>
+
+    <p>A <strong>scale</strong> is a list of tiers inside one condition record. Instead of one fixed price, the record holds several rates, and SAP picks the right one based on a <strong>scale basis</strong>: order quantity, order value, gross weight, net weight or volume. Vendors use scales to reward large orders ("above 1,000 KG the price is INR 65 instead of INR 68"), and buyers need SAP to apply them automatically so the PO, GR valuation and invoice check all use the correct price.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>A scale is the "bulk discount table" of a price. Like a supermarket: 1 bottle INR 50, 6 bottles INR 45 each, 12 bottles INR 40 each. SAP reads the PO quantity and picks the matching line.</div>
+
+    <h3>Why companies use scales</h3>
+    <div class="card-grid">
+      <div class="card"><h4>Negotiated tiers</h4><p>Annual price agreements almost always contain volume tiers. Scales store them exactly.</p></div>
+      <div class="card"><h4>Correct PO price</h4><p>No manual price override per PO; fewer invoice price variances in MIRO.</p></div>
+      <div class="card"><h4>Discounts on value</h4><p>Value scales give a higher % discount for larger PO values.</p></div>
+      <div class="card"><h4>Freight by weight</h4><p>Gross weight scales price freight per weight band.</p></div>
+    </div>
+
+    <h3>Business problem it solves</h3>
+    <p>Without scales, buyers must remember tiers and override PB00 manually, or maintain separate info records. Overrides are error-prone and hide savings. Scales keep one record per vendor/material with all tiers, valid for a defined period, and SAP applies them automatically in every PO, RFQ, contract or scheduling agreement that uses the condition.</p>
+
+    <h3>Where it fits in P2P</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["Negotiation with vendor"] --> B["Info record or MEK1 with scales"]
+  B --> C["Purchase Order"]
+  C --> D["Pricing reads scale"]
+  D --> E["PO net price"]
+  E --> F["Goods Receipt valued at PO price"]
+  F --> G["Invoice check in MIRO"]
+</pre>
+      <div class="diagram-caption">Figure 15.1: Scales are master data that drive the PO price, which then drives GR valuation and invoice matching.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Condition type</td><td>A price element such as PB00 (gross price), RA01 (% discount on gross), FRB1 (absolute freight). Configured in <span class="tcode">M/06</span>.</td></tr>
+        <tr><td>Condition record</td><td>The actual data: amount, validity, key (vendor + material + purch. org …). Maintained in info record (ME11/ME12) or <span class="tcode">MEK1</span>/<span class="tcode">MEK2</span>.</td></tr>
+        <tr><td>Scale</td><td>Tiers inside a condition record: scale value → rate.</td></tr>
+        <tr><td>Scale basis</td><td>What the tiers measure. B = value scale, C = quantity scale, D = gross weight scale, E = net weight scale, F = volume scale.</td></tr>
+        <tr><td>Scale type</td><td>How tiers are read. A = base scale ("from"), B = to-scale ("up to"), C = scale type can be chosen in the condition record, D = graduated-to interval scale.</td></tr>
+        <tr><td>Base scale ("from")</td><td>Rate valid <em>from</em> a value upwards. The whole quantity gets one rate.</td></tr>
+        <tr><td>To-scale ("up to")</td><td>Rate valid <em>up to</em> a value. The whole quantity gets one rate.</td></tr>
+        <tr><td>Graduated scale</td><td>Each band of the quantity is priced at its own rate (like income tax slabs). The result is a mixed price.</td></tr>
+        <tr><td>Check value</td><td>Setting in M/06 that forces scale lines to be entered in ascending or descending order (A = descending, B = ascending, blank = no check).</td></tr>
+        <tr><td>Scale unit</td><td>Unit of the scale (KG, INR). SAP converts the PO quantity into this unit before reading the scale.</td></tr>
+        <tr><td>Group condition</td><td>M/06 flag that cumulates the scale basis across several PO items (for example all items of a material group), so the total reaches a higher tier.</td></tr>
+        <tr><td>KONM / KONW</td><td>Tables storing quantity scales (KONM) and value scales (KONW) of condition records (KONP holds the condition item).</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout tip"><span class="c-title">Real-world example</span>Steel Suppliers Ltd. (300000) offers RAW001 steel sheet at INR 68/KG from 1 KG, INR 65/KG from 1,000 KG and INR 62/KG from 5,000 KG. ABC Manufacturing stores this as a quantity scale in the PB00 condition of the info record. A PO for 3,000 KG automatically gets INR 65/KG = INR 1,95,000. An additional RA01 value scale gives 1% discount from INR 1,00,000 PO item value.</div>
+
+    <div class="callout interview"><span class="c-title">Interview point</span>"Where do you define whether PB00 has a quantity or value scale?" In the condition type (M/06) → Scales section → Scale basis (C for quantity, B for value), plus check value and scale type. The tiers themselves are master data in the condition record.</div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites &amp; Dependencies</h2>
+
+    <h3>Master data</h3>
+    <ul>
+      <li><strong>Material RAW001</strong> with base unit KG; for weight scales, <strong>gross/net weight</strong> and weight unit maintained in the Basic Data view; order unit / conversions if the PO unit differs from the scale unit.</li>
+      <li><strong>Supplier BP 300000</strong> with purchasing data for purch. org 1000 and a vendor schema group that leads to the calculation schema containing the condition type.</li>
+      <li><strong>Info record</strong> (ME11) or condition record key combination available in the access sequence.</li>
+    </ul>
+
+    <h3>Prior configuration</h3>
+    <ul>
+      <li>Pricing procedure (calculation schema) with the condition types (Topic 16).</li>
+      <li>Condition type has an access sequence (automatic determination) and scale settings.</li>
+      <li>Units of measure and conversion (CUNI / material UoM).</li>
+    </ul>
+
+    <h3>Related areas</h3>
+    <ul>
+      <li>FI: GR is valued at the PO net price, so a wrong scale means wrong inventory value and price variances in MIRO.</li>
+      <li>Contracts and scheduling agreements (Topic 10) can carry scaled conditions too.</li>
+    </ul>
+
+    <h3>Checklist</h3>
+    <table>
+      <thead><tr><th>#</th><th>Item</th><th>Where</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Condition type with scale basis + scale type</td><td>M/06</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>2</td><td>Condition type in calculation schema</td><td>M/08</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>3</td><td>Condition record with scale lines</td><td>ME11/ME12 or MEK1/MEK2</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>4</td><td>UoM conversion between PO unit and scale unit</td><td>MM02 Additional data</td><td><span class="badge mandatory">Mandatory</span> if units differ</td></tr>
+        <tr><td>5</td><td>Gross/net weight in material master</td><td>MM02 Basic data</td><td><span class="badge mandatory">Mandatory</span> for weight scales</td></tr>
+        <tr><td>6</td><td>Check value (ascending/descending)</td><td>M/06</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>7</td><td>Group condition</td><td>M/06</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>8</td><td>Scale formula (custom routine)</td><td>M/06 + ABAP</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>SAP Configuration (SPRO)</h2>
+
+    <p>Scales are controlled by the <strong>condition type</strong>. The scale lines themselves are master data. The key decisions are: which basis, which type, which order check, and whether multiple items cumulate.</p>
+
+    <h3>3.1 Scale basis and check value for the gross price (PB00 or copy)</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define condition types → Scales section</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Conditions → Define Price Determination Process → Define Condition Types</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">M/06</span></td></tr>
+        <tr><td>Purpose</td><td>Tells SAP that PB00 tiers are measured by quantity and must be entered in ascending order.</td></tr>
+        <tr><td>Example</td><td>PB00: Scale basis C (quantity scale), Check value B (ascending), Scale type A (base scale) — the delivered settings may already be similar; verify in your system. Best practice: copy to a Z type only if you need different behaviour.</td></tr>
+        <tr><td>Validation</td><td>ME12 → Conditions → Scales: you can enter quantity tiers in KG; entering them out of order gives an error.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.2 Scale type (base, to-scale, graduated)</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define condition types → Scale type field</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Conditions → Define Price Determination Process → Define Condition Types</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">M/06</span></td></tr>
+        <tr><td>Purpose</td><td>Decides how SAP reads the tiers: A base ("from"), B to-scale ("up to"), D graduated-to interval, or C (choose per condition record).</td></tr>
+        <tr><td>Example</td><td>ZPB0 (copy of PB00) with scale type D for a vendor contract with slab pricing; PB00 stays A.</td></tr>
+        <tr><td>Validation</td><td>PO for 3,000 KG with ZPB0 shows a mixed price (see Chapter 6 calculation) in the item conditions.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 Value scale for a discount (RA01)</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define condition types → RA01 scale basis B</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Conditions → Define Price Determination Process → Define Condition Types</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">M/06</span></td></tr>
+        <tr><td>Purpose</td><td>Percentage discount that grows with item value.</td></tr>
+        <tr><td>Example</td><td>RA01 (or ZRA1 copy): calculation type A (percentage), scale basis B (value scale), check value B, scale currency taken from record (INR).</td></tr>
+        <tr><td>Validation</td><td>Record with tiers from INR 1,00,000 = −1%, from INR 5,00,000 = −2% gives −1% for a INR 1,95,000 item.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 Gross weight scale for freight</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define condition types → freight condition with weight scale</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Conditions → Define Price Determination Process → Define Condition Types</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">M/06</span></td></tr>
+        <tr><td>Purpose</td><td>Freight charged per weight band by freight vendor 300002.</td></tr>
+        <tr><td>Example</td><td>ZFRW copy of FRB1 (absolute freight, delivery cost condition): calculation type B (fixed amount), scale basis D (gross weight), scale unit KG. Tiers: from 0 KG INR 4,000; from 2,000 KG INR 7,000; from 5,000 KG INR 10,000.</td></tr>
+        <tr><td>Validation</td><td>PO with 3,000 KG gross weight shows ZFRW = INR 7,000 with vendor 300002 on the condition detail.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 Group condition (cumulate scales across items)</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define condition types → "Group condition" flag and group condition routine</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Conditions → Define Price Determination Process → Define Condition Types</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">M/06</span></td></tr>
+        <tr><td>Purpose</td><td>Adds the scale basis of all PO items with the same condition (or group key) so the combined quantity/value reaches a higher tier.</td></tr>
+        <tr><td>Example</td><td>ZRA1 value discount as group condition: three items of INR 2,00,000 each = INR 6,00,000 total → 2% on every item.</td></tr>
+        <tr><td>Validation</td><td>PO with three items: each item shows −2%, not −1%.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.6 Condition type in the schema and access sequence</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Include new/copied condition types in the calculation schema (and assign access sequence)</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Conditions → Define Price Determination Process → Define Calculation Schema</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">M/08</span> (access sequences <span class="tcode">M/07</span>)</td></tr>
+        <tr><td>Purpose</td><td>A scaled condition type works only if it is in the schema determined for the PO.</td></tr>
+        <tr><td>Example</td><td>ZRM000 (copy of RM0000) step 1 PB00, step 20 ZRA1, step 60 ZFRW.</td></tr>
+        <tr><td>Validation</td><td>PO conditions tab lists the condition; price determination analysis shows the record found.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>How the settings depend on each other</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Condition type M/06"] --> B["Scale basis B C D E F"]
+  A --> C["Scale type A B C D"]
+  A --> D["Check value"]
+  A --> E["Group condition flag"]
+  A --> F["Access sequence M/07"]
+  F --> G["Condition record with scale lines"]
+  B --> G
+  C --> G
+  H["Calculation schema M/08"] --> I["PO pricing"]
+  A --> H
+  G --> I
+  J["Material UoM and weights"] --> I
+</pre>
+      <div class="diagram-caption">Figure 15.2: Condition type settings decide how scale lines in the record are read during PO pricing.</div>
+    </div>
+
+    <div class="callout s4"><span class="c-title">ECC vs S/4HANA</span>
+      <ul>
+        <li>The scale logic and M/06 settings are the same as in ECC.</li>
+        <li>Document conditions are stored in <strong>PRCD_ELEMENTS</strong> in S/4HANA (ECC: KONV). Condition records with scales are still KONH/KONP with scales in KONM/KONW.</li>
+        <li>Field lengths changed (e.g. condition amounts/quantities extended), relevant for custom reports reading scale tables.</li>
+        <li>Fiori "Manage Purchasing Info Records" allows maintaining info record conditions including scales (check your release for the scale UI). Public cloud has no SPRO; condition types are configured via SSCUI/"Manage Your Solution" activities where allowed.</li>
+      </ul>
+    </div>
+
+    <div class="callout danger"><span class="c-title">Never do this</span>Never change the scale basis or scale type of a condition type that already has condition records in production. Business impact: existing records keep their old scale lines but are interpreted differently (e.g. quantity tiers read as values), giving wrong PO prices and wrong inventory valuation. Create a new condition type and migrate records instead.</div>
+  </section>
+
+  <!-- ============ CHAPTER 3A ============ -->
+  <section class="chapter" id="tables">
+    <h2><span class="ch-num">Chapter 3A</span>Table-Level Configuration: Tables, Fields &amp; Values</h2>
+
+    <p>Scale behaviour is split across two layers. The <strong>condition type</strong> (customizing, <code>T685</code>/<code>T685A</code>) decides how tiers are read. The <strong>condition record</strong> (master data) stores the tiers: header <code>KONH</code>, item <code>KONP</code>, quantity scales <code>KONM</code> and value scales <code>KONW</code>. The scale settings are copied from the condition type into each <code>KONP</code> record when it is created, which is why changing the condition type later is risky.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["SPRO: Define Condition Types M/06"] --> B["Condition type view"]
+  B --> C["Table T685A"]
+  C --> D["Scale basis and scale type"]
+  D --> E["Copied into KONP"]
+  F["ME12 or MEK1 scales"] --> G["KONM quantity tiers"]
+  F --> H["KONW value tiers"]
+  E --> I["PO pricing reads tier"]
+  G --> I
+  H --> I
+  I --> J["PRCD_ELEMENTS in PO"]
+</pre>
+      <div class="diagram-caption">Figure 15.3: Condition type fields and scale tables used during PO pricing.</div>
+    </div>
+
+    <h3>3A.1 Config table map</h3>
+    <table>
+      <thead><tr><th>Setting / business need</th><th>SPRO activity / T-code</th><th>Maintenance view (SM30)</th><th>Table</th><th>Key fields</th><th>Field to change (technical name + label)</th><th>Values &amp; meaning</th><th>Example value for ABC Manufacturing</th></tr></thead>
+      <tbody>
+        <tr><td>Tiers measured by quantity, value or weight</td><td>Define Condition Types / <span class="tcode">M/06</span></td><td>Reached via M/06</td><td><code>T685A</code></td><td><code>KAPPL</code> = M, <code>KSCHL</code></td><td><code>KZBZG</code> Scale basis indicator</td><td>B value, C quantity, D gross weight, E net weight, F volume (other values exist; check F4)</td><td>PB00 C, ZRA1 B, ZFRW D</td></tr>
+        <tr><td>How tiers are read</td><td><span class="tcode">M/06</span></td><td>Reached via M/06</td><td><code>T685A</code></td><td><code>KAPPL</code>, <code>KSCHL</code></td><td><code>STFKZ</code> Scale type</td><td>A base scale (from), B to-scale (up to), C can be chosen in the record, D graduated-to interval</td><td>PB00 A, ZPB0 D</td></tr>
+        <tr><td>Tiers must be entered in order</td><td><span class="tcode">M/06</span></td><td>Reached via M/06</td><td><code>T685A</code></td><td><code>KAPPL</code>, <code>KSCHL</code></td><td>"Check value" field in the Scales section (confirm technical name with F1)</td><td>A descending, B ascending, blank = no check</td><td>PB00 B</td></tr>
+        <tr><td>Percentage, amount or per-unit price</td><td><span class="tcode">M/06</span></td><td>Reached via M/06</td><td><code>T685A</code></td><td><code>KAPPL</code>, <code>KSCHL</code></td><td><code>KRECH</code> Calculation type</td><td>A percentage, B fixed amount, C quantity</td><td>ZRA1 A, ZFRW B, PB00 C</td></tr>
+        <tr><td>Cumulate the scale basis across PO items</td><td><span class="tcode">M/06</span></td><td>Reached via M/06</td><td><code>T685A</code></td><td><code>KAPPL</code>, <code>KSCHL</code></td><td><code>KGRPE</code> Group condition; group condition routine (confirm field with F1)</td><td>X = group condition; routine defines the grouping key</td><td>ZRA1 = X</td></tr>
+        <tr><td>Price vs discount/surcharge</td><td><span class="tcode">M/06</span></td><td>Reached via M/06</td><td><code>T685A</code></td><td><code>KAPPL</code>, <code>KSCHL</code></td><td><code>KOAID</code> Condition class</td><td>A discount/surcharge, B prices</td><td>PB00 B, ZRA1 A</td></tr>
+        <tr><td>Freight treated as delivery cost</td><td><span class="tcode">M/06</span></td><td>Reached via M/06</td><td><code>T685A</code></td><td><code>KAPPL</code>, <code>KSCHL</code></td><td><code>KNTYP</code> Condition category</td><td>B delivery costs (needed for accrual and freight vendor)</td><td>ZFRW B</td></tr>
+        <tr><td>Where records for the type are searched</td><td>Define Condition Types (header) / <span class="tcode">M/07</span></td><td>Reached via M/06</td><td><code>T685</code></td><td><code>KVEWE</code> = A, <code>KAPPL</code> = M, <code>KSCHL</code></td><td><code>KOZGF</code> Access sequence</td><td>Blank = manual-only condition (no records searched)</td><td>ZRA1 → ZRA1, ZFRW → freight access sequence</td></tr>
+        <tr><td>Scaled type is part of PO pricing</td><td>Define Calculation Schema / <span class="tcode">M/08</span></td><td>Reached via M/08</td><td><code>T683S</code></td><td><code>KVEWE</code> = A, <code>KAPPL</code> = M, <code>KALSM</code>, <code>STUNR</code>, <code>ZAEHK</code></td><td><code>KSCHL</code> Condition type</td><td>Type not in schema = scale never read</td><td>ZRM000 step 20 ZRA1, step 60 ZFRW</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3A.2 Master and transaction data fields that drive the behaviour</h3>
+    <table>
+      <thead><tr><th>Table</th><th>Field</th><th>What it controls</th><th>Where it is maintained in the UI</th></tr></thead>
+      <tbody>
+        <tr><td><code>A017</code> / <code>A018</code></td><td><code>LIFNR</code>, <code>MATNR</code>, <code>EKORG</code>, (<code>WERKS</code> in A017), <code>KNUMH</code></td><td>Info record condition key (plant-specific / purch. org level) pointing to the record number</td><td>ME11/ME12 → Conditions</td></tr>
+        <tr><td><code>KONH</code></td><td><code>KNUMH</code>, <code>KSCHL</code>, <code>KOTABNR</code>, <code>DATAB</code>/<code>DATBI</code></td><td>Record header and validity period</td><td>Validity screen of the condition record</td></tr>
+        <tr><td><code>KONP</code></td><td><code>KBETR</code> Rate, <code>KONWA</code> Currency, <code>KPEIN</code>/<code>KMEIN</code> Pricing unit</td><td>Base rate when no tier applies</td><td>Condition record item</td></tr>
+        <tr><td><code>KONP</code></td><td><code>KZBZG</code> Scale basis, <code>STFKZ</code> Scale type, <code>KONMS</code> Scale UoM, <code>KONWS</code> Scale currency</td><td>Copied from the condition type; tells SAP how to read the tiers of this record</td><td>Set automatically; scale UoM/currency visible in Scales screen</td></tr>
+        <tr><td><code>KONM</code></td><td><code>KLFN1</code> Line, <code>KSTBM</code> Scale quantity, <code>KBETR</code> Rate</td><td>Quantity tiers (scale basis C)</td><td>ME12 / MEK2 → Scales</td></tr>
+        <tr><td><code>KONW</code></td><td><code>KLFN1</code> Line, <code>KSTBW</code> Scale value, <code>KBETR</code> Rate</td><td>Value tiers (scale basis B)</td><td>MEK2 → Scales</td></tr>
+        <tr><td><code>MARA</code></td><td><code>BRGEW</code> Gross weight, <code>NTGEW</code> Net weight, <code>GEWEI</code> Weight unit, <code>VOLUM</code> Volume</td><td>Scale base for weight/volume scales (D, E, F)</td><td>MM02 → Basic data 1</td></tr>
+        <tr><td><code>PRCD_ELEMENTS</code></td><td><code>KNUMV</code>, <code>KPOSN</code>, <code>KSCHL</code>, <code>KBETR</code>, <code>KWERT</code></td><td>Rate and value actually applied in the PO (S/4HANA; ECC <code>KONV</code>). Link via <code>EKKO-KNUMV</code></td><td>ME23N → Item → Conditions</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3A.3 How to find the intended value</h3>
+    <ol class="steps">
+      <li><strong>F1 → Technical Information</strong> on "Scale basis" in M/06: it shows table <code>T685A</code>, field <code>KZBZG</code>, data element and screen. Use the same method for "Check value" and the group condition routine.</li>
+      <li><strong>F4 value help</strong> on scale basis and scale type to see every allowed value with its text.</li>
+      <li><strong>SE11</strong> → data element → domain → Value Range for the fixed values of <code>KZBZG</code>, <code>STFKZ</code>, <code>KRECH</code>.</li>
+      <li><strong>SE16N</strong> on <code>T685A</code> with <code>KAPPL</code> = M to compare all purchasing condition types side by side.</li>
+      <li>Compare with the SAP reference PB00, RA01, FRB1 in client 000, or DEV vs QAS with <span class="tcode">SCU0</span>.</li>
+      <li>Read the IMG documentation of "Define Condition Types" (the Scales section is explained there).</li>
+      <li>Check the supplier contract in the design document: is the slab price "from" (base), "up to" (to-scale) or a true slab (graduated)?</li>
+    </ol>
+
+    <h3>3A.4 How to change it safely</h3>
+    <ol class="steps">
+      <li>Change in DEV through M/06 / M/08 only. Never use SE16N edit mode or a direct update of <code>T685A</code>, <code>KONP</code>, <code>KONM</code> or <code>KONW</code>, and never in QAS/PRD.</li>
+      <li>Save into a customizing transport (<span class="tcode">SE09</span>/<span class="tcode">SE10</span>).</li>
+      <li>Unit test: create a record with tiers, then POs just below, on and above each tier boundary.</li>
+      <li>Check stored values with <span class="tcode">SE16N</span> and compare clients with <span class="tcode">SCU0</span>.</li>
+      <li>Release → QAS → retest → PRD. Condition records with scales are master data; create them in each system or by migration.</li>
+    </ol>
+
+    <div class="callout danger"><span class="c-title">Direct table edits</span>Editing <code>KONM</code>/<code>KONW</code> tiers or <code>KONP-STFKZ</code> in SE16N bypasses the order check, change documents (no history in the record's change log) and transports. Prices in POs and inventory valuation can become wrong without any trace.</div>
+
+    <div class="callout warn"><span class="c-title">Business impact of key settings</span>
+      <ul>
+        <li>Changing <code>KZBZG</code> or <code>STFKZ</code> on a type with records: old records keep their copied values in <code>KONP</code>, new ones get the new values, so the same supplier can be priced two ways.</li>
+        <li>Open POs keep their priced conditions until a new price determination runs; then they may change.</li>
+        <li>Switching on <code>KGRPE</code> changes discounts on multi-item POs (higher tiers reached), which affects budgets and price variances.</li>
+      </ul>
+    </div>
+
+    <h3>3A.5 Worked example: graduated slab price for RAW001</h3>
+    <p>Requirement: Steel Suppliers Ltd. (300000) charges INR 62/KG up to 2,000 KG and INR 58/KG for every KG above 2,000 KG (true slab). New condition type ZPB0 copied from PB00, record on info record level.</p>
+    <table>
+      <thead><tr><th>Object</th><th>Table-Field</th><th>Before</th><th>After</th><th>Maintained via</th></tr></thead>
+      <tbody>
+        <tr><td>Condition type ZPB0</td><td><code>T685A-STFKZ</code></td><td>A (copied from PB00)</td><td>D (graduated-to interval)</td><td>M/06 (transport)</td></tr>
+        <tr><td>Condition type ZPB0</td><td><code>T685A-KZBZG</code></td><td>C</td><td>C (unchanged, quantity scale)</td><td>M/06</td></tr>
+        <tr><td>Schema ZRM000</td><td><code>T683S-KSCHL</code> at step 1</td><td>PB00</td><td>PB00 and ZPB0 (counter 2)</td><td>M/08 (transport)</td></tr>
+        <tr><td>Record 300000 / RAW001 / 1000</td><td><code>KONM-KSTBM</code> / <code>KBETR</code> line 1</td><td>-</td><td>2,000 KG / INR 62</td><td>ME12 Scales</td></tr>
+        <tr><td>Same record</td><td><code>KONM-KSTBM</code> / <code>KBETR</code> line 2</td><td>-</td><td>(highest interval) / INR 58</td><td>ME12 Scales</td></tr>
+        <tr><td>PO 4500000101, 3,000 KG</td><td><code>PRCD_ELEMENTS-KWERT</code> for ZPB0</td><td>-</td><td>2,000 × 62 + 1,000 × 58 = INR 1,82,000</td><td>Price determination</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3A.6 Analysis queries (SE16N)</h3>
+    <table>
+      <thead><tr><th>Question</th><th>Table</th><th>Selection fields</th><th>What you learn</th></tr></thead>
+      <tbody>
+        <tr><td>Which purchasing condition types use scales, and how?</td><td><code>T685A</code></td><td><code>KAPPL</code> = M</td><td><code>KZBZG</code>, <code>STFKZ</code>, <code>KGRPE</code> per type</td></tr>
+        <tr><td>Which records were created with a different scale type than the condition type now has?</td><td><code>KONP</code></td><td><code>KSCHL</code> = ZPB0, <code>STFKZ</code> not equal D</td><td>Old records still read the old way</td></tr>
+        <tr><td>What are the quantity tiers of a record?</td><td><code>KONM</code></td><td><code>KNUMH</code> = record number (from <code>A017</code>)</td><td>Tier boundaries and rates</td></tr>
+        <tr><td>What are the value tiers of a discount record?</td><td><code>KONW</code></td><td><code>KNUMH</code> = record number of ZRA1</td><td>Value boundaries and percentages</td></tr>
+        <tr><td>Which rate did a PO actually get?</td><td><code>PRCD_ELEMENTS</code></td><td><code>KNUMV</code> = <code>EKKO-KNUMV</code>, <code>KSCHL</code> = ZPB0</td><td>Applied rate and value per item</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>SAP S/4HANA UI Navigation</h2>
+
+    <h3>4.1 Maintain a quantity scale in the info record</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI</td><td><span class="tcode">ME11</span> create / <span class="tcode">ME12</span> change / <span class="tcode">ME13</span> display</td></tr>
+        <tr><td>Fiori</td><td>"Manage Purchasing Info Records" (conditions section)</td></tr>
+        <tr><td>Screen</td><td>Purch. org data 1 → Conditions button → condition PB00 → Scales button</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Scale line</th><th>Scale quantity (from)</th><th>Unit</th><th>Amount</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>1</td><td>KG</td><td>INR 68.00 / KG</td><td>Small orders</td></tr>
+        <tr><td>2</td><td>1,000</td><td>KG</td><td>INR 65.00 / KG</td><td>From 1 tonne</td></tr>
+        <tr><td>3</td><td>5,000</td><td>KG</td><td>INR 62.00 / KG</td><td>From 5 tonnes</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">ME12</span>.</li>
+      <li><strong>Org data</strong> Vendor 300000, material RAW001, purch. org 1000, plant 1000, info category Standard.</li>
+      <li><strong>Fields</strong> Click Conditions → validity 01.04.2026–31.03.2027 → select PB00 → press "Scales" → enter the three lines above.</li>
+      <li><strong>Save</strong> Save.</li>
+      <li><strong>Verify</strong> <span class="tcode">ME13</span> → Conditions → Scales shows all three tiers; MEK3 for PB00 shows the same record.</li>
+    </ol>
+
+    <h3>4.2 Maintain a value scale with MEK1</h3>
+    <table>
+      <thead><tr><th>Field</th><th>Value</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Condition type</td><td>RA01</td><td>% discount on gross price</td></tr>
+        <tr><td>Key combination</td><td>e.g. Vendor (or Vendor/Material) as offered by the access sequence</td><td>Level of the discount</td></tr>
+        <tr><td>Vendor / Purch. org</td><td>300000 / 1000</td><td>Key fields</td></tr>
+        <tr><td>Scale value (from)</td><td>INR 1,00,000 → −1 %; INR 5,00,000 → −2 %</td><td>Value tiers</td></tr>
+        <tr><td>Validity</td><td>01.04.2026–31.03.2027</td><td>Fiscal year V3</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">MEK1</span> (Create Conditions).</li>
+      <li><strong>Org data</strong> Condition type RA01 → choose key combination → enter purch. org 1000, vendor 300000.</li>
+      <li><strong>Fields</strong> Enter rate −1 %, validity; select the line → Goto → Scales (or Scales button) → enter value tiers.</li>
+      <li><strong>Save</strong> Save.</li>
+      <li><strong>Verify</strong> <span class="tcode">MEK3</span> displays the record; change with <span class="tcode">MEK2</span>.</li>
+    </ol>
+
+    <h3>4.3 Check scale behaviour in the PO</h3>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">ME21N</span> or Fiori "Manage Purchase Orders" (F0842A) → create.</li>
+      <li><strong>Org data</strong> Vendor 300000, purch. org 1000, purch. group 001, company code 1000.</li>
+      <li><strong>Fields</strong> Item: RAW001, 3,000 KG, plant 1000, SLoc RM01.</li>
+      <li><strong>Execute</strong> Enter → Item details → Conditions tab: PB00 = 65.00 INR/KG; RA01 = −1 %. Double-click PB00 → condition detail shows the scale lines; use "Analysis" to see which record was found.</li>
+      <li><strong>Verify</strong> Change quantity to 6,000 KG and re-price (Update button / pricing type): PB00 changes to 62.00.</li>
+    </ol>
+
+    <div class="callout tip"><span class="c-title">Alternative navigation</span>Contract conditions with scales: <span class="tcode">ME31K</span>/<span class="tcode">ME32K</span> → item → Conditions → Scales. Mass display of condition records: <span class="tcode">MEK3</span> or condition list reports in the SAP menu (Purchasing → Master Data → Conditions → List). Info record condition maintenance also through <span class="tcode">MEK1</span> with condition type PB00 and the info record key combination.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>End-to-End Business Process</h2>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Vendor offers tiered prices"] --> B["Buyer negotiates and approves"]
+  B --> C["Maintain scales ME12 or MEK1"]
+  C --> D["PO created ME21N or ME59N"]
+  D --> E["Pricing reads scale tier"]
+  E --> F["PO released and sent"]
+  F --> G["GR valued at scaled price"]
+  G --> H["MIRO compares invoice to PO price"]
+  H --> I["Payment"]
+</pre>
+      <div class="diagram-caption">Figure 15.3: Scales from negotiation to payment.</div>
+    </div>
+
+    <table>
+      <thead><tr><th>Step</th><th>Business activity</th><th>T-code</th><th>Responsible department</th><th>Document generated</th><th>Next activity</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Negotiate tiered price</td><td>ME41/ME47 (RFQ) optional</td><td>Purchasing</td><td>Quotation 6000000010</td><td>Maintain record</td></tr>
+        <tr><td>2</td><td>Maintain scales</td><td><span class="tcode">ME12</span> / <span class="tcode">MEK1</span></td><td>Purchasing (master data)</td><td>Condition record with scales</td><td>PO creation</td></tr>
+        <tr><td>3</td><td>Create PO</td><td><span class="tcode">ME21N</span> / <span class="tcode">ME59N</span></td><td>Purchasing</td><td>PO 4500000101 with scaled price</td><td>Release / output</td></tr>
+        <tr><td>4</td><td>Goods receipt</td><td><span class="tcode">MIGO</span> 101</td><td>Stores</td><td>Material doc 5000000101 + FI doc</td><td>Invoice</td></tr>
+        <tr><td>5</td><td>Invoice verification</td><td><span class="tcode">MIRO</span></td><td>Accounts payable</td><td>Invoice 5105600101</td><td>Payment</td></tr>
+        <tr><td>6</td><td>Price renewal</td><td><span class="tcode">MEK2</span> / ME12 new validity</td><td>Purchasing</td><td>New validity period</td><td>Next year POs</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-Time Industry Scenario</h2>
+
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Company code</div><div class="v">1000 (INR)</div></div>
+      <div class="data-card"><div class="k">Plant / SLoc</div><div class="v">1000 Pune / RM01</div></div>
+      <div class="data-card"><div class="k">Purch. org</div><div class="v">1000</div></div>
+      <div class="data-card"><div class="k">Vendor</div><div class="v">300000 Steel Suppliers Ltd.</div></div>
+      <div class="data-card"><div class="k">Freight vendor</div><div class="v">300002 Express Freight Co.</div></div>
+      <div class="data-card"><div class="k">Material</div><div class="v">RAW001 Steel Sheet, KG</div></div>
+      <div class="data-card"><div class="k">PO</div><div class="v">4500000101, 3,000 KG</div></div>
+      <div class="data-card"><div class="k">Validity</div><div class="v">01.04.2026–31.03.2027</div></div>
+    </div>
+
+    <h3>1. Business requirement</h3>
+    <p>The annual steel agreement has three price tiers, a value discount, and freight by weight band. Buyers today type the price manually and AP finds frequent price variances. The CFO wants the agreed tiers applied automatically.</p>
+
+    <h3>2. What procurement does</h3>
+    <ul>
+      <li>Shares the signed price sheet: 68 / 65 / 62 INR per KG from 1 / 1,000 / 5,000 KG; discount 1% from INR 1 lakh, 2% from INR 5 lakh item value; freight INR 4,000 / 7,000 / 10,000 from 0 / 2,000 / 5,000 KG.</li>
+      <li>Confirms tiers apply per PO item (not cumulated across POs).</li>
+    </ul>
+
+    <h3>3. What the consultant configures</h3>
+    <table>
+      <thead><tr><th>Object</th><th>Setting</th></tr></thead>
+      <tbody>
+        <tr><td>PB00</td><td>Scale basis C, check value B, scale type A (base)</td></tr>
+        <tr><td>RA01</td><td>Calculation type A (%), scale basis B, check value B</td></tr>
+        <tr><td>ZFRW (copy of FRB1)</td><td>Calculation type B (fixed amount), scale basis D (gross weight), scale unit KG; in schema with accrual for freight (Topic 31)</td></tr>
+        <tr><td>Calculation schema</td><td>ZFRW added to the schema used for purch. org 1000 / vendor schema group</td></tr>
+        <tr><td>Material RAW001</td><td>Gross weight 1 KG per KG (base unit), weight unit KG</td></tr>
+      </tbody>
+    </table>
+
+    <h3>4. How the end user executes</h3>
+    <ol class="steps">
+      <li><strong>Master data</strong> Buyer maintains PB00 scales in ME12, RA01 value scale and ZFRW weight scale in MEK1.</li>
+      <li><strong>PO</strong> Buyer creates PO 4500000101 for 3,000 KG.</li>
+      <li><strong>Check</strong> Conditions tab shows the tiers applied; analysis confirms records found.</li>
+      <li><strong>GR / IR</strong> Stores posts GR; AP posts invoice matching the PO price.</li>
+    </ol>
+
+    <h3>5. Expected document and calculation</h3>
+    <table>
+      <thead><tr><th>Condition</th><th>Scale reading (3,000 KG)</th><th>Amount (INR)</th></tr></thead>
+      <tbody>
+        <tr><td>PB00 base scale</td><td>3,000 ≥ 1,000 and less than 5,000 → 65/KG</td><td>1,95,000.00</td></tr>
+        <tr><td>RA01 value scale</td><td>1,95,000 ≥ 1,00,000 and less than 5,00,000 → −1 %</td><td>−1,950.00</td></tr>
+        <tr><td>Net value</td><td></td><td>1,93,050.00</td></tr>
+        <tr><td>ZFRW weight scale</td><td>3,000 KG ≥ 2,000 → INR 7,000 (vendor 300002)</td><td>7,000.00</td></tr>
+        <tr><td>Effective value incl. freight</td><td></td><td>2,00,050.00</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Comparing the three scale types for the same tiers</h3>
+    <table>
+      <thead><tr><th>Scale type</th><th>How tiers are entered</th><th>Result for 3,000 KG</th></tr></thead>
+      <tbody>
+        <tr><td>A Base scale</td><td>from 1 → 68; from 1,000 → 65; from 5,000 → 62</td><td>3,000 × 65 = 1,95,000</td></tr>
+        <tr><td>B To-scale</td><td>up to 999 → 68; up to 4,999 → 65; up to 9,99,999 → 62</td><td>3,000 × 65 = 1,95,000</td></tr>
+        <tr><td>D Graduated-to interval</td><td>up to 1,000 → 68; up to 5,000 → 65; up to 9,99,999 → 62</td><td>1,000 × 68 + 2,000 × 65 = 68,000 + 1,30,000 = 1,98,000 (average 66.00/KG)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Accounting entries (example YCOA accounts)</h3>
+    <p>GR posts at the PO net value; planned freight is posted to the freight clearing account (account determination via OBYC transaction FR1, see Topic 31). Assuming moving average price material and no taxes:</p>
+    <table>
+      <thead><tr><th>Event</th><th>Dr / Cr</th><th>G/L account</th><th>Amount (INR)</th></tr></thead>
+      <tbody>
+        <tr><td>GR material</td><td>Dr</td><td>13100000 Inventory raw material</td><td>2,00,050</td></tr>
+        <tr><td>GR material</td><td>Cr</td><td>21100000 GR/IR clearing</td><td>1,93,050</td></tr>
+        <tr><td>GR freight</td><td>Cr</td><td>Freight clearing account (example, per OBYC FR1)</td><td>7,000</td></tr>
+        <tr><td>Invoice 300000</td><td>Dr / Cr</td><td>21100000 GR/IR / 21000000 Vendor reconciliation</td><td>1,93,050</td></tr>
+      </tbody>
+    </table>
+
+    <h3>6. How to validate</h3>
+    <ul>
+      <li>ME23N → Conditions tab: PB00 65.00, RA01 −1 %, ZFRW 7,000.</li>
+      <li>Condition detail → Scales shows which tier is active.</li>
+      <li>Change quantity to 6,000 KG → PB00 62.00, RA01 still 1% (value 3,72,000 less than 5 lakh), ZFRW 10,000.</li>
+      <li>MIRO for 1,93,050 posts without price variance.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Integration with Other SAP Modules</h2>
+
+    <table>
+      <thead><tr><th>Module</th><th>Trigger</th><th>SAP activity</th><th>Accounting / document impact</th><th>Business result</th></tr></thead>
+      <tbody>
+        <tr><td>MM Purchasing</td><td>PO created</td><td>Scale tier selected in pricing</td><td>PO net price</td><td>Agreed price used automatically</td></tr>
+        <tr><td>MM Inventory / FI</td><td>GR 101</td><td>Valuation at PO net price</td><td>Dr Inventory / Cr GR/IR (and freight clearing)</td><td>Correct stock value</td></tr>
+        <tr><td>FI-AP</td><td>MIRO</td><td>Invoice compared to PO price</td><td>Price variance only if invoice differs</td><td>Fewer blocked invoices</td></tr>
+        <tr><td>CO</td><td>Account-assigned PO (CC1000)</td><td>Commitment at scaled price</td><td>Commitment and actual cost on CC1000</td><td>Accurate budget consumption</td></tr>
+        <tr><td>CO-PC / Material Ledger</td><td>Standard price materials</td><td>Purchase price variance if PO price differs from standard</td><td>PPV posted / ML actual cost</td><td>Visibility of volume savings</td></tr>
+      </tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  S["Scaled condition record"] --> P["MM: PO price"]
+  P --> G["MM: GR valuation"]
+  G --> F["FI: inventory and GR-IR"]
+  P --> C["CO: commitment"]
+  G --> M["ML: price variance"]
+  F --> I["FI-AP: invoice match"]
+</pre>
+      <div class="diagram-caption">Figure 15.4: A scale affects every downstream value.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Error Handling &amp; Troubleshooting</h2>
+
+    <div class="callout tip"><span class="c-title">First tool</span>Price determination analysis in the PO (Conditions tab → Analysis) shows each access, whether a record was found, and the scale. Use F1 → Technical Information to capture exact message numbers; numbers below are marked "not confirmed" where they vary by release.</div>
+
+    <h3>Error 1: Scale lines rejected during maintenance</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Message that scale values must be entered in ascending (or descending) order</td></tr>
+        <tr><td>Message number</td><td>Not confirmed; capture via F1</td></tr>
+        <tr><td>Category</td><td><span class="badge md">Master data</span></td></tr>
+        <tr><td>Root cause</td><td>Check value B (ascending) in M/06 but the user entered 5,000 before 1,000, or used to-scale logic on a base-scale type.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why rejected? → Order wrong. Why? → User copied from vendor sheet listed high to low. Why? → No guidance. Why? → Training missed scale types. Why? → Master data SOP incomplete.</td></tr>
+        <tr><td>Resolution</td><td>Enter tiers in ascending order (base scale: "from" values).</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">ME12</span> / <span class="tcode">MEK2</span></td></tr>
+        <tr><td>Validation</td><td>Record saves; MEK3 displays tiers.</td></tr>
+        <tr><td>Prevention</td><td>SOP with screenshots per scale type.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 2: PO always takes the first tier</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>No message; PB00 shows 68 for 3,000 KG</td></tr>
+        <tr><td>Message number</td><td>Not applicable</td></tr>
+        <tr><td>Category</td><td><span class="badge md">Master data</span></td></tr>
+        <tr><td>Root cause</td><td>PO in order unit TO (tonne) = 3 TO, scale in KG, conversion missing or wrong; or scale entered in wrong unit.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why first tier? → Scale quantity read as 3. Why? → Unit not converted. Why? → Order unit TO without KG conversion in info record. Why? → Info record created with order unit TO by default. Why? → Vendor quotes per tonne, but scale built in KG.</td></tr>
+        <tr><td>Resolution</td><td>Align scale unit with order unit or maintain correct conversion; re-price PO.</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">ME12</span>, <span class="tcode">MM02</span>, <span class="tcode">ME22N</span></td></tr>
+        <tr><td>Validation</td><td>Analysis shows scale quantity 3,000 KG and tier 65.</td></tr>
+        <tr><td>Prevention</td><td>Define one pricing unit per material category.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 3: Weight scale freight not determined</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>ZFRW missing or zero in PO; analysis shows record found but no scale value</td></tr>
+        <tr><td>Message number</td><td>Not applicable</td></tr>
+        <tr><td>Category</td><td><span class="badge md">Master data</span></td></tr>
+        <tr><td>Root cause</td><td>Material has no gross weight, so the scale base is zero.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why zero? → Scale base 0 KG. Why? → No gross weight. Why? → Field optional in material creation. Why? → Field selection not adapted. Why? → Freight-by-weight requirement came after material design.</td></tr>
+        <tr><td>Resolution</td><td>Maintain gross weight in MM02 Basic data; recreate/re-price PO item. Business impact of making weight mandatory: longer material creation, but correct freight.</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">MM02</span>, <span class="tcode">ME22N</span></td></tr>
+        <tr><td>Validation</td><td>PO item shows gross weight 3,000 KG and ZFRW 7,000.</td></tr>
+        <tr><td>Prevention</td><td>Field selection: make gross weight mandatory for ROH (OMS9 / material type field reference).</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 4: Items do not cumulate for a higher discount</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>No message; each item gets −1% though total exceeds INR 5 lakh</td></tr>
+        <tr><td>Message number</td><td>Not applicable</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>RA01 is not a group condition; scale is read per item.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why no cumulation? → Not group condition. Why? → Standard settings used. Why? → Requirement "per PO total" not captured. Why? → Price sheet unclear. Why? → No consultant review of contract terms.</td></tr>
+        <tr><td>Resolution</td><td>Create ZRA1 as group condition (do not change RA01 in production if records exist). Business impact: all POs with several items may receive higher discounts; confirm with vendor contract.</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">M/06</span>, <span class="tcode">M/08</span></td></tr>
+        <tr><td>Validation</td><td>Three-item PO gets −2% per item.</td></tr>
+        <tr><td>Prevention</td><td>Ask "per item or per document?" in every pricing workshop.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 5: New tier not reflected in existing PO</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>No message; PO keeps the old price after scales were changed</td></tr>
+        <tr><td>Message number</td><td>Not applicable</td></tr>
+        <tr><td>Category</td><td><span class="badge enduser">Transaction data</span></td></tr>
+        <tr><td>Root cause</td><td>PO pricing is done at creation; changing the condition record later does not update existing POs automatically.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why old price? → No re-pricing. Why? → User expects automatic update. Why? → Not trained. Why? → No process for mid-year price changes. Why? → Price change process undefined.</td></tr>
+        <tr><td>Resolution</td><td>ME22N → item Conditions → Update (choose pricing type, e.g. carry out new pricing) for open items; check GR already posted.</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">ME22N</span></td></tr>
+        <tr><td>Validation</td><td>Conditions show new tier; change document logged.</td></tr>
+        <tr><td>Prevention</td><td>Price change SOP; list open POs (ME2N) when renewing scales.</td></tr>
+      </tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Wrong scaled price in PO"] --> B{"Record found in analysis?"}
+  B -- No --> B1["Check validity, key, access sequence"]
+  B -- Yes --> C{"Correct scale base value?"}
+  C -- No --> C1["Check UoM conversion or weight"]
+  C -- Yes --> D{"Correct tier chosen?"}
+  D -- No --> D1["Check scale type and line order"]
+  D -- Yes --> E{"Multi-item total expected?"}
+  E -- Yes --> E1["Use group condition"]
+  E -- No --> E2["Re-price PO with Update"]
+</pre>
+      <div class="diagram-caption">Figure 15.5: Troubleshooting scaled prices.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>Consultant-Level Knowledge</h2>
+
+    <h3>Responsibilities</h3>
+    <ul>
+      <li>Translate vendor price agreements into scale basis, scale type and condition types.</li>
+      <li>Decide per-item vs group (document-level) scales.</li>
+      <li>Ensure units and weights in master data support the scale.</li>
+      <li>Design migration templates for scaled conditions (header, item, scale lines).</li>
+    </ul>
+
+    <h3>Questions to ask the client</h3>
+    <ol>
+      <li>Are tiers based on quantity, value or weight?</li>
+      <li>Does the whole quantity get the tier price, or only the part above each threshold (graduated)?</li>
+      <li>Do tiers apply per PO item, per PO, or cumulated over the year (which would need rebates/condition contracts rather than scales)?</li>
+      <li>In which unit does the vendor quote (KG, TO, piece)?</li>
+      <li>How often do tiers change and who maintains them?</li>
+      <li>Should a PO quantity change re-select the tier automatically?</li>
+      <li>Are freight charges by weight or by value?</li>
+    </ol>
+
+    <h3>AS-IS vs TO-BE</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>AS-IS</th><th>TO-BE</th></tr></thead>
+      <tbody>
+        <tr><td>Tier pricing</td><td>Buyer overrides price manually</td><td>Scale in info record, automatic</td></tr>
+        <tr><td>Discount</td><td>Calculated in Excel</td><td>RA01 value scale</td></tr>
+        <tr><td>Freight</td><td>Separate invoice, unplanned</td><td>Planned freight with weight scale</td></tr>
+        <tr><td>Invoice variance</td><td>Frequent</td><td>Rare</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Fit-gap</h3>
+    <table>
+      <thead><tr><th>Requirement</th><th>Fit / Gap</th><th>Solution</th></tr></thead>
+      <tbody>
+        <tr><td>Quantity tiers</td><td>Fit</td><td>PB00 quantity scale</td></tr>
+        <tr><td>Slab (graduated) pricing</td><td>Fit</td><td>Condition type with scale type D</td></tr>
+        <tr><td>Discount on PO total</td><td>Fit</td><td>Group condition</td></tr>
+        <tr><td>Tier based on annual cumulative volume</td><td>Gap for scales</td><td>Settlement management / condition contracts (rebate) or custom logic</td></tr>
+        <tr><td>Tier based on a custom field (e.g. thickness)</td><td>Gap</td><td>Scale formula routine (RICEFW: Enhancement)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Configuration documentation</h3>
+    <p>Document for each condition type: calculation type, scale basis, check value, scale type, group condition, unit, and an example record. Keep the vendor price sheet mapping (tier → scale line) in the design document.</p>
+
+    <h3>FS basics</h3>
+    <p>An FS is needed for a custom scale formula, a migration program for scales, or a report of scales expiring. Include: scale base logic, source fields, examples with expected tier, and error handling.</p>
+
+    <h3>Test cases</h3>
+    <table>
+      <thead><tr><th>Test ID</th><th>Scenario</th><th>Expected result</th></tr></thead>
+      <tbody>
+        <tr><td>UT-15-01</td><td>PO 500 KG</td><td>PB00 68</td></tr>
+        <tr><td>UT-15-02</td><td>PO 1,000 KG (boundary)</td><td>PB00 65 (base scale "from")</td></tr>
+        <tr><td>UT-15-03</td><td>PO 6,000 KG</td><td>PB00 62</td></tr>
+        <tr><td>UT-15-04</td><td>PO 3 TO</td><td>Converted to 3,000 KG → 65</td></tr>
+        <tr><td>UT-15-05</td><td>Graduated type, 3,000 KG</td><td>Total 1,98,000</td></tr>
+        <tr><td>UT-15-06</td><td>Value 6 lakh over 3 items (group condition)</td><td>−2% each item</td></tr>
+        <tr><td>IT-15-01</td><td>PO → GR → MIRO</td><td>No price variance</td></tr>
+      </tbody>
+    </table>
+
+    <h3>UAT, transports, cutover, support</h3>
+    <ul>
+      <li><strong>UAT</strong>: buyers test boundaries (exactly 1,000 KG) and units.</li>
+      <li><strong>Transports</strong>: M/06 and M/08 changes are customizing; condition records are master data (not transported; migrated or maintained).</li>
+      <li><strong>Cutover</strong>: migrate info records with conditions and scales (Migration Cockpit purchasing info record objects; check the object supports scales in your release), validate with MEK3 samples.</li>
+      <li><strong>Support</strong>: typical tickets are expired validity, wrong units, missing weights.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Practical Assessment</h2>
+
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is a scale in a condition record?</summary><div class="answer"><p>A set of tiers where the rate depends on a scale base value (quantity, value, weight, volume).</p></div></details>
+    <details class="qa"><summary>Q2. Name the common scale bases.</summary><div class="answer"><p>B value, C quantity, D gross weight, E net weight, F volume.</p></div></details>
+    <details class="qa"><summary>Q3. Where is the scale basis configured?</summary><div class="answer"><p>In the condition type, <span class="tcode">M/06</span>, Scales section.</p></div></details>
+    <details class="qa"><summary>Q4. Which T-codes maintain condition records by condition type?</summary><div class="answer"><p><span class="tcode">MEK1</span> create, <span class="tcode">MEK2</span> change, <span class="tcode">MEK3</span> display.</p></div></details>
+    <details class="qa"><summary>Q5. Base scale vs to-scale?</summary><div class="answer"><p>Base scale: rate valid from a value upwards. To-scale: rate valid up to a value. Both apply one rate to the whole quantity.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. Vendor charges 68 for the first tonne and 65 for the rest. How do you configure?</summary><div class="answer"><p>Graduated scale: condition type with scale type D (graduated-to interval); tiers up to 1,000 KG → 68, above → 65.</p></div></details>
+    <details class="qa"><summary>Q7. Discount should be based on the PO total, not each item. How?</summary><div class="answer"><p>Make the discount a group condition so the scale base cumulates across items.</p></div></details>
+    <details class="qa"><summary>Q8. Freight by weight band. How?</summary><div class="answer"><p>Freight condition (copy of FRB1) with scale basis D gross weight; maintain gross weight in material master; tiers in the record.</p></div></details>
+    <details class="qa"><summary>Q9. Vendor offers a yearly volume bonus after reaching 100 tonnes. Scale?</summary><div class="answer"><p>No; scales work per document/item. Use condition contracts/settlement management (rebates) or a negotiated price change.</p></div></details>
+    <details class="qa"><summary>Q10. Client wants some records base-scale and some graduated for the same condition type. How?</summary><div class="answer"><p>Scale type C in M/06 so the scale type is chosen in each condition record.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. PO always gets the first tier. Check?</summary><div class="answer"><p>Units: PO unit vs scale unit conversion; scale type; whether quantity in analysis is correct.</p></div></details>
+    <details class="qa"><summary>Q12. Weight scale freight is zero. Check?</summary><div class="answer"><p>Material gross weight and weight unit; PO item weight in delivery tab.</p></div></details>
+    <details class="qa"><summary>Q13. Scales changed but open PO still old price. Why?</summary><div class="answer"><p>Prices are determined at creation; re-price with Update (pricing type) in ME22N.</p></div></details>
+
+    <h3>Configuration</h3>
+    <details class="qa"><summary>Q14. Which M/06 fields relate to scales?</summary><div class="answer"><p>Scale basis, check value, scale type, scale formula, unit of measure for scale, plus group condition settings.</p></div></details>
+    <details class="qa"><summary>Q15. Why copy PB00 instead of changing it?</summary><div class="answer"><p>Existing records and the standard behaviour are preserved; changing scale settings of a type with records corrupts interpretation of those records.</p></div></details>
+
+    <h3>Real-time client scenario</h3>
+    <details class="qa"><summary>Q16. After migration, AP reports price variances on 40% of steel invoices. How do you investigate?</summary><div class="answer"><p>1) Pick samples, run price determination analysis on the POs. 2) Compare PB00 scales in MEK3 to vendor price sheet. 3) Check units (vendor invoices per tonne, scales in KG?). 4) Check scale type (vendor applies graduated, SAP base?). 5) Correct records/condition type, re-price open POs, and agree with vendor on credit memos for posted invoices.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">B-C-D-E-F</div>
+      <p><strong>Mnemonic:</strong> scale bases are alphabetical: <strong>B</strong> = Bucks (value), <strong>C</strong> = Count (quantity), <strong>D</strong> = Dead weight (gross), <strong>E</strong> = Exact weight (net), <strong>F</strong> = Fill volume.</p>
+      <p><strong>Scale types:</strong> "<strong>A</strong>bove (base), <strong>B</strong>elow (to), <strong>C</strong>hoose, <strong>D</strong>ivide (graduated)".</p>
+      <p><strong>One-line trick:</strong> Base and to-scale give one price; graduated splits the quantity like income-tax slabs.</p>
+      <p><strong>Real-life analogy:</strong> Mobile data packs: buy 1 GB at INR 20, 10 GB at INR 15/GB (base scale); electricity bill slabs charge each slab at its own rate (graduated).</p>
+      <div class="flow-line"><span>M/06 scale basis</span><i>→</i><span>Record with tiers</span><i>→</i><span>PO quantity</span><i>→</i><span>Tier chosen</span><i>→</i><span>Net price</span></div>
+    </div>
+    <table>
+      <thead><tr><th>T-code</th><th>Use</th></tr></thead>
+      <tbody>
+        <tr><td><span class="tcode">M/06</span></td><td>Condition types (scale settings)</td></tr>
+        <tr><td><span class="tcode">MEK1</span> / <span class="tcode">MEK2</span> / <span class="tcode">MEK3</span></td><td>Create / change / display condition records</td></tr>
+        <tr><td><span class="tcode">ME11</span> / <span class="tcode">ME12</span> / <span class="tcode">ME13</span></td><td>Info record with conditions and scales</td></tr>
+        <tr><td><span class="tcode">ME31K</span> / <span class="tcode">ME32K</span></td><td>Contract conditions with scales</td></tr>
+        <tr><td><span class="tcode">M/08</span></td><td>Calculation schema</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Scales in Conditions — 3-minute revision</span><span>Topic 15</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Tiers inside a condition record; rate depends on quantity, value, weight or volume.</td></tr>
+          <tr><td>Business purpose</td><td>Apply negotiated volume prices and discounts automatically.</td></tr>
+          <tr><td>Prerequisites</td><td>Condition type in schema, units/weights in material master, condition record.</td></tr>
+          <tr><td>SPRO path</td><td>MM → Purchasing → Conditions → Define Price Determination Process → Define Condition Types (M/06).</td></tr>
+          <tr><td>T-codes</td><td>M/06, MEK1/MEK2/MEK3, ME11/ME12/ME13, ME31K, M/08.</td></tr>
+          <tr><td>Process flow</td><td>Negotiate → maintain scales → PO picks tier → GR valued → MIRO matches.</td></tr>
+          <tr><td>Integration</td><td>FI valuation, CO commitments, ML price variance, AP invoice check.</td></tr>
+          <tr><td>Common errors</td><td>Wrong order of lines, unit mismatch, missing weight, no group condition, no re-pricing.</td></tr>
+          <tr><td>Memory trick</td><td>B-C-D-E-F bases; A-B-C-D types (Above, Below, Choose, Divide).</td></tr>
+          <tr><td>Consultant tip</td><td>Never change scale basis of a condition type with existing records; copy to Z.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Self-Check</span>Check Your Understanding</h2>
+    <details class="qa"><summary>Q1. Which scale basis is used for a % discount that increases with item value?</summary><div class="answer"><p>B (value scale).</p></div></details>
+    <details class="qa"><summary>Q2. With a base scale 68 from 1 KG and 65 from 1,000 KG, what is the price for exactly 1,000 KG?</summary><div class="answer"><p>65 (the "from" value is inclusive).</p></div></details>
+    <details class="qa"><summary>Q3. Which tables store quantity and value scales?</summary><div class="answer"><p>KONM (quantity) and KONW (value).</p></div></details>
+    <details class="qa"><summary>Q4. What setting cumulates the scale base across PO items?</summary><div class="answer"><p>Group condition in the condition type.</p></div></details>
+    <details class="qa"><summary>Q5. Graduated scale: up to 1,000 KG 68, above 65. Price for 2,000 KG?</summary><div class="answer"><p>1,000 × 68 + 1,000 × 65 = INR 1,33,000 (average 66.50/KG).</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Practical exercise</span>
+      <p><strong>Task:</strong> In ME12, add a PB00 quantity scale to the info record 300000 / RAW001 / 1000 / 1000: from 1 KG 68, from 1,000 KG 65, from 5,000 KG 62. In MEK1, create RA01 for vendor 300000 with value scale from INR 1,00,000 −1 %. Create POs for 500 KG, 3,000 KG and 6,000 KG.</p>
+      <p><strong>Expected result:</strong> 500 KG → 68/KG, no discount (34,000 less than 1 lakh). 3,000 KG → 65/KG, −1% → net 1,93,050. 6,000 KG → 62/KG = 3,72,000, −1% → net 3,68,280.</p>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

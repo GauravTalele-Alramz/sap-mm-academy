@@ -1,0 +1,997 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Return Purchase Order · SAP MM Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-mm" data-topic="28-return-po.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 28 · Advanced</div>
+    <h1>Return Purchase Order</h1>
+    <p>How to send goods back to a supplier in SAP S/4HANA: return delivery against a goods receipt (122/124), a returns purchase order (161), and the credit memo that settles the money.</p>
+    <div class="hero-chips"><span>ME21N</span><span>MIGO</span><span>MIRO</span><span>OMBS</span><span>OMJJ</span><span>OBYC</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Business Understanding</h2>
+    <p>Not everything a supplier delivers is usable. Steel sheets arrive rusty, cartons are crushed, the wrong grade is shipped, or the plant simply received more than it needs. In all these cases the goods must physically go back to the supplier, stock and its value must leave your books, and the supplier must give your money back (or not charge it in the first place).</p>
+    <p>SAP MM offers <strong>three standard ways</strong> to return goods to a supplier, and choosing the right one is a classic consultant skill:</p>
+    <div class="card-grid">
+      <div class="card"><h4>1. Return delivery against GR (mvt 122)</h4><p>Reverse-direction movement that references the original goods receipt material document. Used when the goods are physically sent back soon after receipt. Keeps the link to the original PO item.</p></div>
+      <div class="card"><h4>2. Return from GR blocked stock (mvt 124)</h4><p>Goods were received into GR blocked stock with mvt 103 (not yet in your valuated stock). They are rejected and sent back with 124. No accounting document because blocked stock is not valuated.</p></div>
+      <div class="card"><h4>3. Returns purchase order (mvt 161)</h4><p>A purchase order item flagged as <em>Returns item</em>. Its "goods receipt" is actually a goods issue to the supplier (mvt 161), and its invoice is a credit memo. Used when the return is a separate business transaction: after invoicing, months later, without a specific GR reference, or with a negotiated return price.</p></div>
+    </div>
+
+    <div class="callout info"><span class="c-title">In simple words</span>A <strong>return delivery (122)</strong> says "this specific delivery was bad, take it back". A <strong>returns PO (161)</strong> says "we are placing a reverse order: please take these goods back and credit us". A <strong>reversal (102)</strong> is different from both: it says "the GR was entered by mistake, the goods never arrived".</div>
+
+    <h3>Why companies need a formal return process</h3>
+    <ul>
+      <li><strong>Correct stock and valuation:</strong> returned goods must leave unrestricted (or QI / blocked) stock and the inventory value must decrease.</li>
+      <li><strong>Correct liabilities:</strong> the GR/IR clearing account must reflect what you really owe. Without a return, the supplier invoice would match a quantity you no longer have.</li>
+      <li><strong>Audit trail:</strong> auditors want to see why stock left the company. A reason for movement and a reference to the PO give this trail.</li>
+      <li><strong>Supplier performance:</strong> returns with reasons (damaged, wrong material, quality reject) feed supplier evaluation and quality discussions.</li>
+      <li><strong>Logistics:</strong> a return delivery note must travel with the truck; larger companies even create outbound deliveries for returns and use shipping and transport functions.</li>
+    </ul>
+
+    <h3>Where it fits in Procure-to-Pay</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  PR["Purchase Requisition"] --> PO["Purchase Order"]
+  PO --> GR["Goods Receipt 101"]
+  GR --> QC{"Goods OK?"}
+  QC -->|Yes| IV["Invoice MIRO"]
+  QC -->|"No, wrong entry"| REV["Reversal 102"]
+  QC -->|"No, send back"| RD["Return Delivery 122"]
+  IV --> LATE{"Defect found later?"}
+  LATE -->|Yes| RPO["Returns PO 161"]
+  RPO --> CM["Credit Memo MIRO"]
+  RD --> CM
+  LATE -->|No| PAY["Payment F110"]
+</pre>
+      <div class="diagram-caption">Figure: Returns branch off the normal P2P flow either right after GR (122/102) or later through a returns PO (161), and are settled with a credit memo.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Returns item</td><td>Checkbox on a PO item (column "Returns Item" in ME21N). It turns the item into a return: GR becomes a goods issue to the supplier (161) and the invoice becomes a credit memo.</td></tr>
+        <tr><td>Returns PO</td><td>A purchase order whose item(s) carry the returns item flag. Often the same document type NB; some companies create a separate document type (for example a custom "ZRET") just for reporting and number ranges.</td></tr>
+        <tr><td>Movement type 101</td><td>Goods receipt for purchase order into warehouse.</td></tr>
+        <tr><td>Movement type 102</td><td>Reversal of 101. Used to correct an erroneous GR (goods never came, wrong quantity typed).</td></tr>
+        <tr><td>Movement type 103 / 105</td><td>103 = GR into GR blocked stock (non-valuated). 105 = release from GR blocked stock to valuated stock.</td></tr>
+        <tr><td>Movement type 122</td><td>Return delivery to vendor with reference to a GR material document. Reversal is 123.</td></tr>
+        <tr><td>Movement type 124</td><td>Return delivery from GR blocked stock (goods received with 103). Reversal is 125.</td></tr>
+        <tr><td>Movement type 161</td><td>Goods receipt for a returns PO item, which physically is an issue to the supplier. Reversal is 162.</td></tr>
+        <tr><td>Reason for movement</td><td>A 4-digit code (e.g. 0001 Damaged) entered on the goods movement to explain why. Can be made mandatory per movement type.</td></tr>
+        <tr><td>Credit memo</td><td>Supplier document that reduces your liability. Posted in MIRO with transaction "Credit memo".</td></tr>
+        <tr><td>Subsequent credit</td><td>A price-only correction (no quantity) in MIRO. Not a return. Mentioned so you do not confuse the two.</td></tr>
+        <tr><td>GR/IR clearing</td><td>Interim account that is credited at GR and debited at invoice. Returns reverse this logic.</td></tr>
+        <tr><td>Return delivery slip</td><td>Printed document that accompanies the returned goods (output from the material document).</td></tr>
+        <tr><td>Returns via shipping</td><td>Variant where the return is executed with an outbound delivery (LE shipping) instead of a direct MIGO posting. Requires extra configuration and a customer number linked to the supplier.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Real-world example</h3>
+    <p>ABC Manufacturing (plant 1000 Pune) orders 1,000 KG steel sheet RAW001 from Steel Suppliers Ltd. (300000). Stores posts the GR. Next morning, quality finds 100 KG rusty. The truck is still at the gate, so stores posts a <strong>return delivery 122</strong> for 100 KG referencing the GR. Three weeks later, after the invoice has been posted and paid partly, production finds another 50 KG with lamination defects. The original GR is old and the commercial team negotiated a return, so purchasing creates a <strong>returns PO</strong>; stores posts <strong>161</strong> and accounts payable posts the <strong>credit memo</strong> when the supplier sends it.</p>
+
+    <div class="callout interview"><span class="c-title">Interview point</span>"What is the difference between 102 and 122?" Both reduce stock and reverse the GR/IR posting, but 102 is a <em>correction</em> (the receipt should never have been posted) while 122 is a <em>real business event</em> (goods arrived and are being sent back). 122 can carry a return reason, prints a return delivery slip and is visible as a return in PO history and supplier evaluation.</div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites &amp; Dependencies</h2>
+    <p>Returns reuse almost everything from standard procurement. What is new is the movement type behaviour, reasons for movement, and (optionally) the shipping link for returns via outbound delivery.</p>
+
+    <h3>Master data</h3>
+    <ul>
+      <li><strong>Material master</strong> (RAW001) with purchasing, plant and accounting views. Valuation class 3000 drives BSX in account determination.</li>
+      <li><strong>Business Partner</strong> 300000 in supplier role (FLVN00 / FLVN01) with purchasing org 1000 data.</li>
+      <li><strong>Customer link on the supplier</strong> (only for returns via shipping): the supplier's control data must carry a customer number so that a delivery can be created to that partner.</li>
+      <li><strong>Info record</strong> (optional): supplies price for a returns PO; you can also enter the return price manually.</li>
+    </ul>
+
+    <h3>Organizational structure</h3>
+    <ul>
+      <li>Company code 1000, plant 1000, storage location RM01 / QI01, purchasing org 1000, purchasing group 001.</li>
+      <li>For returns via shipping: a shipping point determined for plant 1000 and the outbound delivery's sales area / shipping data.</li>
+    </ul>
+
+    <h3>Prior configuration</h3>
+    <ul>
+      <li>Movement types 101/102/103/105/122/123/124/125/161/162 active (standard delivered, normally no change needed).</li>
+      <li>Account determination (OBYC) for BSX, WRX and PRD working for the valuation class.</li>
+      <li>Open posting periods in MM (MMPV) and FI (OB52).</li>
+      <li>Output for material documents (return delivery slip) if printing is required.</li>
+    </ul>
+
+    <h3>Related modules</h3>
+    <ul>
+      <li><strong>FI:</strong> inventory, GR/IR, vendor and tax postings; credit memo reduces payable.</li>
+      <li><strong>QM:</strong> inspection lot usage decision can post a return delivery to the supplier directly.</li>
+      <li><strong>LE / SD shipping:</strong> only for returns via outbound delivery (delivery, picking, goods issue).</li>
+      <li><strong>CO:</strong> for account-assigned items (cost center), the return credits the cost object.</li>
+    </ul>
+
+    <h3>Readiness checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Why needed</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Material master with accounting view</td><td>Valuation of returned quantity</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Supplier BP with purchasing data</td><td>Returns PO and return delivery reference the supplier</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Original PO and GR (for 122/124)</td><td>122/124 always reference a GR material document</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Open MM and FI posting periods</td><td>Every movement posts in a period</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>OBYC BSX / WRX</td><td>Accounting document for 122 and 161</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>"Returns item" field visible in PO</td><td>Buyer must be able to set the flag</td><td><span class="badge mandatory">Mandatory</span> (for 161)</td></tr>
+        <tr><td>Reasons for movement (OMBS)</td><td>Audit trail and supplier evaluation</td><td><span class="badge optional">Optional</span> (strongly recommended)</td></tr>
+        <tr><td>Separate returns document type</td><td>Reporting, number range, release strategy</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Output for return delivery slip</td><td>Paper travels with the returned goods</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Customer linked to supplier + shipping settings</td><td>Returns via outbound delivery</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>SAP Configuration (SPRO)</h2>
+    <p>A basic returns process works out of the box in S/4HANA. The consultant's job is to <strong>tighten control</strong> (reasons, field visibility, document types) and, where required, to <strong>enable returns via shipping</strong>. Below are the activities you will actually touch.</p>
+
+    <h3>3.1 Check movement types 122, 124 and 161</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Copy, Change Movement Types</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Inventory Management and Physical Inventory → Movement Types → Copy, Change Movement Types</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMJJ</span></td></tr>
+        <tr><td>Purpose</td><td>Review standard behaviour: reversal movement type (122 → 123, 124 → 125, 161 → 162), allowed transactions (MIGO), field selection (reason for movement), account grouping / value strings. Normally you only read, not change.</td></tr>
+        <tr><td>Example (dummy values)</td><td>Movement type 122, "Reversal/follow-on movement types" shows 123; "Field selection" for reason for movement (GRUND) set to optional or required.</td></tr>
+        <tr><td>Validation</td><td>Post a test 122 in MIGO; field "Reason for Movement" appears with the configured status.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout danger"><span class="c-title">Never do this</span>Do not change value strings or account modifiers of standard movement types 122/161. Copy to a custom 9xx/Zxx type if a different behaviour is truly needed. Business impact of changing standard: every return in every plant posts differently, and SAP upgrades may overwrite or conflict.</div>
+
+    <h3>3.2 Record reasons for goods movements</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Record Reason for Goods Movements</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Inventory Management and Physical Inventory → Movement Types → Record Reason for Goods Movements</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMBS</span></td></tr>
+        <tr><td>Purpose</td><td>Define return reason codes per movement type and decide whether entering a reason is mandatory, optional or suppressed (field "Control reason" at movement-type level).</td></tr>
+        <tr><td>Example (dummy values)</td><td>Movement type 122: 0001 Damaged in transit, 0002 Quality reject, 0003 Wrong material, 0004 Excess quantity. Same codes copied to 124 and 161. Control reason for 122 and 161 set to mandatory.</td></tr>
+        <tr><td>Validation</td><td>MIGO 122 without reason gives an error asking for a reason; with 0002 the material document stores the reason (visible in the item, and in MATDOC field GRUND).</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Tip</span>Keep the same reason code list for 122, 124 and 161 so that a single report (MB51 / Material Documents Overview filtered by reason) shows all supplier returns, whichever path was used.</div>
+
+    <h3>3.3 Make the "Returns item" field available in the PO</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define Screen Layout at Document Level</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Purchase Order → Define Screen Layout at Document Level</span></td></tr>
+        <tr><td>T-code</td><td>No dedicated T-code in common use; maintain via SPRO</td></tr>
+        <tr><td>Purpose</td><td>Ensure the field selection key used by your PO document type does not hide the returns item indicator. Optionally make it display-only for normal document types and ready for input for the returns document type.</td></tr>
+        <tr><td>Example (dummy values)</td><td>Field selection key for document type NB: returns item = optional entry. For custom returns type ZRET: returns item = required entry.</td></tr>
+        <tr><td>Validation</td><td>In ME21N the "Returns Item" column is visible and ready for input for the buyer.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 (Optional) Separate document type for returns POs</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define Document Types (purchase order)</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Purchase Order → Define Document Types</span></td></tr>
+        <tr><td>T-code</td><td>Maintain via SPRO</td></tr>
+        <tr><td>Purpose</td><td>Copy NB to a custom type (e.g. ZRET "Returns PO") with its own number range, field selection key and possibly its own release strategy. Purely organizational: the returns behaviour still comes from the item flag, not the document type.</td></tr>
+        <tr><td>Example (dummy values)</td><td>ZRET, number range 45xxxxxxx shared with NB or a separate interval; allowed item categories standard (blank).</td></tr>
+        <tr><td>Validation</td><td>ME21N with type ZRET creates PO; ME2N filtered by document type ZRET lists all returns POs.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Watch out</span>The document type does not set the returns flag by itself in standard. If business wants "every ZRET item is automatically a return", you need required field selection (buyer must tick it) or a small enhancement. Write this into the fit-gap.</div>
+
+    <h3>3.5 Account determination for returns</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Configure Automatic Postings</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Valuation and Account Assignment → Account Determination → Account Determination Without Wizard → Configure Automatic Postings</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OBYC</span></td></tr>
+        <tr><td>Purpose</td><td>122 and 161 use the same transaction keys as the GR, in reverse: BSX (inventory), WRX (GR/IR), PRD (price difference, for standard price materials or when stock is short). No special returns key is needed.</td></tr>
+        <tr><td>Example (dummy values)</td><td>Chart of accounts YCOA, valuation modifier 1000, valuation class 3000: BSX → 13100000, WRX → 21100000 (example G/L numbers).</td></tr>
+        <tr><td>Validation</td><td>After a test 122 the accounting document (from MIGO → Doc info → FI documents) shows credit 13100000 and debit 21100000.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.6 (Optional) Returns via outbound delivery (shipping)</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Shipping data for returns to supplier (delivery type, checking rule, shipping point determination for the returning plant)</td></tr>
+        <tr><td>SPRO path</td><td>The exact IMG node name differs between releases. Look under <span class="path">SPRO → Materials Management → Purchasing → Purchase Order</span> (stock transport / returns order nodes) and under <span class="path">SPRO → Logistics Execution → Shipping → Deliveries → Define Delivery Types</span>. Verify in your system before documenting.</td></tr>
+        <tr><td>T-code</td><td>Delivery types: <span class="tcode">0VLK</span>. Delivery creation for purchase orders: <span class="tcode">VL10B</span>. Change / post GI: <span class="tcode">VL02N</span>.</td></tr>
+        <tr><td>Purpose</td><td>Instead of posting 161 or 122 directly in MIGO, the system creates an outbound delivery for the returns PO, so the warehouse can pick, pack, print shipping papers and post goods issue (which posts the return movement).</td></tr>
+        <tr><td>Example (dummy values)</td><td>Supplier 300000 linked to customer number 300000 (BP with customer role); returning plant 1000; returns delivery type as delivered by SAP for returns to vendor (standard type commonly "RL", verify in 0VLK).</td></tr>
+        <tr><td>Validation</td><td>Returns PO 4500000102 shows a delivery in PO history after VL10B; post GI in VL02N posts the return movement and reduces stock.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Watch out</span>Returns via shipping is the most release-dependent part of this topic. Confirm the delivery type, the PO-level indicator for returns via shipping and the IMG node in your own S/4HANA release (and SAP Help for that release) before writing it into a design document.</div>
+
+    <h3>3.7 Output for the return delivery slip</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Output control for material documents (goods receipt / return delivery slip)</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Inventory Management and Physical Inventory → Output Determination</span> (classic condition technique), or the S/4HANA output management setup (BRF+ output parameter determination) if activated for material documents</td></tr>
+        <tr><td>T-code</td><td>Classic condition records: <span class="tcode">MN21</span>. BRF+ determination: Fiori app "Output Parameter Determination".</td></tr>
+        <tr><td>Purpose</td><td>Print a slip with PO number, material, quantity and reason that travels with the returned goods.</td></tr>
+        <tr><td>Example (dummy values)</td><td>Print automatically for plant 1000 when 122 or 161 is posted.</td></tr>
+        <tr><td>Validation</td><td>MIGO → Output tab shows the message; print preview contains the return reason.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Dependencies between settings</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  MT["Movement types 122 124 161 OMJJ"] --> RS["Reasons for movement OMBS"]
+  MT --> AD["Account determination OBYC"]
+  DT["PO document type"] --> FS["Field selection key"]
+  FS --> RI["Returns item flag visible"]
+  RI --> P161["MIGO 161 possible"]
+  AD --> P161
+  AD --> P122["MIGO 122 124 possible"]
+  RS --> P122
+  RS --> P161
+  BP["Supplier with customer link"] --> SH["Returns via shipping"]
+  DLV["Delivery type 0VLK"] --> SH
+  P161 --> CM["MIRO credit memo"]
+  P122 --> CM
+</pre>
+      <div class="diagram-caption">Figure: Reasons and account determination sit on top of movement types; the returns flag depends on field selection; shipping is an optional extra layer.</div>
+    </div>
+
+    <div class="callout s4"><span class="c-title">ECC vs S/4HANA</span>
+      <ul>
+        <li><strong>MBRL</strong> (return delivery for a material document) and MB01 / MBST-style transactions are not used in S/4HANA; use <span class="tcode">MIGO</span> action "Return Delivery" or "Cancellation".</li>
+        <li>Material documents are stored in <strong>MATDOC</strong> (MKPF/MSEG remain only as compatibility views).</li>
+        <li>Supplier is a <strong>Business Partner</strong>; the customer link for returns via shipping is maintained through BP / CVI rather than XK02.</li>
+        <li>S/4HANA offers <strong>Advanced Returns Management (ARM)</strong> for more structured customer and supplier returns (inspection, logistics follow-up, refund control). It is a separate scope item with its own configuration; treat it as an option to evaluate, not as the default.</li>
+        <li>Public cloud: no SPRO; reasons for movement and similar settings are maintained through SSCUI configuration in "Manage Your Solution", and the available options are narrower.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 3A ============ -->
+  <section class="chapter" id="tables">
+    <h2><span class="ch-num">Chapter 3A</span>Table-Level Configuration: Tables, Fields &amp; Values</h2>
+
+    <p>Returns rely on very few customizing tables: movement type control (<code>T156</code> and its sub-tables), return reasons (<code>T157D</code> / <code>T157E</code>), PO document type and field selection (<code>T161</code>, <code>T162</code>) and account determination (<code>T030</code>). The returns behaviour itself is stored on the PO item in <code>EKPO-RETPO</code>.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["OMBS reasons for movement"] --> B["Maintenance view (SM30)"]
+  B --> C["Tables T157D and T157E"]
+  C --> D["Field GRUND reason code"]
+  D --> E["Runtime: MIGO 122 asks for reason"]
+  F["ME21N returns item"] --> G["EKPO-RETPO X"]
+  G --> H["Runtime: MIGO proposes 161"]
+</pre>
+      <div class="diagram-caption">Figure 3A: Reason codes are customizing; the returns flag is transaction data on the PO item.</div>
+    </div>
+
+    <h3>Config table map</h3>
+    <table>
+      <thead><tr><th>Setting / business need</th><th>SPRO activity / T-code</th><th>Maintenance view (SM30)</th><th>Table</th><th>Key fields</th><th>Field to change (technical name + label)</th><th>Values &amp; meaning</th><th>Example value for ABC Manufacturing</th></tr></thead>
+      <tbody>
+        <tr><td>Movement types for returns exist and behave as standard</td><td>Copy, Change Movement Types / <span class="tcode">OMJJ</span></td><td>Maintained via OMJJ</td><td><code>T156</code></td><td><code>BWART</code></td><td><code>SHKZG</code> Debit/credit indicator (read only)</td><td>H = credit (stock goes out). 122, 124 and 161 are credit movements.</td><td>122, 124, 161: H (standard, unchanged)</td></tr>
+        <tr><td>Reason for movement mandatory / optional / suppressed</td><td><span class="tcode">OMBS</span> (field "Control reason")</td><td>Maintained via OMBS / OMJJ</td><td><code>T156</code></td><td><code>BWART</code></td><td>"Control reason" field (in our experience <code>KZGRU</code>; confirm via F1)</td><td>Values per F4: reason optional, mandatory, or suppressed</td><td>122 and 161: mandatory</td></tr>
+        <tr><td>Return reason codes</td><td>Record Reason for Goods Movements / <span class="tcode">OMBS</span></td><td>Maintained via OMBS</td><td><code>T157D</code> (codes), <code>T157E</code> (texts)</td><td><code>BWART</code>, <code>GRUND</code> (+ language for T157E)</td><td><code>GRUND</code> Reason for movement; <code>T157E-GRTXT</code> text</td><td>Free 4-digit codes per movement type</td><td>122/124/161: 0001 Damaged, 0002 Quality reject, 0003 Wrong material, 0004 Excess</td></tr>
+        <tr><td>Field status of "Reason" and other fields in MIGO</td><td><span class="tcode">OMJJ</span> → Field selection (Enjoy)</td><td>Maintained via OMJJ</td><td>Movement-type field selection table (confirm name with F1 in OMJJ)</td><td><code>BWART</code>, field name</td><td>Status per field (e.g. <code>GRUND</code>)</td><td>Suppressed / optional / mandatory</td><td>161: GRUND optional at field level, made mandatory by Control reason</td></tr>
+        <tr><td>Value string / account grouping (read only)</td><td><span class="tcode">OMJJ</span> → Account grouping</td><td>Maintained via OMJJ</td><td><code>T156SY</code> (value string per movement type), <code>T156X</code> (account grouping)</td><td><code>BWART</code>, special stock, movement indicator, ...</td><td>Value string, account modifier</td><td>Defines which T030 keys (BSX, WRX, PRD) are posted. Do not change.</td><td>Standard</td></tr>
+        <tr><td>Separate returns PO type</td><td>Purchase Order → Define Document Types</td><td>Maintained via the SPRO activity</td><td><code>T161</code></td><td><code>BSTYP</code> = F, <code>BSART</code></td><td><code>NUMKI</code> internal number range; field selection key (label "Field sel. key", confirm technical name with F1)</td><td>Field selection key points to a <code>T162</code> entry</td><td>ZRET: own field selection key ZRET, number range as NB or own interval</td></tr>
+        <tr><td>Returns item field visible / mandatory</td><td>Define Screen Layout at Document Level</td><td>Maintained via the SPRO activity</td><td><code>T162</code></td><td>Field selection key</td><td>Field selection group containing "Returns item" (confirm the group with F1 on the field in ME21N)</td><td>Suppress / required / optional / display</td><td>NB key: optional; ZRET key: required</td></tr>
+        <tr><td>G/L accounts for return postings</td><td>Configure Automatic Postings / <span class="tcode">OBYC</span></td><td>Maintained via OBYC</td><td><code>T030</code></td><td><code>KTOPL</code>, <code>KTOSL</code>, <code>BWMOD</code>, <code>KOMOK</code>, <code>BKLAS</code></td><td><code>KONTS</code> / <code>KONTH</code></td><td>BSX, WRX, PRD reused in reverse</td><td>YCOA / BSX / 3000 → 13100000; WRX → 21100000 (examples)</td></tr>
+        <tr><td>Delivery type for returns via shipping (optional)</td><td>Define Delivery Types / <span class="tcode">0VLK</span></td><td>Maintained via 0VLK</td><td><code>TVLK</code></td><td><code>LFART</code></td><td>Delivery type settings (copy from the SAP returns-to-vendor type)</td><td>Controls the outbound delivery for the returns PO</td><td>Standard returns type (commonly RL; verify)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Master and transaction data fields that drive the behaviour</h3>
+    <table>
+      <thead><tr><th>Table</th><th>Field</th><th>What it controls</th><th>Where it is maintained in the UI</th></tr></thead>
+      <tbody>
+        <tr><td><code>EKPO</code></td><td><code>RETPO</code></td><td>Returns item: X = the item sends goods back (MIGO proposes 161, MIRO proposes a credit memo)</td><td>ME21N item overview column "Returns Item"</td></tr>
+        <tr><td><code>EKKO</code></td><td><code>BSART</code></td><td>Document type (NB or ZRET), which brings the field selection key</td><td>ME21N header</td></tr>
+        <tr><td><code>MATDOC</code></td><td><code>BWART</code>, <code>GRUND</code>, <code>SHKZG</code></td><td>Movement type 122/124/161, reason code and debit/credit of the posted return</td><td>MIGO item (Where tab: reason for movement)</td></tr>
+        <tr><td><code>EKBE</code></td><td><code>BWART</code>, <code>MENGE</code>, <code>SHKZG</code>, <code>VGABE</code></td><td>PO history: return quantities reduce the GR quantity of the PO</td><td>ME23N → PO history tab</td></tr>
+        <tr><td><code>LFA1</code></td><td><code>KUNNR</code></td><td>Customer number linked to supplier 300000, needed for returns via shipping</td><td>BP (supplier role) → Vendor: general data, customer link (via CVI)</td></tr>
+        <tr><td><code>MBEW</code></td><td><code>VPRSV</code></td><td>S or V price control decides whether a PRD line appears on the return</td><td>MM02 Accounting 1</td></tr>
+      </tbody>
+    </table>
+
+    <h3>How to find the intended value</h3>
+    <ol class="steps">
+      <li><strong>F1 → Technical Information</strong> on "Returns Item" in ME21N (shows <code>EKPO-RETPO</code>) or on "Control reason" in OMBS.</li>
+      <li><strong>F4 value help</strong> on "Control reason" and on the field-selection status to see each value's meaning.</li>
+      <li><strong>SE11</strong> → data element → domain → <em>Value Range</em> (e.g. SHKZG S / H).</li>
+      <li><strong>SE16N on the check table</strong>: <code>T157D</code> for allowed reasons per movement type, <code>T161</code> for document types.</li>
+      <li><strong>Compare with SAP standard</strong>: client 000 entries for 122, 124, 161 and NB; <span class="tcode">SCU0</span> across systems.</li>
+      <li><strong>Read the IMG documentation</strong> of "Record Reason for Goods Movements".</li>
+      <li><strong>Check the design document</strong>: which reasons Quality and Finance need in reports, and whether returns must always be on a separate PO type.</li>
+    </ol>
+
+    <h3>How to change it safely</h3>
+    <ol class="steps">
+      <li>Change in <strong>DEV</strong> via OMBS / SPRO / OBYC; never edit T156 or T157D in SE16N or in QAS/PRD.</li>
+      <li>Save in a <strong>customizing transport</strong> (SE09 / SE10).</li>
+      <li><strong>Unit test</strong>: MIGO 122 against GR 5000000101, returns PO + 161, MIRO credit memo.</li>
+      <li><strong>Verify</strong> in SE16N (T157D, T156) and with SCU0.</li>
+      <li><strong>Release</strong> → QAS test with warehouse and Quality → PRD.</li>
+    </ol>
+    <div class="callout danger"><span class="c-title">Danger</span>Direct edits of T156, T156SY or T157D skip consistency checks, leave no change log and no transport. A wrong value string can post returns to wrong accounts in every plant.</div>
+    <div class="callout warn"><span class="c-title">Business impact</span>Making the reason mandatory for 122/161 immediately blocks any user who does not know the codes (train the warehouse first). Deleting a reason code that is already used breaks reason-based reporting for historical documents. Changing the field selection key of NB to "returns item required" would turn every new NB item into a return. Changing OBYC accounts moves future return postings only; existing documents stay.</div>
+
+    <h3>Worked example: mandatory reasons for supplier returns</h3>
+    <p>Requirement: Quality in plant 1000 wants to analyse why steel from Steel Suppliers Ltd. (300000) is returned. Every 122 and 161 must carry a reason.</p>
+    <table>
+      <thead><tr><th>Table</th><th>Key</th><th>Field</th><th>Before</th><th>After</th></tr></thead>
+      <tbody>
+        <tr><td><code>T157D</code></td><td>122 / 0002</td><td>Entry</td><td>Not existing</td><td>0002</td></tr>
+        <tr><td><code>T157E</code></td><td>EN / 122 / 0002</td><td><code>GRTXT</code></td><td>Not existing</td><td>Quality reject</td></tr>
+        <tr><td><code>T157D</code> / <code>T157E</code></td><td>161 / 0001–0004</td><td>Entries</td><td>Not existing</td><td>Same codes and texts as 122</td></tr>
+        <tr><td><code>T156</code></td><td>122 and 161</td><td>Control reason</td><td>Optional</td><td>Mandatory</td></tr>
+      </tbody>
+    </table>
+    <p>Test: MIGO → Return Delivery for material document 5000000101 (RAW001, 100 KG) without reason → error; with 0002 → saved, <code>MATDOC-GRUND</code> = 0002, accounting Cr 13100000 / Dr 21100000 (examples).</p>
+
+    <h3>Analysis queries (SE16N)</h3>
+    <table>
+      <thead><tr><th>Question</th><th>Table</th><th>Selection fields</th><th>What you learn</th></tr></thead>
+      <tbody>
+        <tr><td>Which PO items are returns?</td><td><code>EKPO</code></td><td><code>RETPO</code> = X, <code>WERKS</code> = 1000</td><td>All returns PO items, e.g. 4500000102</td></tr>
+        <tr><td>Returns per reason</td><td><code>MATDOC</code></td><td><code>BWART</code> = 122 or 161, <code>WERKS</code> = 1000, posting date range; show <code>GRUND</code></td><td>Quantity returned per reason and supplier</td></tr>
+        <tr><td>Which reasons exist for each return movement?</td><td><code>T157D</code></td><td><code>BWART</code> = 122, 124, 161</td><td>Gaps (161 missing codes that 122 has)</td></tr>
+        <tr><td>Returned but no credit memo yet</td><td><code>EKBE</code></td><td><code>EBELN</code> = returns PO, compare GR (<code>VGABE</code> = 1) with invoice (<code>VGABE</code> = 2) lines</td><td>Returns still waiting for the supplier credit memo</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>SAP S/4HANA UI Navigation</h2>
+
+    <h3>4.1 Return delivery against a goods receipt (122)</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI T-code</td><td><span class="tcode">MIGO</span>, action <strong>Return Delivery</strong> (A02), reference <strong>Material Document</strong></td></tr>
+        <tr><td>Fiori app</td><td>"Post Goods Movement" (MIGO in Fiori launchpad, SAP GUI for HTML)</td></tr>
+        <tr><td>Launchpad navigation</td><td>Inventory Management / Warehouse Clerk group → Post Goods Movement</td></tr>
+        <tr><td>Screen / tab</td><td>Header (document date, posting date, delivery note), Item overview, Item detail tabs: Material, Quantity, Where, Purchase Order Data</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Field</th><th>Example value</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Material document / year</td><td>5000000101 / 2026</td><td>The GR being returned; system copies PO, supplier, material, plant, quantity</td></tr>
+        <tr><td>Movement type</td><td>122 (proposed)</td><td>Return delivery to vendor</td></tr>
+        <tr><td>Quantity in unit of entry</td><td>100 KG</td><td>Only the returned quantity; overwrite the proposed full GR quantity</td></tr>
+        <tr><td>Stock type</td><td>Unrestricted use</td><td>Where the goods are taken from (unrestricted, quality inspection or blocked)</td></tr>
+        <tr><td>Reason for movement</td><td>0002 Quality reject</td><td>Why the goods go back; may be mandatory</td></tr>
+        <tr><td>Item OK</td><td>Ticked</td><td>Only ticked items are posted</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">MIGO</span>; choose action "Return Delivery" and reference "Material Document".</li>
+      <li><strong>Org data / reference</strong> Enter material document 5000000101, year 2026, press Enter. Plant 1000 and storage location RM01 are copied.</li>
+      <li><strong>Fields</strong> Change quantity to 100 KG, select stock type, enter reason 0002, tick Item OK.</li>
+      <li><strong>Save</strong> Click Check, then Post. Message "Material document 5000000102 posted".</li>
+      <li><strong>Verify</strong> ME23N for PO 4500000101 → PO history tab shows 101 (1,000 KG) and 122 (-100 KG); MMBE shows unrestricted stock reduced.</li>
+    </ol>
+    <p><strong>Alternative navigation:</strong> MIGO action "Return Delivery" with reference "Purchase Order" (system lists receipts for the PO); from QM, usage decision in <span class="tcode">QA11</span> with stock posting "Return delivery" posts 122 from quality stock.</p>
+
+    <h3>4.2 Return from GR blocked stock (124)</h3>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">MIGO</span> → "Return Delivery" → "Material Document".</li>
+      <li><strong>Org data / reference</strong> Enter the 103 material document; plant and supplier come from it.</li>
+      <li><strong>Fields</strong> Movement type 124 is proposed; enter rejected quantity and reason.</li>
+      <li><strong>Save</strong> Post. No accounting document is created (GR blocked stock is not valuated).</li>
+      <li><strong>Verify</strong> MMBE → GR blocked stock reduced; PO history shows 103 and 124; PO still open for the rejected quantity.</li>
+    </ol>
+
+    <h3>4.3 Create a returns purchase order</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI T-code</td><td><span class="tcode">ME21N</span> (change <span class="tcode">ME22N</span>, display <span class="tcode">ME23N</span>)</td></tr>
+        <tr><td>Fiori app</td><td>"Manage Purchase Orders" (F0842A) or "Create Purchase Order - Advanced" (ME21N in Fiori)</td></tr>
+        <tr><td>Launchpad navigation</td><td>Purchasing / Purchaser group → Manage Purchase Orders → Create</td></tr>
+        <tr><td>Screen / tab</td><td>Header (Org. data tab), Item overview column "Returns Item", Item detail tabs Delivery, Invoice, Condition</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Field</th><th>Example value</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Document type</td><td>NB (or custom ZRET)</td><td>Standard PO type; returns behaviour comes from the item flag</td></tr>
+        <tr><td>Supplier</td><td>300000</td><td>The supplier the goods go back to</td></tr>
+        <tr><td>Purch. org / group / company code</td><td>1000 / 001 / 1000</td><td>Responsible purchasing unit</td></tr>
+        <tr><td>Material / quantity / plant / sloc</td><td>RAW001 / 50 KG / 1000 / RM01</td><td>What leaves which stock</td></tr>
+        <tr><td>Net price</td><td>INR 60.00 / KG</td><td>Credit value agreed with the supplier</td></tr>
+        <tr><td>Returns Item</td><td>Ticked</td><td>Makes the GR a goods issue (161) and the invoice a credit memo</td></tr>
+        <tr><td>GR-based IV (Invoice tab)</td><td>Per business rule</td><td>If set, the credit memo must reference the 161 material document</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">ME21N</span>; choose document type.</li>
+      <li><strong>Org data</strong> Supplier 300000, purchasing org 1000, purchasing group 001, company code 1000.</li>
+      <li><strong>Fields</strong> Item: RAW001, 50 KG, plant 1000, sloc RM01, price 60; tick "Returns Item". In the header text note the original PO 4500000101 and the reason.</li>
+      <li><strong>Save</strong> Check, then Save → "Standard PO created under the number 4500000102". Release if a release strategy applies.</li>
+      <li><strong>Verify</strong> ME23N shows the returns item flag; output to supplier says "Return" in the form (if the form is designed to show it).</li>
+    </ol>
+
+    <h3>4.4 Post the return goods movement for the returns PO (161)</h3>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">MIGO</span> → action "Goods Receipt" → reference "Purchase Order".</li>
+      <li><strong>Org data</strong> PO 4500000102; plant 1000 copied.</li>
+      <li><strong>Fields</strong> System proposes movement type 161 for the returns item (do not change to 101). Enter reason 0002, tick Item OK.</li>
+      <li><strong>Save</strong> Post → material document 5000000103.</li>
+      <li><strong>Verify</strong> PO history shows 161; stock reduced in MMBE; accounting document credits inventory.</li>
+    </ol>
+    <p><strong>Alternative navigation:</strong> Fiori "Post Goods Receipt for Purchasing Document" can also be used for PO items; for returns via shipping, VL10B / VL02N post the movement through the outbound delivery.</p>
+
+    <h3>4.5 Post the credit memo</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI T-code</td><td><span class="tcode">MIRO</span>, transaction <strong>Credit memo</strong></td></tr>
+        <tr><td>Fiori app</td><td>"Create Supplier Invoice - Advanced" (MIRO in Fiori) or "Create Supplier Invoice"</td></tr>
+        <tr><td>Key fields</td><td>Invoice date, reference (supplier's credit note number), amount incl. tax, tax code, PO reference 4500000102</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">MIRO</span>; in the "Transaction" field select "Credit memo".</li>
+      <li><strong>Org data</strong> Company code 1000 (pop-up on first use).</li>
+      <li><strong>Fields</strong> Invoice date, reference CN-7781, amount 3,540, tax code for 18% input tax, Calculate tax; PO reference 4500000102 (or the original PO for a 122 return).</li>
+      <li><strong>Save</strong> Balance must be zero (green). Post → document 5105600102.</li>
+      <li><strong>Verify</strong> PO history shows the credit memo; FBL1N for supplier 300000 shows a debit item reducing the payable.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">Tip</span>For a 122 return where the invoice was <em>not yet</em> posted, AP usually posts the supplier invoice for the net quantity (900 KG) and no credit memo is needed. A credit memo is needed when the invoice for the full quantity was already posted.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>End-to-End Business Process</h2>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  S["Defect or excess identified"] --> D1{"Was GR posted in error?"}
+  D1 -->|Yes| R102["MIGO Cancellation 102"]
+  D1 -->|No| D2{"Goods in GR blocked stock?"}
+  D2 -->|Yes| R124["MIGO Return Delivery 124"]
+  D2 -->|No| D3{"Return tied to recent GR?"}
+  D3 -->|Yes| R122["MIGO Return Delivery 122"]
+  D3 -->|No| RPO["ME21N Returns PO"]
+  RPO --> R161["MIGO 161"]
+  R122 --> SLIP["Return slip and shipment"]
+  R161 --> SLIP
+  R124 --> SLIP
+  SLIP --> D4{"Invoice already posted?"}
+  D4 -->|Yes| CM["MIRO Credit memo"]
+  D4 -->|No| INV["MIRO invoice for net qty"]
+</pre>
+      <div class="diagram-caption">Figure: Decision path for supplier returns and how each path is financially settled.</div>
+    </div>
+
+    <h3>Path A: Return delivery against GR (122)</h3>
+    <table>
+      <thead><tr><th>Step</th><th>Business activity</th><th>T-code</th><th>Responsible department</th><th>Document generated</th><th>Next activity</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Goods receipt of PO</td><td>MIGO (101)</td><td>Stores</td><td>Material doc 5000000101 + FI doc</td><td>Inspection</td></tr>
+        <tr><td>2</td><td>Inspection finds defect</td><td>QA32 / QA11 or manual</td><td>Quality</td><td>Inspection result / usage decision (if QM active)</td><td>Decide return</td></tr>
+        <tr><td>3</td><td>Inform supplier, agree return</td><td>Outside SAP (email) / PO text</td><td>Purchasing</td><td>Supplier RMA number (in header text)</td><td>Post return</td></tr>
+        <tr><td>4</td><td>Post return delivery</td><td>MIGO (122)</td><td>Stores</td><td>Material doc 5000000102 + FI doc, return slip</td><td>Ship goods</td></tr>
+        <tr><td>5</td><td>Ship goods back</td><td>Outside SAP or LE</td><td>Logistics</td><td>Gate pass / LR</td><td>Invoice / credit memo</td></tr>
+        <tr><td>6</td><td>Settle financially</td><td>MIRO</td><td>Accounts Payable</td><td>Invoice for net qty or credit memo</td><td>Payment run</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Path B: Returns purchase order (161)</h3>
+    <table>
+      <thead><tr><th>Step</th><th>Business activity</th><th>T-code</th><th>Responsible department</th><th>Document generated</th><th>Next activity</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Identify goods to return (any time after receipt)</td><td>MMBE / MB52</td><td>Production / Stores</td><td>None</td><td>Raise request</td></tr>
+        <tr><td>2</td><td>Agree return with supplier (quantity, price, RMA)</td><td>Outside SAP</td><td>Purchasing</td><td>RMA reference</td><td>Create returns PO</td></tr>
+        <tr><td>3</td><td>Create returns PO with returns item</td><td>ME21N</td><td>Purchasing</td><td>PO 4500000102</td><td>Release / output</td></tr>
+        <tr><td>4</td><td>Release and send to supplier</td><td>ME29N / output</td><td>Purchasing manager</td><td>Released PO, output</td><td>Post 161</td></tr>
+        <tr><td>5</td><td>Issue goods to supplier</td><td>MIGO (161) or VL10B + VL02N</td><td>Stores / Shipping</td><td>Material doc 5000000103 + FI doc</td><td>Await credit note</td></tr>
+        <tr><td>6</td><td>Post credit memo</td><td>MIRO (Credit memo)</td><td>Accounts Payable</td><td>Credit memo 5105600102</td><td>Offset in payment run</td></tr>
+        <tr><td>7</td><td>Clear supplier items</td><td>F110 / F-44</td><td>Accounts Payable</td><td>Payment / clearing doc</td><td>Close</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Comparison of the four movements</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>102</th><th>122</th><th>124</th><th>161</th></tr></thead>
+      <tbody>
+        <tr><td>Business meaning</td><td>Correct an error</td><td>Physical return of a delivery</td><td>Reject from GR blocked stock</td><td>Return via separate returns PO</td></tr>
+        <tr><td>Reference</td><td>GR material doc</td><td>GR material doc / PO</td><td>103 material doc</td><td>Returns PO item</td></tr>
+        <tr><td>Accounting doc</td><td>Yes</td><td>Yes</td><td>No</td><td>Yes</td></tr>
+        <tr><td>Reopens PO quantity</td><td>Yes</td><td>Yes (PO open again unless delivery completed)</td><td>Yes</td><td>Not applicable</td></tr>
+        <tr><td>Return reason</td><td>Not typical</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+        <tr><td>Settlement</td><td>None / invoice correction</td><td>Net invoice or credit memo</td><td>Invoice only for accepted qty</td><td>Credit memo</td></tr>
+        <tr><td>Reversal</td><td>101 again</td><td>123</td><td>125</td><td>162</td></tr>
+      </tbody>
+    </table>
+    <h3>Financial settlement matrix</h3>
+    <table>
+      <thead><tr><th>Situation</th><th>Goods movement</th><th>Invoice side</th><th>GR/IR effect</th></tr></thead>
+      <tbody>
+        <tr><td>Return before any invoice</td><td>122 against GR</td><td>Invoice only the net accepted quantity</td><td>Clears at net quantity</td></tr>
+        <tr><td>Return after full invoice, recent GR</td><td>122 against GR</td><td>MIRO credit memo on original PO</td><td>Credit memo clears the debit created by 122</td></tr>
+        <tr><td>Return long after invoice / negotiated price</td><td>Returns PO, 161</td><td>MIRO credit memo on returns PO</td><td>161 debit cleared by credit memo</td></tr>
+        <tr><td>Rejected while in GR blocked stock</td><td>124</td><td>Invoice only accepted quantity</td><td>No effect (103/124 not valuated)</td></tr>
+        <tr><td>Price complaint, goods kept</td><td>None</td><td>MIRO subsequent credit</td><td>No quantity effect</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">Watch out</span>After 122 the original PO item becomes open again for the returned quantity. If no replacement is expected, the buyer must set the "Delivery completed" indicator on the PO item, otherwise MRP and open-PO reports still count the quantity as on order.</div>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-Time Industry Scenario</h2>
+
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Company</div><div class="v">ABC Manufacturing Pvt. Ltd.</div></div>
+      <div class="data-card"><div class="k">Company code / plant</div><div class="v">1000 / 1000 Pune</div></div>
+      <div class="data-card"><div class="k">Storage location</div><div class="v">RM01</div></div>
+      <div class="data-card"><div class="k">Purchasing org / group</div><div class="v">1000 / 001</div></div>
+      <div class="data-card"><div class="k">Supplier</div><div class="v">300000 Steel Suppliers Ltd.</div></div>
+      <div class="data-card"><div class="k">Material</div><div class="v">RAW001 Steel Sheet (KG, val. class 3000, MAP)</div></div>
+      <div class="data-card"><div class="k">Original PO</div><div class="v">4500000101 · 1,000 KG @ INR 60</div></div>
+      <div class="data-card"><div class="k">Returns PO</div><div class="v">4500000102 · 50 KG @ INR 60</div></div>
+    </div>
+
+    <h3>1. Business requirement</h3>
+    <p>ABC wants every supplier return to carry a reason code, to print a return slip for the gate, and to be reported monthly per supplier. Returns found at receipt must reference the GR. Returns found later (after invoicing) must go through an approved returns PO so the commercial team controls the credit value.</p>
+
+    <h3>2. What procurement does</h3>
+    <ul>
+      <li>Contacts Steel Suppliers for an RMA number and agrees whether a replacement is needed.</li>
+      <li>For late returns, creates the returns PO 4500000102 and sends it to the supplier.</li>
+      <li>Sets "Delivery completed" on PO 4500000101 if no replacement will come.</li>
+    </ul>
+
+    <h3>3. What the consultant configures</h3>
+    <ul>
+      <li>OMBS: reasons 0001 to 0004 for 122, 124, 161; control reason mandatory for 122 and 161.</li>
+      <li>Field selection: Returns item visible in NB; custom type ZRET (optional) for reporting.</li>
+      <li>Output for material documents so the return slip prints when 122/161 is posted in plant 1000.</li>
+      <li>OBYC check: BSX 13100000, WRX 21100000 (example G/L accounts).</li>
+    </ul>
+
+    <h3>4. How the end user executes</h3>
+    <ol>
+      <li>Day 1: MIGO 101 for 1,000 KG → material doc 5000000101.</li>
+      <li>Day 2: MIGO Return Delivery 122 for 100 KG, reason 0002 → material doc 5000000102.</li>
+      <li>Day 5: Supplier invoices only 900 KG; AP posts MIRO invoice 5105600101 for 54,000 + tax.</li>
+      <li>Day 25: 50 KG lamination defect found. Purchasing creates returns PO 4500000102; stores posts MIGO 161 → material doc 5000000103.</li>
+      <li>Day 30: Supplier credit note CN-7781 received; AP posts MIRO credit memo 5105600102.</li>
+    </ol>
+
+    <h3>5. Expected documents and accounting entries</h3>
+    <p>G/L numbers are examples in chart of accounts YCOA. Taxes are simplified (18% input GST on the invoice and credit memo; actual Indian GST splits into CGST/SGST or IGST).</p>
+
+    <p><strong>GR 101 — 1,000 KG × 60</strong> (material doc 5000000101)</p>
+    <table>
+      <thead><tr><th>Account</th><th>Dr (INR)</th><th>Cr (INR)</th></tr></thead>
+      <tbody>
+        <tr><td>13100000 Inventory raw material (BSX)</td><td>60,000</td><td></td></tr>
+        <tr><td>21100000 GR/IR clearing (WRX)</td><td></td><td>60,000</td></tr>
+      </tbody>
+    </table>
+
+    <p><strong>Return delivery 122 — 100 KG × 60</strong> (material doc 5000000102)</p>
+    <table>
+      <thead><tr><th>Account</th><th>Dr (INR)</th><th>Cr (INR)</th></tr></thead>
+      <tbody>
+        <tr><td>21100000 GR/IR clearing (WRX)</td><td>6,000</td><td></td></tr>
+        <tr><td>13100000 Inventory raw material (BSX)</td><td></td><td>6,000</td></tr>
+      </tbody>
+    </table>
+
+    <p><strong>Invoice for 900 KG</strong> (invoice 5105600101)</p>
+    <table>
+      <thead><tr><th>Account</th><th>Dr (INR)</th><th>Cr (INR)</th></tr></thead>
+      <tbody>
+        <tr><td>21100000 GR/IR clearing</td><td>54,000</td><td></td></tr>
+        <tr><td>Input tax account (example)</td><td>9,720</td><td></td></tr>
+        <tr><td>21000000 Vendor reconciliation (300000)</td><td></td><td>63,720</td></tr>
+      </tbody>
+    </table>
+
+    <p><strong>Returns PO goods issue 161 — 50 KG × 60</strong> (material doc 5000000103)</p>
+    <table>
+      <thead><tr><th>Account</th><th>Dr (INR)</th><th>Cr (INR)</th></tr></thead>
+      <tbody>
+        <tr><td>21100000 GR/IR clearing (WRX)</td><td>3,000</td><td></td></tr>
+        <tr><td>13100000 Inventory raw material (BSX)</td><td></td><td>3,000</td></tr>
+      </tbody>
+    </table>
+
+    <p><strong>Credit memo for returns PO</strong> (document 5105600102)</p>
+    <table>
+      <thead><tr><th>Account</th><th>Dr (INR)</th><th>Cr (INR)</th></tr></thead>
+      <tbody>
+        <tr><td>21000000 Vendor reconciliation (300000)</td><td>3,540</td><td></td></tr>
+        <tr><td>21100000 GR/IR clearing</td><td></td><td>3,000</td></tr>
+        <tr><td>Input tax account (example)</td><td></td><td>540</td></tr>
+      </tbody>
+    </table>
+    <div class="callout info"><span class="c-title">In simple words</span>Net effect: stock 850 KG worth 51,000; GR/IR fully cleared (60,000 − 6,000 − 54,000 = 0 for PO 101; 3,000 − 3,000 = 0 for PO 102); supplier owed 63,720 − 3,540 = 60,180.</div>
+    <div class="callout warn"><span class="c-title">Watch out</span>For a moving-average material, if the stock is smaller than the returned quantity's value share or the MAP has changed, the difference may go to a price difference account (PRD) or revalue remaining stock. For a standard price material (S), inventory is credited at standard price and the difference to the PO price goes to PRD.</div>
+
+    <h3>6. How to validate</h3>
+    <table>
+      <thead><tr><th>Check</th><th>T-code / app</th><th>Expected result</th></tr></thead>
+      <tbody>
+        <tr><td>PO history</td><td>ME23N → PO history tab</td><td>PO 101: 101 +1,000, 122 −100, invoice 900. PO 102: 161 50, credit memo 50</td></tr>
+        <tr><td>Stock</td><td>MMBE / "Stock - Single Material"</td><td>850 KG unrestricted in RM01</td></tr>
+        <tr><td>Material documents with reasons</td><td>MB51 / "Material Documents Overview"</td><td>122 and 161 listed with reason 0002</td></tr>
+        <tr><td>GR/IR balance</td><td>MB5S</td><td>No open balance for both POs</td></tr>
+        <tr><td>Supplier balance</td><td>FBL1N</td><td>Invoice 63,720 Cr, credit memo 3,540 Dr</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Integration with Other SAP Modules</h2>
+    <table>
+      <thead><tr><th>Module</th><th>Trigger</th><th>SAP activity</th><th>Accounting / document impact</th><th>Business result</th></tr></thead>
+      <tbody>
+        <tr><td>FI</td><td>MIGO 122 / 161</td><td>Automatic accounting document</td><td>Cr inventory (BSX), Dr GR/IR (WRX)</td><td>Balance sheet reflects lower stock</td></tr>
+        <tr><td>FI (AP)</td><td>MIRO credit memo</td><td>Supplier line item, tax reversal</td><td>Dr vendor, Cr GR/IR, Cr input tax</td><td>Payable reduced; offset in payment run</td></tr>
+        <tr><td>CO</td><td>Return of account-assigned item (e.g. cost center CC1000)</td><td>122/161 on consumable item with account assignment K</td><td>Cost center credited instead of inventory</td><td>Cost reports corrected</td></tr>
+        <tr><td>QM</td><td>Inspection lot rejected</td><td>Usage decision QA11 → stock posting "Return delivery"</td><td>Posts 122 from QI stock with FI document</td><td>Quality reject flows straight to return</td></tr>
+        <tr><td>LE / SD shipping</td><td>Returns PO set up for shipping</td><td>Outbound delivery VL10B, goods issue VL02N</td><td>GI posts the return movement and FI document</td><td>Warehouse picks/packs and prints shipping papers</td></tr>
+        <tr><td>MM (MRP)</td><td>122 reopens PO quantity</td><td>MRP sees open PO quantity again</td><td>No accounting</td><td>Replacement expected unless delivery completed is set</td></tr>
+      </tbody>
+    </table>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  QM["QM usage decision"] --> MIGO["MIGO 122 or 161"]
+  PUR["Returns PO ME21N"] --> MIGO
+  PUR --> LE["Outbound delivery VL10B"]
+  LE --> GI["Goods issue VL02N"]
+  GI --> FI["FI inventory and GR/IR"]
+  MIGO --> FI
+  MIGO --> CO["CO cost center credit"]
+  FI --> AP["MIRO credit memo"]
+  AP --> PAY["F110 payment offset"]
+</pre>
+      <div class="diagram-caption">Figure: Returns touch QM (trigger), LE (optional shipping), FI and CO (postings) and AP (credit memo).</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Error Handling &amp; Troubleshooting</h2>
+    <p>Message texts below are the typical English texts. Where the exact message number may vary by release it is stated; always confirm with the "Technical information" button (performance assistant) in your system.</p>
+
+    <h3>Error 1: Not enough stock to return</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Deficit of SL Unrestricted-use 50 KG : RAW001 1000 RM01</td></tr>
+        <tr><td>Message number</td><td>M7 021</td></tr>
+        <tr><td>Category</td><td><span class="badge md">Transaction data</span></td></tr>
+        <tr><td>Root cause</td><td>The goods to be returned were already consumed or moved; unrestricted stock in RM01 is less than the return quantity.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why 1: 122 fails. Why 2: stock in RM01 is lower. Why 3: production issued the sheets (261) before the return. Why 4: defective goods were not segregated. Why 5: no process to move rejects to blocked stock (344) or QI immediately.</td></tr>
+        <tr><td>Resolution</td><td>Locate the goods (MMBE); if they sit in blocked or QI stock, choose that stock type in MIGO; if in another sloc, transfer back (311) first; if consumed, return only what is physically present.</td></tr>
+        <tr><td>T-code</td><td>MMBE, MIGO, MB51</td></tr>
+        <tr><td>Validation</td><td>Return posts; stock reconciles with physical count.</td></tr>
+        <tr><td>Prevention</td><td>Move rejects to blocked stock immediately; use QM inspection stock for critical materials.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout danger"><span class="c-title">Never do this</span>Do not allow negative stock in plant 1000 just to post a return. Business impact: valuation becomes unreliable, MAP can be distorted and physical inventory differences grow.</div>
+
+    <h3>Error 2: Reason for movement missing</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Text asks to enter a reason for movement (exact text and number vary; message class M7)</td></tr>
+        <tr><td>Message number</td><td>Message class M7 (check number via Technical information)</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>Control reason set to mandatory for 122/161 in OMBS, user left the field blank.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why 1: post blocked. Why 2: reason empty. Why 3: user unaware. Why 4: not in training. Why 5: config changed without updating the work instruction.</td></tr>
+        <tr><td>Resolution</td><td>Enter a valid reason code from the F4 list. If the list is empty, add codes in OMBS for that movement type.</td></tr>
+        <tr><td>T-code</td><td>MIGO, OMBS</td></tr>
+        <tr><td>Validation</td><td>Posting succeeds; MB51 shows reason.</td></tr>
+        <tr><td>Prevention</td><td>Update user guides; keep reason lists identical for 122/124/161. Business impact of switching to optional: weaker audit trail and supplier reporting.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 3: Posting period closed</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Posting only possible in periods 2026/08 and 2026/07 in company code 1000</td></tr>
+        <tr><td>Message number</td><td>M7 053</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>User enters a posting date in a closed MM period (often copying the old GR date).</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why 1: return fails. Why 2: posting date in old period. Why 3: user copied GR date. Why 4: thought return must be posted in GR period. Why 5: unclear policy.</td></tr>
+        <tr><td>Resolution</td><td>Post the return with today's date (the return is a new event). Only finance may reopen periods (MMPV / OB52) and only for genuine period-end corrections.</td></tr>
+        <tr><td>T-code</td><td>MIGO, MMPV (display current period in MMRV)</td></tr>
+        <tr><td>Validation</td><td>Material document posted in current period.</td></tr>
+        <tr><td>Prevention</td><td>Training: returns are dated when goods physically leave.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 4: Return quantity exceeds received quantity</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Message that the quantity to be returned is greater than the quantity received / still returnable for the reference document (exact text varies by release)</td></tr>
+        <tr><td>Message number</td><td>Message class M7 (confirm via Technical information)</td></tr>
+        <tr><td>Category</td><td><span class="badge md">Transaction data</span></td></tr>
+        <tr><td>Root cause</td><td>122 against a GR that already had a partial return, or quantity typed in the wrong unit.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why 1: 122 rejected. Why 2: quantity too high. Why 3: earlier 122 for the same GR exists. Why 4: two users handled the same reject. Why 5: no reference to RMA in the material doc header text.</td></tr>
+        <tr><td>Resolution</td><td>Check PO history; return only the remaining quantity; if more goods must go back than received on that GR, use another GR or a returns PO.</td></tr>
+        <tr><td>T-code</td><td>ME23N, MB51, MIGO</td></tr>
+        <tr><td>Validation</td><td>Sum of 122 does not exceed the 101 quantity.</td></tr>
+        <tr><td>Prevention</td><td>Enter RMA number in the header text; one owner per return.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 5: Credit memo does not balance or no item proposed</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Balance not zero (traffic light red) or no items proposed for the PO reference</td></tr>
+        <tr><td>Message number</td><td>Not a single message; check MIRO log (message class M8 for invoice verification)</td></tr>
+        <tr><td>Category</td><td><span class="badge md">Transaction data</span></td></tr>
+        <tr><td>Root cause</td><td>Typical causes: transaction "Invoice" chosen instead of "Credit memo" for a non-returns item; GR-based IV is set but 161 not yet posted; wrong tax code.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why 1: cannot post. Why 2: no item / wrong sign. Why 3: 161 missing. Why 4: AP received the credit note before stores shipped. Why 5: no status check before MIRO.</td></tr>
+        <tr><td>Resolution</td><td>Confirm 161/122 exists in PO history; use transaction Credit memo; correct tax code; then post. If the supplier credit only reduces price (no goods returned), use Subsequent credit instead.</td></tr>
+        <tr><td>T-code</td><td>MIRO, ME23N</td></tr>
+        <tr><td>Validation</td><td>Credit memo posted; GR/IR for the PO item cleared (MB5S).</td></tr>
+        <tr><td>Prevention</td><td>AP checklist: return movement posted, quantity and price match the credit note.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Troubleshooting decision tree</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Return posting fails"] --> B{"Stock deficit M7 021?"}
+  B -->|Yes| B1["Check MMBE and stock type"]
+  B -->|No| C{"Period error M7 053?"}
+  C -->|Yes| C1["Use current posting date"]
+  C -->|No| D{"Reason missing?"}
+  D -->|Yes| D1["Enter reason or maintain OMBS"]
+  D -->|No| E{"Quantity too high?"}
+  E -->|Yes| E1["Check PO history"]
+  E -->|No| F{"Credit memo issue?"}
+  F -->|Yes| F1["Check 161 posted and transaction type"]
+  F -->|No| G["Use Technical information and SAP Notes"]
+</pre>
+      <div class="diagram-caption">Figure: Work from stock and period checks to configuration and invoice checks.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>Consultant-Level Knowledge</h2>
+
+    <h3>Your responsibilities for returns</h3>
+    <ul>
+      <li>Design which return path is used in which situation (decision matrix 102 / 122 / 124 / 161).</li>
+      <li>Configure reasons, field selection, output and (if needed) returns via shipping.</li>
+      <li>Align with FI on credit memo handling, tax reversal and GR/IR monitoring.</li>
+      <li>Align with QM on usage-decision-driven returns.</li>
+      <li>Train stores, purchasing and AP; write the work instruction.</li>
+    </ul>
+
+    <h3>Requirement gathering: questions to ask the client</h3>
+    <ol>
+      <li>How often do you return goods, and for which material groups?</li>
+      <li>Do you need a reason code, and who will report on returns (quality, purchasing, finance)?</li>
+      <li>Are returns usually discovered at receipt, during inspection, or during production?</li>
+      <li>Who approves a return and its credit value? Does a returns PO need release?</li>
+      <li>Does the supplier always send a credit note, or do you deduct it yourself (debit note practice)?</li>
+      <li>Do returns leave through the warehouse with deliveries, transport and shipping documents, or simply from the gate?</li>
+      <li>Do you expect replacement goods, or is the PO quantity cancelled?</li>
+      <li>Which documents must be printed (return slip, gate pass, e-way bill for India)?</li>
+    </ol>
+
+    <h3>AS-IS vs TO-BE</h3>
+    <table>
+      <thead><tr><th>AS-IS (typical legacy)</th><th>TO-BE (S/4HANA)</th></tr></thead>
+      <tbody>
+        <tr><td>Returns handled by reversing GR (102) for everything</td><td>102 only for errors; 122 for real returns; 161 for late returns</td></tr>
+        <tr><td>No reason captured</td><td>Mandatory reason codes in OMBS</td></tr>
+        <tr><td>Credit notes posted directly in FI (FB65) without PO link</td><td>MIRO credit memo with PO reference clears GR/IR</td></tr>
+        <tr><td>Manual return slip in Word</td><td>Output from material document</td></tr>
+        <tr><td>No visibility of returned quantity</td><td>PO history and Material Documents Overview filtered by reason</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Fit-gap</h3>
+    <table>
+      <thead><tr><th>Requirement</th><th>Standard fit?</th><th>Solution</th></tr></thead>
+      <tbody>
+        <tr><td>Return against GR with reason</td><td>Fit</td><td>MIGO 122 + OMBS</td></tr>
+        <tr><td>Late return with commercial approval</td><td>Fit</td><td>Returns PO + release strategy</td></tr>
+        <tr><td>Auto-set returns flag for document type ZRET</td><td>Partial</td><td>Required field selection, or enhancement (gap)</td></tr>
+        <tr><td>Return slip with RMA number and reason</td><td>Fit with form work</td><td>Output form adjustment (Form object)</td></tr>
+        <tr><td>Monthly returns report per supplier with value</td><td>Partial</td><td>MB51 / analytical apps; custom report or CDS view if layout is specific (Report object)</td></tr>
+        <tr><td>Automatic debit note to supplier when 122 posted</td><td>Gap</td><td>Evaluate ERS/credit memo practice or workflow/enhancement</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Functional specification basics (RICEFW)</h3>
+    <ul>
+      <li><strong>Form:</strong> return delivery slip layout (PO, RMA, reason, quantity, value, transporter).</li>
+      <li><strong>Report:</strong> supplier returns analysis (supplier, material, reason, quantity, value, period).</li>
+      <li><strong>Enhancement:</strong> default returns item flag for document type ZRET; block 102 after X days to force 122.</li>
+      <li><strong>Workflow:</strong> notify AP when 161 is posted so they chase the credit note.</li>
+    </ul>
+
+    <h3>Configuration documentation</h3>
+    <p>Record: reason code list per movement type with control indicator, field selection keys changed, document type ZRET (if created), output conditions, and the decision matrix. Attach screenshots and the transport number.</p>
+
+    <h3>Unit and integration test cases</h3>
+    <table>
+      <thead><tr><th>ID</th><th>Scenario</th><th>Steps</th><th>Expected result</th></tr></thead>
+      <tbody>
+        <tr><td>RT-01</td><td>Partial return 122 before invoice</td><td>101 1,000 KG → 122 100 KG reason 0002</td><td>FI Dr GR/IR 6,000 Cr inventory 6,000; PO open 100 KG</td></tr>
+        <tr><td>RT-02</td><td>122 without reason</td><td>MIGO 122, no reason</td><td>Error; posting blocked</td></tr>
+        <tr><td>RT-03</td><td>Return from GR blocked stock</td><td>103 → 124</td><td>No FI document; blocked stock zero</td></tr>
+        <tr><td>RT-04</td><td>Returns PO full cycle</td><td>ME21N returns item → MIGO 161 → MIRO credit memo</td><td>GR/IR cleared; vendor debit 3,540</td></tr>
+        <tr><td>RT-05</td><td>Reversal of 161</td><td>MIGO cancel → 162</td><td>Stock and GR/IR restored</td></tr>
+        <tr><td>RT-06</td><td>QM reject to return</td><td>QA11 usage decision, return delivery</td><td>122 posted from QI stock</td></tr>
+        <tr><td>RT-07</td><td>Return slip output</td><td>Post 122</td><td>Slip printed with reason and RMA</td></tr>
+      </tbody>
+    </table>
+
+    <h3>UAT, defects, transports, cutover, support</h3>
+    <ul>
+      <li><strong>UAT:</strong> stores and AP run RT-01 to RT-07 with real materials; typical defects are missing reason codes and form layout issues.</li>
+      <li><strong>Transports:</strong> OMBS, field selection and document type are customizing (client-dependent) transports; output condition records (MN21) are master data in many setups and may need to be created in each client or via a separate process.</li>
+      <li><strong>Cutover:</strong> returns of goods received in the legacy system cannot reference legacy GRs. Use a returns PO (161) for them, and agree with FI how credit notes for legacy invoices are posted.</li>
+      <li><strong>Production support:</strong> most tickets are M7 021 (stock), period errors, and AP posting credit memos before the 161 is done. Monitor GR/IR (MB5S) for returns with no credit memo.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Practical Assessment</h2>
+
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What movement type is used for return delivery to a vendor against a GR?</summary><div class="answer"><p>122, posted in MIGO with action "Return Delivery" referencing the GR material document. Its reversal is 123.</p></div></details>
+    <details class="qa"><summary>Q2. What does the "Returns item" indicator do in a PO?</summary><div class="answer"><p>It turns the PO item into a return: the goods receipt posts movement type 161 (stock goes out to the supplier) and the invoice side is a credit memo.</p></div></details>
+    <details class="qa"><summary>Q3. Which movement type returns goods from GR blocked stock?</summary><div class="answer"><p>124 (reversal 125). It creates no accounting document because GR blocked stock is not valuated.</p></div></details>
+    <details class="qa"><summary>Q4. Where do you post a supplier credit memo for returned goods?</summary><div class="answer"><p>In MIRO with transaction "Credit memo", referencing the PO (returns PO or original PO).</p></div></details>
+    <details class="qa"><summary>Q5. Which T-code maintains reasons for movement?</summary><div class="answer"><p>OMBS (SPRO → MM → Inventory Management and Physical Inventory → Movement Types → Record Reason for Goods Movements).</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. The stores clerk posted GR for 1,000 KG but the truck had 900 KG. Which movement?</summary><div class="answer"><p>102 (or MIGO Cancellation of the GR and repost 900). It is a data-entry error, not a return. Using 122 would wrongly show a supplier return in reports.</p></div></details>
+    <details class="qa"><summary>Q7. The invoice is posted and paid. Two months later defective goods are found. What do you do?</summary><div class="answer"><p>Create a returns PO (returns item flag), post 161 when goods leave, then post the supplier's credit memo in MIRO. The credit memo is offset against future payments to the supplier.</p></div></details>
+    <details class="qa"><summary>Q8. After 122, MRP keeps showing the 100 KG as open on the PO. Why and what to do?</summary><div class="answer"><p>122 reopens the PO quantity because SAP expects a replacement. If none will come, set "Delivery completed" on the PO item (ME22N).</p></div></details>
+    <details class="qa"><summary>Q9. Goods are in quality inspection and QM rejects them. How should they go back?</summary><div class="answer"><p>Through the usage decision (QA11) stock posting "Return delivery", which posts 122 from QI stock. Or in MIGO 122 choosing stock type quality inspection.</p></div></details>
+    <details class="qa"><summary>Q10. The supplier agrees to give a price reduction instead of taking goods back. Is that a return?</summary><div class="answer"><p>No. Post a subsequent credit in MIRO (price-only), no goods movement. A returns PO or 122 is only for physical returns.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. 122 fails with M7 021 deficit. Steps?</summary><div class="answer"><p>Check MMBE for where the stock is (other sloc, QI, blocked, consumed). Choose the right stock type, transfer back with 311, or return only what physically exists. Do not allow negative stock.</p></div></details>
+    <details class="qa"><summary>Q12. AP cannot find any item to credit for the returns PO in MIRO.</summary><div class="answer"><p>Check PO history: 161 probably not yet posted while GR-based IV is set. Also confirm transaction "Credit memo" and the correct PO number.</p></div></details>
+    <details class="qa"><summary>Q13. MIGO 161 shows 101 instead of 161 for a PO item. Why?</summary><div class="answer"><p>The returns item flag is not set on that item. Change the PO (ME22N) if no GR exists yet, or create a proper returns PO.</p></div></details>
+
+    <h3>Configuration</h3>
+    <details class="qa"><summary>Q14. How do you make the return reason mandatory for 122 only?</summary><div class="answer"><p>In OMBS, set the control reason for movement type 122 to mandatory and maintain the reason codes for 122. Business impact: every return requires a reason, improving audit trail, but users need training.</p></div></details>
+    <details class="qa"><summary>Q15. Which OBYC keys are hit by 122 and 161?</summary><div class="answer"><p>BSX (inventory) and WRX (GR/IR), plus PRD where price differences arise (standard price, or stock coverage issues for MAP). No separate returns key.</p></div></details>
+
+    <h3>Real-time client scenario</h3>
+    <details class="qa"><summary>Q16. Client: "Our auditors complain that stores reverse GRs whenever anything goes back to a supplier, so we cannot see real returns." Design a solution.</summary><div class="answer">
+      <ol>
+        <li>Policy: 102 only for entry errors on the same day; 122 for returns at receipt; returns PO + 161 for later returns.</li>
+        <li>OMBS: reason codes for 122/124/161, control reason mandatory.</li>
+        <li>Authorization: restrict 102 to a stores supervisor role (movement type authorization object).</li>
+        <li>Output: return slip with reason and RMA.</li>
+        <li>Report: Material Documents Overview / MB51 filtered by movement types 122, 124, 161 and reason for monthly supplier review.</li>
+        <li>Training and work instruction; UAT with auditors.</li>
+      </ol>
+    </div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">2-2-4-1 : "Two Too For One"</div>
+      <p><strong>Memory trick:</strong> 10<strong>2</strong> = oops (error), 12<strong>2</strong> = return the delivery, 12<strong>4</strong> = from blocked ("4 = locked door"), 16<strong>1</strong> = one separate returns order. Every return has a reversal one number higher: 123, 125, 162.</p>
+      <p><strong>One-line trick:</strong> "Error → 102, Recent → 122, Rejected-in-block → 124, Remote in time → 161."</p>
+      <p><strong>Real-life analogy:</strong> Online shopping. Cancelling an order you placed by mistake is 102. Clicking "Return" on a delivered parcel is 122. Refusing the parcel at the door before signing is 124. Months later, arranging a separate pickup with a credit note is the returns PO (161).</p>
+      <div class="flow-line"><span>Defect</span><i>→</i><span>RMA</span><i>→</i><span>122 / 161</span><i>→</i><span>Return slip</span><i>→</i><span>Credit memo</span><i>→</i><span>Payment offset</span></div>
+    </div>
+    <table>
+      <thead><tr><th>T-code</th><th>Use</th></tr></thead>
+      <tbody>
+        <tr><td><span class="tcode">ME21N</span></td><td>Create returns PO (returns item flag)</td></tr>
+        <tr><td><span class="tcode">MIGO</span></td><td>122 / 124 return delivery, 161 for returns PO, cancellations</td></tr>
+        <tr><td><span class="tcode">MIRO</span></td><td>Credit memo</td></tr>
+        <tr><td><span class="tcode">OMBS</span></td><td>Reasons for movement</td></tr>
+        <tr><td><span class="tcode">OMJJ</span></td><td>Movement type settings</td></tr>
+        <tr><td><span class="tcode">OBYC</span></td><td>Account determination (BSX, WRX, PRD)</td></tr>
+        <tr><td><span class="tcode">MB51</span></td><td>Material document list (filter by movement type / reason)</td></tr>
+        <tr><td><span class="tcode">MB5S</span></td><td>GR/IR balance list</td></tr>
+        <tr><td><span class="tcode">QA11</span></td><td>Usage decision with return delivery</td></tr>
+        <tr><td><span class="tcode">VL10B</span> / <span class="tcode">VL02N</span></td><td>Returns via shipping: create delivery / post GI</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Return Purchase Order — 3-minute revision</span><span>Topic 28</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Return goods to supplier via 122 (against GR), 124 (from GR blocked stock) or returns PO 161; 102 is only an error correction.</td></tr>
+          <tr><td>Business purpose</td><td>Correct stock, value and liability; audit trail with reasons; supplier performance.</td></tr>
+          <tr><td>Prerequisites</td><td>Material, supplier BP, original GR (for 122/124), OBYC, open periods; customer link for returns via shipping.</td></tr>
+          <tr><td>SPRO path</td><td>MM → Inventory Management and Physical Inventory → Movement Types → Record Reason for Goods Movements (OMBS); Copy, Change Movement Types (OMJJ); Purchasing → Purchase Order → Define Screen Layout at Document Level.</td></tr>
+          <tr><td>T-codes</td><td>ME21N, MIGO, MIRO, OMBS, OMJJ, OBYC, MB51, MB5S, QA11, VL10B, VL02N.</td></tr>
+          <tr><td>Process flow</td><td>Defect → RMA → 122 or returns PO + 161 → return slip → MIRO credit memo (or net invoice) → payment offset.</td></tr>
+          <tr><td>Integration</td><td>FI (Dr GR/IR Cr inventory; credit memo Dr vendor Cr GR/IR), CO (cost object credit), QM (usage decision return), LE (outbound delivery).</td></tr>
+          <tr><td>Common errors</td><td>M7 021 stock deficit, M7 053 period, missing reason, quantity exceeds received, credit memo without 161.</td></tr>
+          <tr><td>Memory trick</td><td>Error 102, Recent 122, Blocked 124, Separate order 161; reversal = number + 1.</td></tr>
+          <tr><td>Consultant tip</td><td>Set "Delivery completed" after 122 if no replacement; restrict 102 so real returns are visible.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK YOUR UNDERSTANDING ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Self-Test</span>Check Your Understanding</h2>
+    <details class="qa"><summary>Q1. Which movement type does MIGO propose when you receive against a returns PO item?</summary><div class="answer"><p>161 (reversal 162).</p></div></details>
+    <details class="qa"><summary>Q2. Why does 124 not create an accounting document?</summary><div class="answer"><p>Because the goods were received into GR blocked stock with 103, which is not valuated; nothing is in inventory value yet.</p></div></details>
+    <details class="qa"><summary>Q3. After a 122 return before invoicing, does AP need a credit memo?</summary><div class="answer"><p>Usually no. AP posts the invoice for the net quantity. A credit memo is needed only if the invoice for the full quantity was already posted.</p></div></details>
+    <details class="qa"><summary>Q4. What is the accounting entry for 161 of a MAP material at PO price?</summary><div class="answer"><p>Dr GR/IR clearing (WRX), Cr inventory (BSX). Price differences, if any, go to PRD.</p></div></details>
+    <details class="qa"><summary>Q5. What is the difference between a credit memo and a subsequent credit?</summary><div class="answer"><p>A credit memo reduces quantity and value (goods returned or over-invoiced). A subsequent credit corrects price only, with no quantity change.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Practical exercise</span>
+      <p><strong>Task:</strong> In a sandbox, (1) in OMBS add reason 0002 "Quality reject" for movement types 122 and 161 and make it mandatory; (2) create PO for RAW001, 200 KG from supplier 300000 for plant 1000; (3) post GR 101; (4) post MIGO return delivery 122 for 20 KG with reason 0002; (5) create a returns PO for 10 KG, post 161 and a MIRO credit memo.</p>
+      <p><strong>Expected result:</strong> PO history of the first PO shows 101 +200 and 122 −20; MMBE shows 170 KG; the returns PO history shows 161 and the credit memo; MB5S shows no open GR/IR balance for the returns PO; MB51 lists both returns with reason 0002.</p>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

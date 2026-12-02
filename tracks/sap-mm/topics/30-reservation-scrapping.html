@@ -1,0 +1,986 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reservation &amp; Scrapping · SAP MM Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-mm" data-topic="30-reservation-scrapping.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 30 · Advanced</div>
+    <h1>Reservation &amp; Scrapping</h1>
+    <p>Reserving stock today for an issue planned tomorrow, and writing off stock that can no longer be used, with the right movement types, reasons, cost centers and accounting.</p>
+    <div class="hero-chips"><span>MB21</span><span>MB22</span><span>MB23</span><span>MB24</span><span>MB25</span><span>MIGO</span><span>551</span><span>553</span><span>555</span><span>OMBS</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Business Understanding</h2>
+
+    <p>This topic covers two everyday inventory activities that look unrelated but share the same goal: <strong>controlling stock that leaves the warehouse without a sale</strong>.</p>
+    <div class="card-grid">
+      <div class="card"><h4>Reservation</h4><p>A request, made in advance, to keep a quantity of material ready for a specific date and a specific receiver (cost center, order, project, asset or another plant/storage location). It creates no stock movement and no accounting entry, but MRP and availability checks see it.</p></div>
+      <div class="card"><h4>Scrapping</h4><p>A goods issue that removes damaged, expired or obsolete material from valuated stock and writes its value off as an expense on a cost center. Movement types 551 (from unrestricted), 553 (from quality inspection), 555 (from blocked).</p></div>
+    </div>
+
+    <div class="callout info"><span class="c-title">In simple words</span>A reservation is like booking a table at a restaurant: the table is still empty, but the manager knows it is promised. Scrapping is throwing away food that went bad: it is gone, and the cost is written off.</div>
+
+    <h3>Why companies use reservations</h3>
+    <ul>
+      <li><strong>Planning:</strong> the maintenance team needs 4 bearings next Monday. A reservation tells stores and MRP in advance, so stock can be procured or kept aside.</li>
+      <li><strong>Control:</strong> stores issues only against an approved reservation, not against a phone call. The issue references the reservation, so the cost center is copied automatically.</li>
+      <li><strong>Availability:</strong> reserved quantity reduces available stock in the availability check (depending on checking rule), preventing double promises.</li>
+      <li><strong>Picking:</strong> stores can list all reservations due today (MB24/MB25) and prepare material.</li>
+    </ul>
+
+    <h3>Why companies scrap formally</h3>
+    <ul>
+      <li>System stock must match physical stock; damaged goods sitting in unrestricted stock give false availability and MRP results.</li>
+      <li>Finance needs scrap cost visible by cost center and by reason (damage, expiry, obsolescence).</li>
+      <li>Auditors and tax authorities want an approved, documented write-off (in India, destroyed goods may also require reversal of GST input tax credit, handled by finance).</li>
+    </ul>
+
+    <h3>Where it fits in Procure-to-Pay and inventory</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["PO and GR (MIGO 101)"] --> B["Stock in RM01 / SP01"]
+  C["Reservation (MB21)"] -.-> B
+  C --> D["Goods issue against reservation (MIGO 201/261/311)"]
+  B --> D
+  B --> E["Block or QI (344 / 321)"]
+  B --> F["Scrap 551"]
+  E --> G["Scrap 553 / 555"]
+  D --> H["Consumption on cost center"]
+  F --> I["Scrap expense on cost center"]
+  G --> I
+</pre>
+      <div class="diagram-caption">Figure 1: Reservation plans the issue; scrapping writes stock off.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Reservation</td><td>Document (header + items) requesting material for a future date. Stored in tables RKPF (header) and RESB (items).</td></tr>
+        <tr><td>Manual reservation</td><td>Created by a user in MB21, e.g. for cost center or transfer.</td></tr>
+        <tr><td>Automatic (dependent) reservation</td><td>Created by the system from production orders, maintenance orders, networks. Same RESB table; you see them in MB24/MB25 but change them via the order.</td></tr>
+        <tr><td>Base date</td><td>Header date; default requirement date for items.</td></tr>
+        <tr><td>Requirement date</td><td>Date the material is needed. MRP plans against it.</td></tr>
+        <tr><td>Movement allowed (indicator)</td><td>Item flag that allows a goods movement to be posted against the item. Can be set automatically a number of days before the requirement date.</td></tr>
+        <tr><td>Final issue</td><td>Flag set when the item is completely issued (or manually closed). No more issues expected; MRP ignores the open quantity.</td></tr>
+        <tr><td>Deletion indicator</td><td>Item flagged as deleted; ignored by MRP and issues.</td></tr>
+        <tr><td>Retention period</td><td>Number of days after the requirement date after which the management program may flag old reservations for deletion.</td></tr>
+        <tr><td>Reason for movement</td><td>A 4-digit code explaining why a movement happened (e.g. 0001 Damaged). Can be optional, mandatory or suppressed per movement type.</td></tr>
+        <tr><td>Scrapping</td><td>Goods issue to scrap: 551 (unrestricted), 553 (quality inspection), 555 (blocked). Reversals 552, 554, 556.</td></tr>
+        <tr><td>GBB-VNG</td><td>Account determination key + modifier used for scrap expense (see Topic 29).</td></tr>
+        <tr><td>Blocked stock</td><td>Stock type that cannot be used or issued for consumption; 344 moves unrestricted → blocked.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Real-world example</h3>
+    <p>At ABC Manufacturing Pune (plant 1000), maintenance plans to replace bearings on a press next week. The planner creates reservation 0000012345 in MB21 with movement type 201, cost center CC1000, 4 EA of SPR01 from SP01. On the day, the storekeeper opens MIGO, references the reservation, and posts. Separately, 50 KG of steel sheet RAW001 was found rusted during a cycle count; the stores manager approves scrapping, and the storekeeper posts 551 with reason 0001 "Damaged" to cost center CC1000.</p>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites &amp; Dependencies</h2>
+
+    <h3>Master data</h3>
+    <ul>
+      <li>Material extended to plant and storage location (MRP and storage views; Accounting 1 with valuation class for valuated materials).</li>
+      <li>Cost center CC1000 valid on the posting date (KS01/KS03), assigned to controlling area 1000.</li>
+      <li>Batch master records for batch-managed materials (shelf-life data for expiry-driven scrapping).</li>
+    </ul>
+
+    <h3>Org structure</h3>
+    <ul>
+      <li>Plant 1000 / 1100 with storage locations RM01, FG01, SP01, QI01.</li>
+      <li>Company code 1000 and controlling area 1000 assigned.</li>
+    </ul>
+
+    <h3>Configuration prerequisites</h3>
+    <ul>
+      <li>Movement types 201, 221, 241, 261, 301, 311, 551, 553, 555 available (standard).</li>
+      <li>Reservation default values per plant (movement allowed days, retention period).</li>
+      <li>Reasons for movement defined for scrap movements.</li>
+      <li>Account determination: GBB-VBR for consumption, GBB-VNG for scrap (OBYC); default cost center via OKB9 if needed.</li>
+      <li>Open MM period (MMPV) and FI period (OB52).</li>
+    </ul>
+
+    <h3>Related modules</h3>
+    <table>
+      <thead><tr><th>Module</th><th>Dependency</th></tr></thead>
+      <tbody>
+        <tr><td>PP / PM</td><td>Production and maintenance orders create reservations automatically; components are issued with 261.</td></tr>
+        <tr><td>CO</td><td>Cost center or order receives consumption and scrap cost.</td></tr>
+        <tr><td>FI</td><td>Scrap expense and consumption accounts (cost elements).</td></tr>
+        <tr><td>QM</td><td>Usage decision can post stock from QI to scrap (553).</td></tr>
+        <tr><td>MRP</td><td>Reservations are requirements; MRP plans procurement to cover them.</td></tr>
+      </tbody>
+    </table>
+
+    <table>
+      <thead><tr><th>Item</th><th>T-code</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Material extended to plant/storage location</td><td><span class="tcode">MM01</span> / <span class="tcode">MM02</span></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Cost center exists</td><td><span class="tcode">KS01</span></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Reservation default values per plant</td><td>SPRO</td><td><span class="badge optional">Optional</span> (recommended)</td></tr>
+        <tr><td>Reasons for movement for 551/553/555</td><td><span class="tcode">OMBS</span></td><td><span class="badge optional">Optional</span> (mandatory by most audit policies)</td></tr>
+        <tr><td>OBYC GBB-VNG and GBB-VBR</td><td><span class="tcode">OBYC</span></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Default cost center for scrap account</td><td><span class="tcode">OKB9</span></td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Field selection for movement types (e.g. cost center mandatory)</td><td>SPRO</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Shelf-life data in batches (for expiry scrap)</td><td>Material master / batch</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>SAP Configuration (SPRO)</h2>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Movement types (OMJJ)"] --> B["Reservation default values per plant"]
+  A --> C["Reasons for movement (OMBS)"]
+  A --> D["Field selection per movement type"]
+  A --> E["Account grouping GBB-VBR / VNG (OMWN)"]
+  E --> F["G/L accounts (OBYC)"]
+  F --> G["Default cost center (OKB9)"]
+  B --> H["Reservation MB21 and MIGO issue"]
+  C --> I["Scrap posting MIGO 551"]
+  D --> I
+  G --> I
+</pre>
+      <div class="diagram-caption">Figure 2: Configuration dependencies for reservations and scrapping.</div>
+    </div>
+
+    <h3>3.1 Define default values for reservations</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define Default Values (Reservation)</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Inventory Management and Physical Inventory → Reservation → Define Default Values</span></td></tr>
+        <tr><td>T-code</td><td>Via SPRO</td></tr>
+        <tr><td>Purpose</td><td>Per plant: <strong>Retention period</strong> (days after the requirement date after which old reservation items can be deleted by the management program), <strong>Days for movement</strong> (how many days before the requirement date the "movement allowed" flag is set automatically), and the "movement allowed" default for new items.</td></tr>
+        <tr><td>Example</td><td>Plant 1000: retention period 30 days; days for movement 7; "Movement allowed" default on.</td></tr>
+        <tr><td>Validation</td><td>Create a reservation in MB21 for plant 1000 with requirement date in 3 days → item shows "Movement allowed" ticked. Requirement date in 20 days → flag not set (until the management program runs).</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Why "days for movement" matters</span>It stops stores from issuing material weeks before it is needed (which would load cost early and hide stock from other users). The flag is set automatically for items within the window at creation, and later by the reservation management program.</div>
+
+    <h3>3.2 Reservation management program (housekeeping)</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Schedule the reservation management program (report RM07RVER)</td></tr>
+        <tr><td>SPRO path</td><td>Not a SPRO activity: run as a background job</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">MBVR</span> (or <span class="tcode">SE38</span> / <span class="tcode">SM36</span> with RM07RVER)</td></tr>
+        <tr><td>Purpose</td><td>Sets "movement allowed" for items entering the movement window, and sets deletion flags on items whose requirement date is older than the retention period or that are fully issued. Keeps MRP clean.</td></tr>
+        <tr><td>Example</td><td>Daily job at 01:00 for plants 1000 and 1100.</td></tr>
+        <tr><td>Validation</td><td>Job log lists updated reservations; MB24 shows old items with deletion flag.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 Movement types relevant for reservations and scrapping</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Copy, Change Movement Types</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Inventory Management and Physical Inventory → Movement Types → Copy, Change Movement Types</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMJJ</span></td></tr>
+        <tr><td>Purpose</td><td>Check which movement types allow reservations (the movement type's allowed transactions include MB21), field selection (cost center required, reason for movement), and the reversal movement. Copy to Z-movement types only when the business needs different control (e.g. separate scrap account via own modifier).</td></tr>
+        <tr><td>Example</td><td>551 (scrap from unrestricted): field selection: cost center required, reason for movement required; reversal 552.</td></tr>
+        <tr><td>Validation</td><td>MIGO 551 without cost center → error. Scrapping is normally posted directly in MIGO, not planned through a reservation.</td></tr>
+      </tbody>
+    </table>
+
+    <table>
+      <thead><tr><th>Movement type</th><th>Meaning</th><th>Used with reservation?</th><th>Accounting</th></tr></thead>
+      <tbody>
+        <tr><td>201 / 202</td><td>GI to cost center / reversal</td><td>Yes (manual, MB21)</td><td>Dr GBB-VBR (cost center) / Cr BSX</td></tr>
+        <tr><td>221 / 222</td><td>GI to project (WBS)</td><td>Yes (manual or from network)</td><td>Dr GBB-VBR (WBS) / Cr BSX</td></tr>
+        <tr><td>241 / 242</td><td>GI to asset</td><td>Yes</td><td>Dr asset (via account assignment) / Cr BSX</td></tr>
+        <tr><td>261 / 262</td><td>GI to order (production, maintenance)</td><td>Yes (automatic from order; manual possible for some orders)</td><td>Dr GBB-VBR (order) / Cr BSX</td></tr>
+        <tr><td>301 / 302</td><td>Transfer plant to plant (one step)</td><td>Yes</td><td>Dr BSX receiving / Cr BSX issuing</td></tr>
+        <tr><td>311 / 312</td><td>Transfer storage location to storage location (one step)</td><td>Yes</td><td>None (same valuation area)</td></tr>
+        <tr><td>551 / 552</td><td>Scrap from unrestricted / reversal</td><td>Normally no: posted directly</td><td>Dr GBB-VNG (cost center) / Cr BSX</td></tr>
+        <tr><td>553 / 554</td><td>Scrap from quality inspection</td><td>No</td><td>Dr GBB-VNG / Cr BSX</td></tr>
+        <tr><td>555 / 556</td><td>Scrap from blocked stock</td><td>No</td><td>Dr GBB-VNG / Cr BSX</td></tr>
+        <tr><td>344 / 343</td><td>Unrestricted → blocked / blocked → unrestricted</td><td>No</td><td>None</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 Record reason for goods movements</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Record Reason for Goods Movements</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Inventory Management and Physical Inventory → Movement Types → Record Reason for Goods Movements</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMBS</span></td></tr>
+        <tr><td>Purpose</td><td>Per movement type: define reason codes and the control of the "Reason for movement" field: <strong>+</strong> = mandatory, <strong>-</strong> = suppressed, blank/<strong>.</strong> = optional (check the F1 help in your release for the exact symbols).</td></tr>
+        <tr><td>Example</td><td>551: 0001 Damaged in storage, 0002 Shelf life expired, 0003 Obsolete / engineering change, 0004 Damaged in transit. Same codes for 553 and 555. Field control for 551 = mandatory.</td></tr>
+        <tr><td>Validation</td><td>MIGO 551 without reason → error; with reason → posted; reason visible in MB51 (field "Reason for movement").</td></tr>
+      </tbody>
+    </table>
+    <div class="callout interview"><span class="c-title">Interview point</span>Reason codes are maintained <strong>per movement type</strong>. If 553 and 555 should use the same codes as 551, you must maintain them for each movement type. Also remember to maintain them for the reversal (552) only if you want reversal reasons.</div>
+
+    <h3>3.5 Field selection for goods movements (cost center mandatory)</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Field selection per movement type (in Copy, Change Movement Types → Field selection (Enjoy))</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Inventory Management and Physical Inventory → Movement Types → Copy, Change Movement Types</span> (folder "Field selection (Enjoy)")</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMJJ</span></td></tr>
+        <tr><td>Purpose</td><td>Make cost center required (or optional/hidden) for MIGO entry with this movement type. The FI field status of the G/L account also applies.</td></tr>
+        <tr><td>Example</td><td>551: KOSTL (cost center) required; GRUND (reason) handled by OMBS.</td></tr>
+        <tr><td>Validation</td><td>MIGO 551 shows cost center field as mandatory.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.6 Account determination for consumption and scrap</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Configure Automatic Postings (GBB with modifiers VBR and VNG)</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Valuation and Account Assignment → Account Determination → Account Determination Without Wizard → Configure Automatic Postings</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OBYC</span> / <span class="tcode">OMWB</span></td></tr>
+        <tr><td>Purpose</td><td>201/261 use GBB-VBR; 551/553/555 use GBB-VNG (modifier assigned in OMWN). Assign the scrap expense account per valuation class.</td></tr>
+        <tr><td>Example</td><td>YCOA · GBB · 0001 · VNG · 3000 → 52000000 Scrap expense (example). VNG · 3040 → 52010000 Scrap spares (example).</td></tr>
+        <tr><td>Validation</td><td>OMWB simulation for 551 with RAW001 shows 52000000.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.7 Default account assignment</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Default account assignment (Controlling)</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Controlling → Cost Center Accounting → Actual Postings → Manual Actual Postings → Edit Automatic Account Assignment</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OKB9</span></td></tr>
+        <tr><td>Purpose</td><td>Propose a cost center for a G/L account (per company code, optionally per plant/valuation area) when the user does not enter one. Useful for QM-driven 553 scrap where no cost center is entered in the usage decision.</td></tr>
+        <tr><td>Example</td><td>Company code 1000, G/L 52000000 → cost center CC1000.</td></tr>
+        <tr><td>Validation</td><td>Post 553 from usage decision; CO line shows CC1000.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Business impact</span>A default cost center makes all scrap without explicit cost center land on CC1000. That is convenient but can hide responsibility. Agree with controlling which cost center owns default scrap, and still make cost center mandatory for manual 551.</div>
+
+    <div class="callout s4"><span class="c-title">ECC vs S/4HANA</span>
+      <ul>
+        <li>MB21–MB25 remain available in S/4HANA on-premise / private cloud. Reservations still live in RKPF/RESB.</li>
+        <li>MB1A (goods issue) and MB1B (transfer) are replaced by <span class="tcode">MIGO</span>; scrapping is posted only through MIGO (or Fiori equivalents).</li>
+        <li>Material documents are stored in MATDOC; scrap postings appear in the Universal Journal (ACDOCA) with the cost center, so no separate CO reconciliation is required.</li>
+        <li>Material numbers are up to 40 characters.</li>
+        <li>Public cloud: no SPRO; reason codes and similar settings are maintained through configuration apps (SSCUI) in "Manage Your Solution" where available.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 3A ============ -->
+  <section class="chapter" id="tables">
+    <h2><span class="ch-num">Chapter 3A</span>Table-Level Configuration: Tables, Fields &amp; Values</h2>
+
+    <p>Reservations and scrapping look like simple end-user transactions, but each behaviour (movement allowed or not, reason mandatory or not, which G/L is hit) comes from a specific customizing table. The reservation itself is stored in <code>RKPF</code> (header) and <code>RESB</code> (items); the controls come from <code>T159L</code>, <code>T156</code>, <code>T157D</code>, <code>T158B</code>, <code>T156SY</code> / <code>T156X</code> and <code>T030</code>.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["SPRO activity (Reservation defaults, OMJJ, OMBS, OMWN)"] --> B["Maintenance view / screen"]
+  B --> C["Tables T159L, T156, T157D, T156X"]
+  C --> D["Fields: movement allowed, reason control, KOMOK"]
+  D --> E["Runtime: MB21 / MIGO 201, 551"]
+  E --> F["RESB flags, MATDOC GRUND, G/L 52000000"]
+</pre>
+      <div class="diagram-caption">Figure 3A-1: From SPRO settings to what the reservation and scrap documents contain.</div>
+    </div>
+
+    <h3>3A.1 Config table map</h3>
+    <table>
+      <thead><tr><th>Setting / business need</th><th>SPRO activity / T-code</th><th>Maintenance view (SM30)</th><th>Table</th><th>Key fields</th><th>Field to change (technical name + label)</th><th>Values &amp; meaning</th><th>Example value for ABC Manufacturing</th></tr></thead>
+      <tbody>
+        <tr><td>How long old reservation items are kept</td><td>Reservation → Define Default Values (SPRO)</td><td>Maintained via the SPRO activity</td><td><code>T159L</code></td><td><code>WERKS</code> Plant</td><td>"Retention period in days" (confirm technical name via F1)</td><td>Days after the requirement date after which RM07RVER / MBVR sets the deletion flag</td><td>1000: 30; 1100: 15</td></tr>
+        <tr><td>Stop early issue of material</td><td>Reservation → Define Default Values</td><td>Maintained via the SPRO activity</td><td><code>T159L</code></td><td><code>WERKS</code></td><td>"Days for movement" (confirm via F1)</td><td>Items with requirement date within this many days get "movement allowed" automatically</td><td>1000: 7</td></tr>
+        <tr><td>Default "movement allowed" on new items</td><td>Reservation → Define Default Values</td><td>Maintained via the SPRO activity</td><td><code>T159L</code></td><td><code>WERKS</code></td><td>"Movement allowed" indicator (confirm via F1)</td><td>X = flag set on all new manual reservation items; blank = set only by the days-for-movement window</td><td>1000: blank (controlled by 7-day window)</td></tr>
+        <tr><td>Which movement types MB21 accepts</td><td>Copy, Change Movement Types / <span class="tcode">OMJJ</span> → Allowed transactions</td><td>Maintained via OMJJ</td><td><code>T158B</code></td><td><code>TCODE</code>, <code>BWART</code></td><td>Entry exists / does not exist</td><td>Row MB21 + 201 present = 201 allowed in reservation; no row = error on MB21</td><td>MB21: 201, 221, 241, 261, 301, 311</td></tr>
+        <tr><td>Movement type basics (debit/credit, reversal)</td><td><span class="tcode">OMJJ</span> → Entry control</td><td>Maintained via OMJJ</td><td><code>T156</code></td><td><code>BWART</code></td><td><code>SHKZG</code> Debit/credit indicator; reversal/follow-on movement type (confirm via F1)</td><td>H = issue (credit stock), S = receipt</td><td>201 H, rev. 202; 261 H, rev. 262; 551 H, rev. 552</td></tr>
+        <tr><td>Reason for movement mandatory / optional / hidden</td><td>Record Reason for Goods Movements / <span class="tcode">OMBS</span> (field control) and OMJJ</td><td>Maintained via OMBS / OMJJ</td><td><code>T156</code></td><td><code>BWART</code></td><td>"Control reason" field (confirm technical name via F1)</td><td>+ = mandatory, - = suppressed, blank / . = optional (check F1 in your release)</td><td>551, 553, 555: + (mandatory)</td></tr>
+        <tr><td>Allowed reason codes per movement type</td><td>Record Reason for Goods Movements / <span class="tcode">OMBS</span></td><td>Maintained via OMBS</td><td><code>T157D</code> (texts in <code>T157E</code>)</td><td><code>BWART</code>, <code>GRUND</code></td><td><code>GRUND</code> Reason for movement + text</td><td>4-digit numeric code, valid only for that movement type</td><td>551: 0001 Damaged in storage, 0002 Shelf life expired, 0003 Obsolete, 0004 Damaged in transit</td></tr>
+        <tr><td>Cost center required on 551</td><td><span class="tcode">OMJJ</span> → Field selection (Enjoy)</td><td>Maintained via OMJJ</td><td>Field selection table of the movement type (confirm via F1)</td><td><code>BWART</code>, field name</td><td>Field <code>KOSTL</code>: Required / Optional / Suppressed</td><td>Combined with the FI field status group of the G/L (the stricter wins)</td><td>551: KOSTL required</td></tr>
+        <tr><td>Which transaction keys 201/261/551 generate</td><td><span class="tcode">OMJJ</span> → Account grouping</td><td>Read-only (SAP value strings)</td><td><code>T156SY</code></td><td><code>BWART</code>, <code>SOBKZ</code>, <code>KZBEW</code>, <code>KZZUG</code>, <code>KZVBR</code></td><td><code>BUSTW</code> Posting string for values</td><td>WA01 = goods issue (BSX, GBB, PRD)</td><td>201, 261, 551 → WA01</td></tr>
+        <tr><td>Consumption vs scrap account</td><td>Define Account Grouping for Movement Types / <span class="tcode">OMWN</span></td><td>Maintained via OMWN</td><td><code>T156X</code></td><td>Movement type, indicators, value string, counter, transaction key</td><td><code>KOMOK</code> Account modifier</td><td>VBR = consumption; VNG = scrapping</td><td>201 / 261 GBB → VBR; 551 / 553 / 555 GBB → VNG</td></tr>
+        <tr><td>Scrap and consumption G/L</td><td>Configure Automatic Postings / <span class="tcode">OBYC</span></td><td>Maintained via OBYC</td><td><code>T030</code></td><td><code>KTOPL</code>, <code>KTOSL</code>, <code>BWMOD</code>, <code>KOMOK</code>, <code>BKLAS</code></td><td><code>KONTS</code> Debit account</td><td>G/L from YCOA</td><td>YCOA · GBB · 0001 · VNG · 3000 → 52000000; VBR · 3000 → 51100000</td></tr>
+        <tr><td>Default cost center for scrap G/L</td><td>Edit Automatic Account Assignment / <span class="tcode">OKB9</span></td><td>Maintained via OKB9</td><td><code>TKA3A</code> (confirm via F1)</td><td>Controlling area, company code, cost element (G/L)</td><td>Default cost center</td><td>Used only when no cost center is entered</td><td>1000 · 52000000 → CC1000</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Why scrap needs no reservation table entries</span>551 is normally not listed for MB21 in <code>T158B</code>. Scrapping is an unplanned event posted directly in MIGO, so no requirement should appear in MRP. If a client wants an approval step before scrap, design it as a workflow or a Z movement type rather than abusing reservations.</div>
+
+    <h3>3A.2 Master and transaction data fields that drive the behaviour</h3>
+    <table>
+      <thead><tr><th>Table</th><th>Field</th><th>What it controls</th><th>Where it is maintained in the UI</th></tr></thead>
+      <tbody>
+        <tr><td><code>RKPF</code></td><td><code>RSNUM</code> Reservation number</td><td>Header key; one header per reservation</td><td>Assigned at MB21 / Fiori "Manage Reservations" save</td></tr>
+        <tr><td><code>RKPF</code></td><td><code>BWART</code>, <code>KOSTL</code>, <code>AUFNR</code></td><td>Movement type and account assignment that MIGO will default when issuing against the reservation</td><td>MB21 initial and header screen</td></tr>
+        <tr><td><code>RESB</code></td><td><code>RSNUM</code>, <code>RSPOS</code> Reservation item</td><td>Item key; also used for order components (261)</td><td>MB21 items / CO02, IW32 component overview</td></tr>
+        <tr><td><code>RESB</code></td><td><code>MATNR</code>, <code>WERKS</code>, <code>LGORT</code>, <code>BDTER</code> Requirement date, <code>BDMNG</code> Requirement quantity</td><td>What MRP sees as a dependent/manual requirement</td><td>MB21 / MB22 item</td></tr>
+        <tr><td><code>RESB</code></td><td><code>ENMNG</code> Quantity withdrawn</td><td>Open quantity = BDMNG − ENMNG; updated by MIGO</td><td>Updated by each goods issue</td></tr>
+        <tr><td><code>RESB</code></td><td><code>XWAOK</code> Movement allowed</td><td>Blank = MIGO refuses to issue against the item</td><td>MB22 or set automatically by T159L window / MBVR</td></tr>
+        <tr><td><code>RESB</code></td><td><code>KZEAR</code> Final issue; <code>XLOEK</code> Deleted</td><td>Closes the item for MRP</td><td>MIGO "final issue" tick / MB22 or MBVR</td></tr>
+        <tr><td><code>MATDOC</code></td><td><code>GRUND</code> Reason for movement; <code>KOSTL</code>; <code>RSNUM</code>, <code>RSPOS</code></td><td>Proof of why and where material was scrapped, and which reservation was issued</td><td>MIGO item → Where / Account assignment tabs; analysed in MB51</td></tr>
+        <tr><td><code>MBEW</code></td><td><code>BKLAS</code> Valuation class</td><td>Selects the T030 row (3000 raw, 3040 spares)</td><td>MM02 → Accounting 1</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3A.3 How to find the intended value</h3>
+    <ol class="steps">
+      <li><strong>F1 → Technical Information</strong> In MB22 put the cursor on "Movement allowed" or in the reservation default screen on "Retention period", press F1 → Technical Information. You see the table and field (for example <code>RESB-XWAOK</code>). Do this for each T159L field label in this chapter.</li>
+      <li><strong>F4 value help</strong> F4 on "Reason for movement" in MIGO for 551 shows exactly the <code>T157D</code> entries for that movement type.</li>
+      <li><strong>SE11 → domain → Value Range</strong> For fixed-value fields such as the reason control indicator or the debit/credit indicator <code>SHKZG</code>, open the domain in <span class="tcode">SE11</span> and read the Value Range tab.</li>
+      <li><strong>SE16N on the check table</strong> <code>T157D</code> for valid reasons, <code>T158B</code> for which transactions accept which movement types, <code>T159L</code> for plant defaults.</li>
+      <li><strong>Compare with the SAP reference</strong> Standard movement types 201, 261, 551 in client 000, or <span class="tcode">SCU0</span> to compare T156 / T157D / T159L between DEV, QAS and PRD.</li>
+      <li><strong>IMG documentation and design</strong> Read the IMG help of "Define Default Values" and "Record Reason for Goods Movements"; take the retention days and reason list from the signed-off inventory design (stores + controlling).</li>
+    </ol>
+
+    <h3>3A.4 How to change it safely</h3>
+    <ol class="steps">
+      <li><strong>Change in DEV</strong> Use the SPRO activities (Define Default Values, OMBS, OMJJ, OMWN) in DEV. Never use SE16N edit mode or direct updates in QAS/PRD, and never "fix" a reservation by editing RESB.</li>
+      <li><strong>Transport</strong> Save into a customizing request (<span class="tcode">SE09</span> / <span class="tcode">SE10</span>). New reason codes must be created for every movement type that needs them (551, 553, 555) in the same request.</li>
+      <li><strong>Unit test</strong> MB21 with dates inside and outside the movement window; MIGO 201 against the reservation; MIGO 551 with and without reason; check MB51 and the FI document.</li>
+      <li><strong>Compare and release</strong> SE16N / <span class="tcode">SCU0</span> comparison, release to QAS, regression test of order-based 261 issues (they read the same T159L plant values), then PRD.</li>
+    </ol>
+    <div class="callout danger"><span class="c-title">Never do this</span>Do not change <code>T159L</code>, <code>T157D</code> or <code>T156X</code> directly in a table editor, and never set <code>RESB-XWAOK</code> or <code>RESB-KZEAR</code> through SE16N. Direct edits bypass the SAP checks, write no change document, leave MRP and stock requirement lists inconsistent, and are not transported.</div>
+    <div class="callout warn"><span class="c-title">Business impact</span>
+      <ul>
+        <li>A shorter <strong>retention period</strong> makes the next MBVR run flag many open reservations for deletion at once; planned issues for maintenance and projects can disappear from MRP.</li>
+        <li>Changing <strong>days for movement</strong> affects new items immediately and existing items only when MBVR runs; stores may suddenly be blocked from issuing items they issued yesterday.</li>
+        <li>Making <strong>reason mandatory</strong> also affects QM usage decisions posting 553 and any interfaces posting 551: they fail unless they send a reason.</li>
+        <li>Changing the <strong>account modifier</strong> of 551 moves all future scrap to another G/L; budgets and scrap reports based on 52000000 break.</li>
+      </ul>
+    </div>
+
+    <h3>3A.5 Worked example: tighten issue window and add a reason code</h3>
+    <p><strong>Requirement:</strong> At plant 1000 stores issue raw material up to a week early, which loads cost centers early. Production planning wants issues allowed only 3 days before the requirement date. Quality also wants a new scrap reason "Rust / corrosion" for steel sheets (RAW001).</p>
+    <table>
+      <thead><tr><th>Object</th><th>Table / key</th><th>Field</th><th>Before</th><th>After</th></tr></thead>
+      <tbody>
+        <tr><td>Days for movement</td><td><code>T159L</code> · plant 1000</td><td>"Days for movement"</td><td>7</td><td>3</td></tr>
+        <tr><td>Retention period</td><td><code>T159L</code> · plant 1000</td><td>"Retention period in days"</td><td>30</td><td>30 (unchanged)</td></tr>
+        <tr><td>New reason, scrap unrestricted</td><td><code>T157D</code> · 551 · 0005</td><td><code>GRUND</code> + text</td><td>Not present</td><td>0005 Rust / corrosion</td></tr>
+        <tr><td>New reason, scrap blocked</td><td><code>T157D</code> · 555 · 0005</td><td><code>GRUND</code> + text</td><td>Not present</td><td>0005 Rust / corrosion</td></tr>
+        <tr><td>Reason control 551</td><td><code>T156</code> · 551</td><td>Control reason</td><td>+ (mandatory)</td><td>+ (unchanged)</td></tr>
+        <tr><td>Scrap account</td><td><code>T030</code> · YCOA · GBB · 0001 · VNG · 3000</td><td><code>KONTS</code></td><td>52000000</td><td>52000000 (unchanged)</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> DEV → SPRO → Reservation → Define Default Values; then <span class="tcode">OMBS</span>.</li>
+      <li><strong>Org data</strong> Select plant 1000; in OMBS select movement types 551 and 555.</li>
+      <li><strong>Fields</strong> Days for movement 7 → 3; add reason 0005 "Rust / corrosion" for 551 and 555.</li>
+      <li><strong>Save</strong> Save both into one customizing request.</li>
+      <li><strong>Verify</strong> MB21 (201, cost center CC1000, RAW001 100 KG) with requirement date in 5 days → movement allowed not set; in 2 days → set. MIGO 551 for 10 KG RAW001 with reason 0005 → material document posted, MB51 shows reason 0005, FI: Dr 52000000 / Cr 13100000.</li>
+    </ol>
+
+    <h3>3A.6 Analysis queries (SE16N)</h3>
+    <table>
+      <thead><tr><th>Question</th><th>Table</th><th>Selection fields</th><th>What you learn</th></tr></thead>
+      <tbody>
+        <tr><td>Which open reservation items cannot be issued yet?</td><td><code>RESB</code></td><td><code>WERKS</code> = 1000, <code>XWAOK</code> = blank, <code>XLOEK</code> = blank, <code>KZEAR</code> = blank</td><td>Items still outside the movement window or never released; candidates for MBVR or user follow-up.</td></tr>
+        <tr><td>Which old reservations are still open?</td><td><code>RESB</code></td><td><code>WERKS</code> = 1000, <code>BDTER</code> less than today minus 30 days, <code>XLOEK</code> = blank</td><td>Whether the MBVR job is running and the retention period is effective.</td></tr>
+        <tr><td>Which reasons are valid for scrapping?</td><td><code>T157D</code> (+ <code>T157E</code> for texts)</td><td><code>BWART</code> = 551, 553, 555</td><td>Whether all scrap movement types have the same reason list.</td></tr>
+        <tr><td>Which movement types post to the scrap modifier?</td><td><code>T156X</code></td><td><code>KOMOK</code> = VNG</td><td>All movement types (including Z copies) whose GBB line goes to the VNG account.</td></tr>
+        <tr><td>Why was material scrapped last month?</td><td><code>MATDOC</code></td><td><code>BWART</code> = 551, <code>WERKS</code> = 1000, posting date range</td><td><code>GRUND</code>, <code>KOSTL</code>, quantity and material per scrap line, input for a scrap-by-reason report.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>SAP S/4HANA UI Navigation</h2>
+
+    <h3>4.1 Create a reservation</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI T-code</td><td><span class="tcode">MB21</span></td></tr>
+        <tr><td>Fiori</td><td>Use the SAP GUI for HTML tile for MB21 if published in your launchpad catalog (app availability for reservations varies by release; confirm in the Fiori apps library for your version)</td></tr>
+        <tr><td>Menu path</td><td>SAP Menu → Logistics → Materials Management → Inventory Management → Reservation → Create</td></tr>
+        <tr><td>Screens</td><td>Initial screen (base date, movement type, plant) → header with account assignment → item overview</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Field</th><th>Example value</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Base date</td><td>02.12.2026</td><td>Default requirement date for all items</td></tr>
+        <tr><td>Movement type</td><td>201</td><td>Planned movement (GI to cost center)</td></tr>
+        <tr><td>Plant</td><td>1000</td><td>Issuing plant</td></tr>
+        <tr><td>Cost center</td><td>CC1000</td><td>Receiver of the cost (copied to the issue)</td></tr>
+        <tr><td>G/L account</td><td>Proposed from OBYC (GBB-VBR) for valuated materials</td><td>Consumption account</td></tr>
+        <tr><td>Material</td><td>SPR01</td><td>Bearing</td></tr>
+        <tr><td>Quantity / unit</td><td>4 EA</td><td>Requested quantity</td></tr>
+        <tr><td>Storage location</td><td>SP01</td><td>Where the material will be issued from</td></tr>
+        <tr><td>Requirement date</td><td>02.12.2026</td><td>MRP requirement date</td></tr>
+        <tr><td>Movement allowed</td><td>Ticked (within days-for-movement window)</td><td>Allows MIGO issue</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> Enter <span class="tcode">MB21</span>.</li>
+      <li><strong>Org data</strong> Enter base date 02.12.2026, movement type 201, plant 1000. Press Enter.</li>
+      <li><strong>Fields</strong> Enter cost center CC1000; item: SPR01, 4 EA, storage location SP01. Check the "Movement allowed" indicator in item detail.</li>
+      <li><strong>Save</strong> Save. The system issues reservation 0000012345.</li>
+      <li><strong>Verify</strong> <span class="tcode">MB23</span> display, or <span class="tcode">MB24</span> for SPR01 / plant 1000; <span class="tcode">MD04</span> shows the reservation as a requirement.</li>
+    </ol>
+
+    <h3>4.2 Change, display and list reservations</h3>
+    <table>
+      <thead><tr><th>T-code</th><th>Activity</th><th>Typical use</th></tr></thead>
+      <tbody>
+        <tr><td><span class="tcode">MB22</span></td><td>Change reservation</td><td>Change quantity/date, set final issue or deletion indicator, add items</td></tr>
+        <tr><td><span class="tcode">MB23</span></td><td>Display reservation</td><td>Check status, quantity withdrawn</td></tr>
+        <tr><td><span class="tcode">MB24</span></td><td>Reservation list by material</td><td>Stores: what is reserved for a material/plant/storage location</td></tr>
+        <tr><td><span class="tcode">MB25</span></td><td>Reservation list by account assignment</td><td>Cost center owners / planners: all reservations for CC1000 or an order</td></tr>
+        <tr><td><span class="tcode">MBVR</span></td><td>Reservation management program</td><td>Housekeeping job (movement allowed, deletion)</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">MB22</span>.</li>
+      <li><strong>Org data</strong> Enter reservation 0000012345.</li>
+      <li><strong>Fields</strong> Change quantity to 5 EA, or tick <strong>Final issue</strong> if no more material is needed, or <strong>Deletion indicator</strong> if cancelled.</li>
+      <li><strong>Save</strong> Save.</li>
+      <li><strong>Verify</strong> MB23 shows the change; MD04 no longer shows a deleted/finally issued item.</li>
+    </ol>
+
+    <h3>4.3 Goods issue against a reservation</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI T-code</td><td><span class="tcode">MIGO</span>: action <strong>Goods Issue</strong>, reference <strong>Reservation</strong></td></tr>
+        <tr><td>Fiori</td><td>"Post Goods Movement" (MIGO tile)</td></tr>
+        <tr><td>Launchpad</td><td>Inventory Management → Post Goods Movement</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">MIGO</span> → A07 Goods Issue → R09 Reservation.</li>
+      <li><strong>Org data</strong> Enter reservation 0000012345; the movement type (201) and cost center are copied.</li>
+      <li><strong>Fields</strong> Check quantity (4 EA), storage location SP01; tick <strong>Item OK</strong>.</li>
+      <li><strong>Post</strong> Check, then Post. Material document 5000000201 (example number).</li>
+      <li><strong>Verify</strong> MB23 shows quantity withdrawn = 4 and final issue set (if full quantity); FI document Dr 51400000 (CC1000) / Cr 13400000 (example accounts).</li>
+    </ol>
+
+    <h3>4.4 Post scrapping</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI T-code</td><td><span class="tcode">MIGO</span>: Goods Issue → Other → movement type 551 (553 / 555)</td></tr>
+        <tr><td>Fiori</td><td>"Post Goods Movement"</td></tr>
+        <tr><td>Screen/tab</td><td>Material, Quantity, Where (movement type, plant, storage location, reason for movement), Account assignment (cost center), Batch tab for batch materials</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Field</th><th>Value</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Movement type</td><td>551</td><td>Scrap from unrestricted (553 from QI, 555 from blocked)</td></tr>
+        <tr><td>Material</td><td>RAW001</td><td>Steel sheet</td></tr>
+        <tr><td>Quantity</td><td>50 KG</td><td>Scrap quantity</td></tr>
+        <tr><td>Plant / storage location</td><td>1000 / RM01</td><td>From where</td></tr>
+        <tr><td>Reason for movement</td><td>0001 Damaged in storage</td><td>Audit reason, reportable in MB51</td></tr>
+        <tr><td>Cost center</td><td>CC1000</td><td>Receiver of scrap cost</td></tr>
+        <tr><td>Text / header text</td><td>Approval memo SCR-2026-11</td><td>Reference to approval</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">MIGO</span> → Goods Issue → Other, movement type 551.</li>
+      <li><strong>Org data</strong> Plant 1000, storage location RM01.</li>
+      <li><strong>Fields</strong> Material RAW001, 50 KG, reason 0001, cost center CC1000, batch if relevant.</li>
+      <li><strong>Post</strong> Check, Post. Material document 5000000105 (example).</li>
+      <li><strong>Verify</strong> MMBE: stock reduced by 50 KG. Doc. info → FI document: Dr 52000000 (CC1000) / Cr 13100000.</li>
+    </ol>
+    <div class="callout info"><span class="c-title">Alternative navigation</span>Scrap from QI can be posted directly in the QM usage decision (<span class="tcode">QA11</span>, stock posting tab "To scrap" → 553). Expired batch stock is typically first moved to blocked (344) and then scrapped with 555 once approved.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>End-to-End Business Process</h2>
+
+    <h3>5.1 Reservation process</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Need identified by maintenance"] --> B["Create reservation MB21"]
+  B --> C["MRP sees requirement (MD04)"]
+  C --> D{"Stock available?"}
+  D -->|No| E["PR / PO / GR"]
+  E --> F
+  D -->|Yes| F["Movement allowed set (MBVR or default)"]
+  F --> G["Stores lists due items (MB24 / MB25)"]
+  G --> H["Issue in MIGO against reservation"]
+  H --> I["Final issue set, cost on CC1000"]
+  I --> J["Old items cleaned by MBVR"]
+</pre>
+      <div class="diagram-caption">Figure 3: Reservation life cycle.</div>
+    </div>
+
+    <table>
+      <thead><tr><th>Step</th><th>Business activity</th><th>T-code</th><th>Responsible department</th><th>Document generated</th><th>Next activity</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Create reservation</td><td><span class="tcode">MB21</span></td><td>Maintenance planner / requester</td><td>Reservation 0000012345</td><td>MRP run</td></tr>
+        <tr><td>2</td><td>Plan coverage</td><td><span class="tcode">MD01N</span> / <span class="tcode">MD04</span></td><td>MRP controller</td><td>Planned order / PR if short</td><td>Procure if needed</td></tr>
+        <tr><td>3</td><td>Review due reservations</td><td><span class="tcode">MB24</span> / <span class="tcode">MB25</span></td><td>Stores</td><td>List (no document)</td><td>Pick material</td></tr>
+        <tr><td>4</td><td>Issue against reservation</td><td><span class="tcode">MIGO</span> 201</td><td>Stores</td><td>Material doc + FI doc</td><td>Confirm final issue</td></tr>
+        <tr><td>5</td><td>Close / clean</td><td><span class="tcode">MB22</span> / <span class="tcode">MBVR</span></td><td>Planner / system job</td><td>Updated reservation</td><td>Cost review</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 Scrapping process</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Damage, expiry or obsolescence found"] --> B["Move to blocked stock (344)"]
+  B --> C["Scrap approval by stores and finance"]
+  C --> D{"Stock type?"}
+  D -->|Unrestricted| E["MIGO 551"]
+  D -->|Quality inspection| F["MIGO 553 or QA11"]
+  D -->|Blocked| G["MIGO 555"]
+  E --> H["Dr scrap expense, Cr inventory"]
+  F --> H
+  G --> H
+  H --> I["Physical disposal and scrap sale"]
+  I --> J["Monthly scrap report MB51"]
+</pre>
+      <div class="diagram-caption">Figure 4: Controlled scrapping with approval.</div>
+    </div>
+
+    <table>
+      <thead><tr><th>Step</th><th>Business activity</th><th>T-code</th><th>Responsible department</th><th>Document generated</th><th>Next activity</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Identify unusable stock (count, QM, shelf life)</td><td><span class="tcode">MB5M</span>, <span class="tcode">MI01</span>, QM</td><td>Stores / QM</td><td>Report</td><td>Block stock</td></tr>
+        <tr><td>2</td><td>Block stock</td><td><span class="tcode">MIGO</span> 344</td><td>Stores</td><td>Material doc (no FI doc)</td><td>Approval</td></tr>
+        <tr><td>3</td><td>Approve write-off</td><td>Workflow / email per policy</td><td>Plant head, finance</td><td>Approval memo</td><td>Post scrap</td></tr>
+        <tr><td>4</td><td>Post scrap</td><td><span class="tcode">MIGO</span> 555 (551/553)</td><td>Stores</td><td>Material doc + FI doc</td><td>Disposal</td></tr>
+        <tr><td>5</td><td>Dispose / sell scrap</td><td>SD scrap sale (separate process) or external disposal</td><td>Stores / sales</td><td>Disposal certificate / invoice</td><td>Reporting</td></tr>
+        <tr><td>6</td><td>Report scrap by reason</td><td><span class="tcode">MB51</span>, <span class="tcode">KSB1</span></td><td>Controlling</td><td>Report</td><td>Corrective action</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-Time Industry Scenario</h2>
+
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Company / CoCd</div><div class="v">ABC Manufacturing · 1000</div></div>
+      <div class="data-card"><div class="k">Plant</div><div class="v">1000 Pune</div></div>
+      <div class="data-card"><div class="k">Storage locations</div><div class="v">SP01 Spares · RM01 Raw · QI01 Quality</div></div>
+      <div class="data-card"><div class="k">Materials</div><div class="v">SPR01 Bearing (ERSA) · RAW001 Steel (ROH, 3000)</div></div>
+      <div class="data-card"><div class="k">Cost center</div><div class="v">CC1000 Production</div></div>
+      <div class="data-card"><div class="k">Reservation</div><div class="v">0000012345</div></div>
+      <div class="data-card"><div class="k">Prices</div><div class="v">SPR01 MAP 500 · RAW001 MAP 100</div></div>
+      <div class="data-card"><div class="k">Scrap reason</div><div class="v">0001 Damaged · 0002 Expired</div></div>
+    </div>
+
+    <h3>1. Business requirement</h3>
+    <p>(a) Maintenance must request spares in advance; stores may issue only within 7 days of the requirement date; reservations older than 30 days should disappear from MRP. (b) Scrapping must always carry a reason and a cost center, must be visible separately from consumption, and expired batches must be blocked before being scrapped.</p>
+
+    <h3>2. What procurement and stores do</h3>
+    <p>Planners create reservations; MRP raises PRs for shortages; buyers convert to POs. Stores issues against reservations, blocks damaged/expired stock, and posts scrap after approval.</p>
+
+    <h3>3. What the consultant configures</h3>
+    <table>
+      <thead><tr><th>Setting</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Reservation default values plant 1000</td><td>Retention 30 days, days for movement 7</td></tr>
+        <tr><td>Background job</td><td>MBVR / RM07RVER daily for plant 1000 and 1100</td></tr>
+        <tr><td>OMBS reasons 551, 553, 555</td><td>0001 Damaged, 0002 Expired, 0003 Obsolete; field mandatory</td></tr>
+        <tr><td>OMJJ field selection 551/555</td><td>Cost center required</td></tr>
+        <tr><td>OBYC GBB-VNG</td><td>3000 → 52000000; 3040 → 52010000 (example)</td></tr>
+        <tr><td>OKB9</td><td>52000000 → CC1000 (for QM usage decision 553)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>4. How the end user executes</h3>
+    <ol class="steps">
+      <li><strong>Reservation</strong> Planner: MB21, 201, plant 1000, CC1000, SPR01 4 EA, SP01, requirement date 02.12.2026 → reservation 0000012345.</li>
+      <li><strong>Issue</strong> On 01.12.2026, storekeeper: MIGO → Goods Issue → Reservation 0000012345 → post. Material doc 5000000201.</li>
+      <li><strong>Block</strong> Cycle count finds 50 KG RAW001 rusted: MIGO 344 RM01 unrestricted → blocked. Material doc 5000000202.</li>
+      <li><strong>Scrap</strong> After approval: MIGO 555, 50 KG, reason 0001, CC1000. Material doc 5000000203.</li>
+    </ol>
+
+    <h3>5. Expected documents and accounting entries</h3>
+    <table>
+      <thead><tr><th>Document</th><th>Number (example)</th><th>FI impact</th></tr></thead>
+      <tbody>
+        <tr><td>Reservation</td><td>0000012345</td><td>None</td></tr>
+        <tr><td>GI against reservation (201)</td><td>5000000201</td><td>Yes</td></tr>
+        <tr><td>Transfer to blocked (344)</td><td>5000000202</td><td>None (same valuation area, stock type change)</td></tr>
+        <tr><td>Scrap from blocked (555)</td><td>5000000203</td><td>Yes</td></tr>
+      </tbody>
+    </table>
+
+    <h4>GI 201 against reservation: 4 EA SPR01 at MAP 500</h4>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>Key</th><th>G/L (example)</th><th>Amount INR</th><th>CO</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>GBB-VBR</td><td>51400000 Consumption spares</td><td>2,000</td><td>CC1000</td></tr>
+        <tr><td>Cr</td><td>BSX</td><td>13400000 Inventory spares</td><td>2,000</td><td></td></tr>
+      </tbody>
+    </table>
+
+    <h4>Scrap 555: 50 KG RAW001 at MAP 100</h4>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>Key</th><th>G/L (example)</th><th>Amount INR</th><th>CO</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>GBB-VNG</td><td>52000000 Scrap expense</td><td>5,000</td><td>CC1000</td></tr>
+        <tr><td>Cr</td><td>BSX</td><td>13100000 Inventory raw material</td><td>5,000</td><td></td></tr>
+      </tbody>
+    </table>
+    <p>The scrap is valued at the current moving average price (or standard price for S-price materials). Any money later received from selling the scrap is a separate SD/FI process; it does not reverse the 555.</p>
+
+    <h3>6. How to validate</h3>
+    <ol class="steps">
+      <li><strong>Reservation</strong> MB23: withdrawn quantity 4, final issue set. MD04: requirement gone.</li>
+      <li><strong>Stock</strong> MMBE: SPR01 reduced by 4; RAW001 blocked stock moved and then reduced by 50.</li>
+      <li><strong>Movement report</strong> MB51 for movement types 551–556 with layout showing reason for movement and cost center.</li>
+      <li><strong>Cost</strong> KSB1 / Fiori "Cost Centers - Actuals" for CC1000: 2,000 on 51400000 and 5,000 on 52000000.</li>
+      <li><strong>Negative test</strong> Try 555 without reason or cost center → error. Try MIGO against a reservation item due in 20 days → item not allowed for movement.</li>
+    </ol>
+
+    <h3>Batch / expired stock scrap (variant)</h3>
+    <p>For batch-managed material with shelf-life data, stores runs <span class="tcode">MB5M</span> (BBD/production date list) to find expired batches, moves them to blocked with 344 (or changes batch status to restricted where batch status management is used), obtains approval and posts 555 with reason 0002 Expired, entering the batch number on the Batch tab. The batch number appears in the material document, giving traceability of what was destroyed.</p>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Integration with Other SAP Modules</h2>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  PM["PM / PP orders"] --> RES["Reservations RESB"]
+  MB21["Manual MB21"] --> RES
+  RES --> MRP["MRP requirements"]
+  RES --> GI["MIGO issue 201 / 261"]
+  QM["QM usage decision"] --> SCR["Scrap 553"]
+  MIGO["MIGO 551 / 555"] --> SCR2["Scrap posting"]
+  GI --> FI["FI journal entry"]
+  SCR --> FI
+  SCR2 --> FI
+  FI --> CO["CO cost center / order"]
+</pre>
+      <div class="diagram-caption">Figure 5: Integration of reservations and scrapping.</div>
+    </div>
+    <table>
+      <thead><tr><th>Module</th><th>Trigger</th><th>SAP activity</th><th>Accounting / document impact</th><th>Business result</th></tr></thead>
+      <tbody>
+        <tr><td>PP</td><td>Production order release</td><td>Automatic reservations for components; 261 issue</td><td>Dr consumption (order) / Cr inventory</td><td>Order actual material cost</td></tr>
+        <tr><td>PM</td><td>Maintenance order with stock components</td><td>Automatic reservation; 261 issue</td><td>Dr consumption (maintenance order)</td><td>Maintenance cost per equipment</td></tr>
+        <tr><td>PS</td><td>Network / WBS components</td><td>Reservation; 221 / 281 issue</td><td>Cost on WBS / network</td><td>Project cost</td></tr>
+        <tr><td>MRP</td><td>Open reservation</td><td>Requirement in MD04</td><td>None</td><td>Material procured in time</td></tr>
+        <tr><td>QM</td><td>Usage decision "scrap"</td><td>553 from QI</td><td>Dr scrap expense / Cr inventory</td><td>Quality cost visibility</td></tr>
+        <tr><td>FI / CO</td><td>551/553/555 posting</td><td>GBB-VNG lookup</td><td>Journal entry with cost center in ACDOCA</td><td>Scrap reported by cost center and reason</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Error Handling &amp; Troubleshooting</h2>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Issue or scrap fails"] --> B{"Stock shortage message?"}
+  B -->|Yes| C["Check MMBE stock type and batch"]
+  B -->|No| D{"Account or CO message?"}
+  D -->|Account| E["Check OBYC GBB-VNG / VBR"]
+  D -->|CO| F["Enter cost center or OKB9"]
+  D -->|Neither| G{"Reservation item not proposed?"}
+  G -->|Yes| H["Check movement allowed, final issue, deletion"]
+  G -->|No| I["Check period and reason field"]
+</pre>
+      <div class="diagram-caption">Figure 6: Troubleshooting decision tree.</div>
+    </div>
+
+    <h3>Error 1: Deficit of stock</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Deficit of SL Unrestricted-use 50 KG : RAW001 1000 RM01</td></tr>
+        <tr><td>Message number</td><td>M7 021</td></tr>
+        <tr><td>Category</td><td><span class="badge enduser">Transaction data</span></td></tr>
+        <tr><td>Root cause</td><td>User posted 551 (from unrestricted) but the damaged stock had already been moved to blocked with 344.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why deficit? No unrestricted stock. → Why? Stock is in blocked. → Why? 344 was posted earlier. → Why? User did not know which scrap movement fits which stock type. → Why? No work instruction mapping 551/553/555 to stock types.</td></tr>
+        <tr><td>Resolution</td><td>Use 555 (scrap from blocked) instead of 551.</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">MMBE</span>, <span class="tcode">MIGO</span></td></tr>
+        <tr><td>Validation</td><td>555 posts; MMBE blocked stock reduced.</td></tr>
+        <tr><td>Prevention</td><td>Work instruction: 551 unrestricted, 553 QI, 555 blocked. Never allow negative stock to "fix" this.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 2: Account determination for scrap not possible</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Account determination for entry YCOA GBB 0001 VNG 3040 not possible</td></tr>
+        <tr><td>Message number</td><td>M8 147</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>OBYC GBB-VNG maintained for valuation class 3000 only; spares (3040) never scrapped in testing.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why fail? No VNG entry for 3040. → Why? Only raw material scrap tested. → Why? Test plan built per process, not per valuation class. → Why? Spares added to scope late. → Why? No OMWB simulation after scope change.</td></tr>
+        <tr><td>Resolution</td><td>Maintain GBB 0001 VNG 3040 → 52010000 (agreed with finance), transport.</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OBYC</span>, <span class="tcode">OMWB</span></td></tr>
+        <tr><td>Validation</td><td>OMWB simulation for 551 with SPR01; repost.</td></tr>
+        <tr><td>Prevention</td><td>Simulate every valuation class for 551/553/555.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 3: CO object missing</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Account 52000000 requires an assignment to a CO object</td></tr>
+        <tr><td>Message number</td><td>KI 235</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span> / <span class="badge enduser">Transaction data</span></td></tr>
+        <tr><td>Root cause</td><td>Scrap from QM usage decision (553) has no cost center input and there is no OKB9 default.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why fail? No CO object. → Why? UD screen does not ask for cost center. → Why? OKB9 not maintained. → Why? QM scrap not in CO design. → Why? QM and CO teams did not test together.</td></tr>
+        <tr><td>Resolution</td><td>Maintain OKB9 for 52000000 (company code 1000, optionally per plant) → CC1000 or a QM cost center. Business impact: all such scrap lands on that cost center.</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OKB9</span>, <span class="tcode">QA11</span></td></tr>
+        <tr><td>Validation</td><td>Repeat usage decision; CO line shows the default cost center.</td></tr>
+        <tr><td>Prevention</td><td>Integration test QM → MM → CO.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 4: Reason for movement missing</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>MIGO marks the "Reason for Movement" field as required and refuses to post until it is filled (exact text varies by release)</td></tr>
+        <tr><td>Message number</td><td>Check the message long text in your system</td></tr>
+        <tr><td>Category</td><td><span class="badge enduser">Transaction data</span></td></tr>
+        <tr><td>Root cause</td><td>OMBS sets the reason field mandatory for 551; user left it blank.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why blocked? Reason mandatory. → Why? Audit policy. → Why blank? User unaware of codes. → Why? Codes not in training material. → Why? Late configuration change not communicated.</td></tr>
+        <tr><td>Resolution</td><td>Enter the correct reason (F4 lists codes for that movement type).</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">MIGO</span>, <span class="tcode">OMBS</span></td></tr>
+        <tr><td>Validation</td><td>Posting succeeds; MB51 shows the reason.</td></tr>
+        <tr><td>Prevention</td><td>Training card with reason codes; keep code list short and meaningful.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 5: Reservation item not available for issue</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>MIGO does not propose the reservation item, or reports that the item is not allowed for goods movement / is already finally issued or deleted (text varies by release)</td></tr>
+        <tr><td>Message number</td><td>Check the message long text in your system (inventory management messages are in class M7)</td></tr>
+        <tr><td>Category</td><td><span class="badge enduser">Transaction data</span> / <span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>"Movement allowed" not set because the requirement date is beyond the days-for-movement window and MBVR has not run; or the item has final issue / deletion flag.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why not proposed? Movement allowed off. → Why? Requirement date 20 days ahead. → Why? Planner entered a far date. → Why? No guidance on dates. → Why? Days-for-movement rule not explained to planners.</td></tr>
+        <tr><td>Resolution</td><td>If the early issue is genuinely approved, set "Movement allowed" in MB22; otherwise wait. If final issue was set by mistake, remove it in MB22.</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">MB22</span>, <span class="tcode">MB23</span>, <span class="tcode">MBVR</span></td></tr>
+        <tr><td>Validation</td><td>MIGO proposes the item.</td></tr>
+        <tr><td>Prevention</td><td>Schedule MBVR daily; train planners on requirement dates.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 6: Posting period closed</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Posting only possible in periods 2026/08 and 2026/07 in company code 1000</td></tr>
+        <tr><td>Message number</td><td>M7 053</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span> (period control)</td></tr>
+        <tr><td>Root cause</td><td>User back-dated the scrap to last month after MM period was moved forward.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why fail? Period closed. → Why back-dated? Damage happened last month. → Why late posting? Approval took weeks. → Why? No SLA for scrap approval. → Why? Process not defined.</td></tr>
+        <tr><td>Resolution</td><td>Post in the current period with reference text; do not reopen MM periods casually (business impact: it affects closed financial periods and valuation).</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">MMRV</span> (display), <span class="tcode">MIGO</span></td></tr>
+        <tr><td>Validation</td><td>Posting in current period succeeds.</td></tr>
+        <tr><td>Prevention</td><td>Approval SLA within the month.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>Consultant-Level Knowledge</h2>
+
+    <h3>Responsibilities</h3>
+    <ul>
+      <li>Design the request-to-issue process (manual reservations vs orders), default values and housekeeping job.</li>
+      <li>Design scrap control: movement types per stock type, reason codes, mandatory cost center, account mapping, approval steps.</li>
+      <li>Provide reports (MB24/MB25, MB51 scrap layouts) and train stores.</li>
+    </ul>
+
+    <h3>Questions to ask the client</h3>
+    <ol>
+      <li>Who requests material from stores today, and is approval needed before issue?</li>
+      <li>How many days before need may stores issue? How long should unused reservations stay open?</li>
+      <li>Should reservations reduce availability for other users (ATP checking rule)?</li>
+      <li>What are the typical scrap reasons, and which must be reported separately?</li>
+      <li>Who approves scrapping and up to which value? Is a system workflow needed?</li>
+      <li>Which cost center bears scrap: the causing department or a central one?</li>
+      <li>Is scrap sold? Should scrap sales revenue be tracked against scrap write-offs?</li>
+      <li>Are batches and shelf life used? How is expired stock identified today?</li>
+    </ol>
+
+    <h3>AS-IS vs TO-BE</h3>
+    <table>
+      <thead><tr><th>Area</th><th>AS-IS</th><th>TO-BE</th></tr></thead>
+      <tbody>
+        <tr><td>Material request</td><td>Paper indent slip</td><td>MB21 reservation with cost center; MIGO issue by reference</td></tr>
+        <tr><td>Visibility</td><td>Stores unaware of future needs</td><td>MB24/MB25 daily list; MRP covers reservations</td></tr>
+        <tr><td>Scrap</td><td>Adjusted during annual count as "loss"</td><td>551/553/555 with reason and cost center, separate G/L</td></tr>
+        <tr><td>Expired stock</td><td>Found by chance</td><td>MB5M review monthly, block with 344, scrap with 555</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Fit-gap</h3>
+    <table>
+      <thead><tr><th>Requirement</th><th>Fit / Gap</th><th>Solution</th></tr></thead>
+      <tbody>
+        <tr><td>Reservation with cost center</td><td>Fit</td><td>MB21 movement type 201</td></tr>
+        <tr><td>Approval of reservations before issue</td><td>Partial</td><td>Use "movement allowed" control, or authorization; a formal approval workflow is a gap (custom workflow or a separate request app)</td></tr>
+        <tr><td>Scrap reason mandatory</td><td>Fit</td><td>OMBS</td></tr>
+        <tr><td>Value-based scrap approval</td><td>Gap</td><td>Custom workflow / BAdI check in MIGO, or manual approval memo referenced in header text</td></tr>
+        <tr><td>Monthly scrap report by reason and value</td><td>Fit</td><td>MB51 layout or CDS-based analytical app; custom report only if format is special</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Configuration documentation and FS</h3>
+    <p>Document default values per plant, reason codes per movement type, field selection, OBYC VNG entries and OKB9 defaults. A functional specification is typically needed for: (W) a scrap approval workflow, (E) a MIGO check (BAdI) blocking scrap above a value without approval, (R) a scrap register in a legal format, (F) a printed material requisition / scrap note form.</p>
+
+    <h3>Test cases</h3>
+    <table>
+      <thead><tr><th>ID</th><th>Test</th><th>Expected result</th></tr></thead>
+      <tbody>
+        <tr><td>RS-01</td><td>MB21 201 with requirement date in 3 days</td><td>Movement allowed set automatically</td></tr>
+        <tr><td>RS-02</td><td>MB21 with requirement date in 20 days</td><td>Movement allowed not set</td></tr>
+        <tr><td>RS-03</td><td>MIGO issue against reservation full quantity</td><td>Final issue set; cost on CC1000</td></tr>
+        <tr><td>RS-04</td><td>MBVR run after retention period</td><td>Old items flagged for deletion</td></tr>
+        <tr><td>RS-05</td><td>551 without reason</td><td>Error, not posted</td></tr>
+        <tr><td>RS-06</td><td>551 with reason and CC1000</td><td>Dr 52000000 / Cr 13100000</td></tr>
+        <tr><td>RS-07</td><td>555 expired batch</td><td>Batch stock reduced; batch visible in MB51</td></tr>
+        <tr><td>RS-08</td><td>553 via QA11</td><td>Cost center from OKB9</td></tr>
+        <tr><td>RS-09</td><td>552 reversal</td><td>Stock and value restored; FI reversal</td></tr>
+      </tbody>
+    </table>
+
+    <h3>UAT, transports, cutover and support</h3>
+    <ul>
+      <li><strong>UAT:</strong> stores and finance execute real cases; typical defects: missing reason codes for 553/555, cost center not mandatory, wrong scrap account for spares.</li>
+      <li><strong>Transports:</strong> default values, OMBS, OMJJ field selection and OBYC travel as customizing. MBVR background job is set up per system (not transported).</li>
+      <li><strong>Cutover:</strong> open legacy indents are recreated as reservations (manual or via migration tooling) only if still valid; avoid loading years of old requests.</li>
+      <li><strong>Production support:</strong> "cannot issue against reservation" (movement allowed / final issue), "scrap posted to wrong cost center" (reverse with 552 and repost), MRP showing stale requirements (MBVR job not running).</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Practical Assessment</h2>
+
+    <h3>Beginner</h3>
+    <details class="qa"><summary>B1. What is a reservation and does it create an accounting entry?</summary><div class="answer"><p>A request to keep material ready for a future issue to a receiver. It creates no material movement and no accounting entry; it is a requirement for MRP and may affect availability.</p></div></details>
+    <details class="qa"><summary>B2. Name the T-codes for creating, changing and displaying reservations, and the two list reports.</summary><div class="answer"><p>MB21 create, MB22 change, MB23 display, MB24 list by material, MB25 list by account assignment.</p></div></details>
+    <details class="qa"><summary>B3. Which movement types scrap from unrestricted, quality inspection and blocked stock?</summary><div class="answer"><p>551, 553, 555 (reversals 552, 554, 556).</p></div></details>
+    <details class="qa"><summary>B4. What is the accounting entry for scrapping?</summary><div class="answer"><p>Dr scrap expense (GBB-VNG) with cost center / Cr inventory (BSX), at the material's current valuation price.</p></div></details>
+    <details class="qa"><summary>B5. Where are reasons for movement configured?</summary><div class="answer"><p>OMBS: Record Reason for Goods Movements, per movement type, including whether the field is mandatory.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>S1. Stores issues material weeks before it is needed. How can SAP prevent this?</summary><div class="answer"><p>Use the "days for movement" default per plant so "movement allowed" is set only shortly before the requirement date, and run MBVR daily. Issues against reservations are then only possible within the window.</p></div></details>
+    <details class="qa"><summary>S2. MRP keeps planning for reservations created 6 months ago that nobody needs. Solution?</summary><div class="answer"><p>Set a retention period in the reservation default values and schedule MBVR (RM07RVER) to flag old items for deletion; clean existing ones via MB22 or the program.</p></div></details>
+    <details class="qa"><summary>S3. Expired batches must be scrapped only after QA approval. Design?</summary><div class="answer"><p>Identify with MB5M, move to blocked (344) so they cannot be used, approval by QA/finance, then 555 with reason "Expired" and batch number. Optionally batch status restricted.</p></div></details>
+    <details class="qa"><summary>S4. Scrap of spares must hit a different G/L than scrap of raw material. How?</summary><div class="answer"><p>Spares and raw materials have different valuation classes; maintain GBB-VNG separately for 3040 and 3000 in OBYC.</p></div></details>
+    <details class="qa"><summary>S5. A production order needs extra material beyond its components. Should stores use MB21?</summary><div class="answer"><p>Better to add the component in the production order (CO02), which updates the order reservation, and issue with 261. A separate MB21 for an order is possible but loses the link to the order's planned components.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>T1. MIGO 551 gives "Deficit of SL Unrestricted-use". Stock exists in MMBE. Why?</summary><div class="answer"><p>The stock is probably in blocked or QI, or in another storage location/batch. Use 555 or 553 accordingly, or the correct storage location/batch (message M7 021).</p></div></details>
+    <details class="qa"><summary>T2. QM usage decision to scrap fails with "requires an assignment to a CO object".</summary><div class="answer"><p>Maintain OKB9 default cost center for the scrap account (KI 235), after agreeing the cost center with controlling.</p></div></details>
+    <details class="qa"><summary>T3. The reservation item does not appear in MIGO.</summary><div class="answer"><p>Check movement allowed, final issue and deletion indicators in MB23, plant/storage location, and whether the requirement date is within the days-for-movement window.</p></div></details>
+
+    <h3>Configuration</h3>
+    <details class="qa"><summary>C1. Which settings do you maintain per plant for reservations?</summary><div class="answer"><p>In "Define Default Values" under Inventory Management → Reservation: retention period in days, days for movement, and the movement allowed default.</p></div></details>
+    <details class="qa"><summary>C2. How do you make cost center and reason mandatory for scrapping?</summary><div class="answer"><p>Field selection of movement type 551/553/555 in OMJJ (cost center required) and reason control "+" (mandatory) in OMBS. Also check the FI field status of the scrap account.</p></div></details>
+
+    <h3>Real-time client scenario</h3>
+    <details class="qa"><summary>R1. The CFO complains that scrap is high but nobody knows why or who caused it. What do you propose?</summary><div class="answer"><p>1) Separate scrap from consumption via GBB-VNG accounts. 2) Mandatory reason codes (damage in storage, transit damage, expiry, obsolescence, quality reject). 3) Mandatory cost center for manual scrap; OKB9 default only for QM scrap. 4) Block first (344), approve, then 555. 5) Monthly MB51 / cost center report by reason and value, plus MB5M for upcoming expiries. 6) Optional workflow for value-based approval. Result: transparent scrap cost with accountability.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">C-C-D-M-A</div>
+      <p><strong>MB21 to MB25 = "Create, Change, Display, Material list, Account-assignment list".</strong></p>
+      <p><strong>Scrap trick:</strong> 55<em>1</em> = number <em>1</em> stock (unrestricted); 55<em>3</em> = Quality (third stock type you learn); 55<em>5</em> = blocked (last stop before the bin). Odd = post, even = reverse.</p>
+      <p><strong>One-line trick:</strong> "Reserve with 2xx/3xx, scrap with 55x, and every scrap needs a <em>why</em> (reason) and a <em>who</em> (cost center)."</p>
+      <p><strong>Analogy:</strong> Reservation = restaurant booking (no food served, table held). Scrap = throwing out spoiled food (cost written off to the kitchen that spoiled it).</p>
+      <div class="flow-line"><span>MB21</span><i>→</i><span>MRP</span><i>→</i><span>MB24/25</span><i>→</i><span>MIGO issue</span><i>→</i><span>MBVR cleanup</span></div>
+      <div class="flow-line"><span>Find</span><i>→</i><span>344 Block</span><i>→</i><span>Approve</span><i>→</i><span>555 Scrap</span><i>→</i><span>MB51 Report</span></div>
+    </div>
+    <table>
+      <thead><tr><th>T-code / Mvt</th><th>Remember as</th></tr></thead>
+      <tbody>
+        <tr><td><span class="tcode">MB21</span> / <span class="tcode">MB22</span> / <span class="tcode">MB23</span></td><td>Create / change / display reservation</td></tr>
+        <tr><td><span class="tcode">MB24</span> / <span class="tcode">MB25</span></td><td>List by material / by account assignment</td></tr>
+        <tr><td><span class="tcode">MBVR</span></td><td>Reservation housekeeping</td></tr>
+        <tr><td><span class="tcode">MIGO</span></td><td>Issue against reservation, scrap</td></tr>
+        <tr><td><span class="tcode">OMBS</span></td><td>Reasons for movement</td></tr>
+        <tr><td><span class="tcode">MB5M</span></td><td>Shelf-life (BBD) list</td></tr>
+        <tr><td>551 / 553 / 555</td><td>Scrap from unrestricted / QI / blocked</td></tr>
+        <tr><td>344 / 343</td><td>To blocked / from blocked</td></tr>
+        <tr><td>GBB-VNG</td><td>Scrap expense account key</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Reservation &amp; Scrapping — 3-minute revision</span><span>Topic 30</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Reservation = advance request for material (no FI). Scrap = write-off of unusable stock (551/553/555).</td></tr>
+          <tr><td>Business purpose</td><td>Plan issues, control stores, feed MRP; make scrap visible by reason and cost center.</td></tr>
+          <tr><td>Prerequisites</td><td>Material in plant/sloc, cost center, OBYC GBB-VBR/VNG, reason codes, open periods.</td></tr>
+          <tr><td>SPRO path</td><td>MM → Inventory Management and Physical Inventory → Reservation → Define Default Values; Movement Types → Record Reason for Goods Movements.</td></tr>
+          <tr><td>T-codes</td><td>MB21, MB22, MB23, MB24, MB25, MBVR, MIGO, OMBS, OMJJ, OBYC, OKB9, MB5M, MB51</td></tr>
+          <tr><td>Process flow</td><td>MB21 → MRP → MB24/25 → MIGO issue → final issue → MBVR. Find → 344 → approve → 555 → report.</td></tr>
+          <tr><td>Integration</td><td>PP/PM/PS automatic reservations; MRP; QM 553; FI/CO scrap expense on cost center.</td></tr>
+          <tr><td>Common errors</td><td>M7 021 deficit; M8 147 no VNG account; KI 235 CO object; reason missing; item not movement-allowed; M7 053 period.</td></tr>
+          <tr><td>Memory trick</td><td>C-C-D-M-A for MB21–25; 551/553/555 = unrestricted/QI/blocked.</td></tr>
+          <tr><td>Consultant tip</td><td>Make reason and cost center mandatory for scrap, schedule MBVR daily, and simulate GBB-VNG for every valuation class.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK YOUR UNDERSTANDING ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Self-Check</span>Check Your Understanding</h2>
+    <details class="qa"><summary>Q1. Does a reservation reduce stock in MMBE?</summary><div class="answer"><p>No. Stock is reduced only by the goods issue. The reservation shows as reserved quantity / requirement.</p></div></details>
+    <details class="qa"><summary>Q2. Which indicator must be set on a reservation item before MIGO can issue against it?</summary><div class="answer"><p>Movement allowed.</p></div></details>
+    <details class="qa"><summary>Q3. Which movement type scraps stock already moved to blocked?</summary><div class="answer"><p>555.</p></div></details>
+    <details class="qa"><summary>Q4. Which account modifier is used for scrapping?</summary><div class="answer"><p>VNG (GBB-VNG).</p></div></details>
+    <details class="qa"><summary>Q5. What does the retention period control?</summary><div class="answer"><p>How many days after the requirement date old reservation items can be flagged for deletion by the reservation management program.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Practical exercise</span>
+      <p><strong>Task:</strong> (1) Create a reservation with MB21: movement 201, plant 1000, cost center CC1000, SPR01 2 EA from SP01, requirement date in 2 days. (2) Issue it in MIGO by reference. (3) Move 5 KG RAW001 to blocked with 344, then scrap it with 555, reason 0001, cost center CC1000. (4) Display all documents in MB51.</p>
+      <p><strong>Expected result:</strong> Reservation shows final issue; FI document for 201: Dr consumption spares (CC1000) / Cr inventory spares; 344 has no FI document; 555 FI document Dr 52000000 (CC1000) / Cr 13100000 for 5 × MAP (example accounts). MB51 shows reason 0001 on the 555 line.</p>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

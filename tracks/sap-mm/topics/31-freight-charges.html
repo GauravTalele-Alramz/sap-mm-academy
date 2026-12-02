@@ -1,0 +1,954 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Freight Charges in PO · SAP MM Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-mm" data-topic="31-freight-charges.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 31 · Advanced</div>
+    <h1>Freight Charges in PO</h1>
+    <p>How to plan freight and other delivery costs in the purchase order, pay them to the material vendor or a separate freight vendor, and get the inventory value and accounting right.</p>
+    <div class="hero-chips"><span>ME21N</span><span>FRA1</span><span>FRB1</span><span>FRC1</span><span>M/06</span><span>M/08</span><span>MIGO</span><span>MIRO</span><span>OBYC FR1</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Business Understanding</h2>
+
+    <p>When ABC Manufacturing buys steel, the price of the steel is not the full cost. Someone has to transport it to Pune, and sometimes customs duty or insurance applies. These are <strong>delivery costs</strong>. Accounting standards (and good costing) say they are part of the cost of the inventory. SAP handles them in two ways:</p>
+    <div class="card-grid">
+      <div class="card"><h4>Planned delivery costs</h4><p>Known when the PO is created. Entered as condition types (FRA1, FRB1, FRC1, customs conditions) in the PO. Accrued at goods receipt into a freight clearing account and included in the stock value. Invoiced later by the material vendor or a separate freight vendor.</p></div>
+      <div class="card"><h4>Unplanned delivery costs</h4><p>Not known at PO time; they appear only on the invoice. Entered in MIRO (Details tab). Either distributed over the invoice items (into stock or price difference) or posted to a separate G/L account, depending on configuration.</p></div>
+    </div>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Planned freight = "we agreed INR 5,000 transport, put it in the PO". At GR, SAP adds 5,000 to the stock value and parks 5,000 in a freight clearing account until the transporter's bill arrives. Unplanned freight = "surprise, the bill has INR 800 freight we never discussed".</div>
+
+    <h3>Why companies use it</h3>
+    <ul>
+      <li><strong>True landed cost:</strong> inventory and moving average price include freight, so product costing and margins are correct.</li>
+      <li><strong>Accrual at GR:</strong> the freight liability is recognized when goods arrive, even if the transporter bills a month later.</li>
+      <li><strong>Separate payee:</strong> the freight vendor (e.g. 300002 Express Freight Co.) is paid separately from the material vendor (300000), but both are linked to one PO.</li>
+      <li><strong>Control:</strong> the freight invoice is checked against the planned amount, with tolerance limits, like any PO invoice.</li>
+    </ul>
+
+    <h3>Where it fits in Procure-to-Pay</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["PO with FRB1 freight"] --> B["GR (MIGO 101)"]
+  B --> C["Stock incl. freight"]
+  B --> D["Freight clearing FR1 credited"]
+  A --> E["Material invoice from 300000"]
+  A --> F["Freight invoice from 300002"]
+  F --> G["Freight clearing FR1 debited"]
+  E --> H["GR/IR WRX debited"]
+  G --> I["Payment to freight vendor"]
+  H --> J["Payment to material vendor"]
+</pre>
+      <div class="diagram-caption">Figure 1: One PO, two invoices, two payees.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Delivery costs</td><td>Costs to bring goods to the plant: freight, customs, insurance, handling.</td></tr>
+        <tr><td>Planned delivery costs</td><td>Delivery costs entered as conditions in the PO before GR.</td></tr>
+        <tr><td>Unplanned delivery costs</td><td>Delivery costs that appear only on the invoice (MIRO, Details tab).</td></tr>
+        <tr><td>FRA1</td><td>Standard condition type: freight as a <strong>percentage</strong> of item value.</td></tr>
+        <tr><td>FRB1</td><td>Standard condition type: freight as an <strong>absolute amount</strong> (fixed value) per item.</td></tr>
+        <tr><td>FRC1</td><td>Standard condition type: freight <strong>per quantity</strong> (e.g. INR 5 per KG).</td></tr>
+        <tr><td>Customs conditions</td><td>Standard customs duty conditions such as ZOA1 (percentage) and ZOB1 (value) in the standard schema; check your client's schema.</td></tr>
+        <tr><td>Condition category B</td><td>Marks a condition type as a delivery-cost condition, so it is treated as planned delivery cost (separate vendor possible, separate invoice line).</td></tr>
+        <tr><td>Accrual (accrual key)</td><td>The calculation schema column that tells SAP to post this condition's value to a clearing account at GR. The key (e.g. FR1) is also an OBYC transaction key.</td></tr>
+        <tr><td>FR1 / FR2 / FR3 / FR4</td><td>OBYC keys: freight clearing / freight provision / customs clearing / customs provision.</td></tr>
+        <tr><td>FRE</td><td>OBYC key "purchase freight account", used with purchase account management only.</td></tr>
+        <tr><td>UPF</td><td>OBYC key for unplanned delivery costs when they post to a separate G/L account.</td></tr>
+        <tr><td>Calculation schema</td><td>Purchasing pricing procedure (standard RM0000) that lists condition types in sequence (M/08).</td></tr>
+        <tr><td>Freight vendor</td><td>A different business partner (supplier) who is paid the delivery cost condition, entered in the condition details.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Real-world example</h3>
+    <p>PO 4500000101 to Steel Suppliers Ltd. (300000) for 1,000 KG RAW001 at INR 100/KG. Freight to Pune is arranged with Express Freight Co. (300002) at a fixed INR 5,000. The buyer adds FRB1 = 5,000 in the PO item conditions and enters vendor 300002 in the condition details. At GR, stock is valued at 105,000 (MAP 105/KG). Steel Suppliers invoices 100,000; Express Freight invoices 5,000 against the same PO.</p>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites &amp; Dependencies</h2>
+
+    <h3>Master data</h3>
+    <ul>
+      <li>Material vendor 300000 and freight vendor 300002 created as Business Partners with supplier role and purchasing data for purchasing org 1000 (the freight vendor needs at least company code data to receive invoices; purchasing data needed if it is to be proposed in conditions).</li>
+      <li>Material RAW001 with valuation class 3000 and price control (V or S) in Accounting 1.</li>
+      <li>Optional: purchasing info record (ME11) with freight condition, so it defaults into POs. Optional: condition records for freight by vendor/material if the business wants automatic freight.</li>
+    </ul>
+
+    <h3>Configuration</h3>
+    <ul>
+      <li>Delivery cost condition types (standard FRA1/FRB1/FRC1) with condition category B and accrual flag.</li>
+      <li>Condition types included in the calculation schema with an accrual key (standard schema RM0000).</li>
+      <li>OBYC: freight clearing account for FR1 (customs FR3 if used); PRD for S-price differences.</li>
+      <li>MIRO: treatment of unplanned delivery costs per company code; tolerance limits (OMR6).</li>
+      <li>Tax codes for freight (country-specific; in India, GST on goods transport agency services may be under reverse charge; tax configuration is owned by FI-Tax).</li>
+    </ul>
+
+    <h3>Related modules</h3>
+    <table>
+      <thead><tr><th>Module</th><th>Dependency</th></tr></thead>
+      <tbody>
+        <tr><td>FI-GL</td><td>Freight clearing account (balance sheet, open item managed, auto-post only recommended).</td></tr>
+        <tr><td>FI-AP</td><td>Freight vendor invoices and payments.</td></tr>
+        <tr><td>CO-PC / ML</td><td>Freight increases inventory value / MAP; for S-price, goes to PRD.</td></tr>
+        <tr><td>FI-Tax</td><td>Tax on freight; reverse-charge logic where applicable.</td></tr>
+        <tr><td>LE-TRA / TM</td><td>Large clients may plan freight in SAP Transportation Management instead of PO conditions (out of scope here).</td></tr>
+      </tbody>
+    </table>
+
+    <table>
+      <thead><tr><th>Item</th><th>T-code</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Freight vendor BP 300002</td><td><span class="tcode">BP</span></td><td><span class="badge mandatory">Mandatory</span> (if freight paid to a separate vendor)</td></tr>
+        <tr><td>Delivery cost condition types</td><td><span class="tcode">M/06</span></td><td><span class="badge mandatory">Mandatory</span> (standard delivered)</td></tr>
+        <tr><td>Condition types in calculation schema with accrual key</td><td><span class="tcode">M/08</span></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>OBYC FR1 (freight clearing)</td><td><span class="tcode">OBYC</span></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>OBYC FR3 (customs clearing)</td><td><span class="tcode">OBYC</span></td><td><span class="badge optional">Optional</span> (if customs conditions used)</td></tr>
+        <tr><td>Unplanned delivery cost treatment</td><td>SPRO</td><td><span class="badge optional">Optional</span> (default distributes)</td></tr>
+        <tr><td>OBYC UPF</td><td><span class="tcode">OBYC</span></td><td><span class="badge optional">Optional</span> (only if separate G/L chosen)</td></tr>
+        <tr><td>Tolerance limits</td><td><span class="tcode">OMR6</span></td><td><span class="badge optional">Optional</span> (recommended)</td></tr>
+        <tr><td>Freight condition in info record</td><td><span class="tcode">ME11</span> / <span class="tcode">ME12</span></td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>SAP Configuration (SPRO)</h2>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Condition types FRA1 / FRB1 / FRC1 (M/06)"] --> B["Calculation schema RM0000 (M/08)"]
+  B --> C["Accrual key FR1 on freight lines"]
+  C --> D["OBYC FR1 freight clearing G/L"]
+  E["Schema determination for vendor"] --> B
+  F["OBYC PRD for S-price"] --> G["GR and MIRO postings"]
+  D --> G
+  H["Unplanned delivery cost treatment"] --> I["MIRO unplanned costs"]
+  J["OBYC UPF if separate G/L"] --> I
+  K["Tolerances OMR6"] --> I
+</pre>
+      <div class="diagram-caption">Figure 2: Configuration dependencies for delivery costs.</div>
+    </div>
+
+    <h3>3.1 Define delivery cost condition types</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define Condition Types</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Conditions → Define Price Determination Process → Define Condition Types</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">M/06</span></td></tr>
+        <tr><td>Purpose</td><td>Check (or copy to Z) the standard delivery cost conditions. Key fields: condition class A (discount or surcharge), <strong>calculation type</strong> (A = percentage for FRA1, B = fixed amount for FRB1, C = quantity for FRC1), <strong>condition category B</strong> (delivery costs), <strong>Accruals</strong> indicator ticked, access sequence optional (blank = manual entry only).</td></tr>
+        <tr><td>Example</td><td>FRB1 "Freight (value)": class A, calc. type B, category B, Accruals ticked, manual entries allowed. ZFR1 copy of FRB1 for "Local cartage" if finance wants a separate accrual account.</td></tr>
+        <tr><td>Validation</td><td>ME21N item Conditions tab: FRB1 can be added manually; Condition details screen shows Vendor field.</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Condition type</th><th>Calculation type</th><th>Example in PO</th><th>Result for 1,000 KG @ 100</th></tr></thead>
+      <tbody>
+        <tr><td>FRA1 Freight %</td><td>Percentage</td><td>5 %</td><td>INR 5,000</td></tr>
+        <tr><td>FRB1 Freight value</td><td>Fixed amount</td><td>INR 5,000</td><td>INR 5,000 (regardless of quantity)</td></tr>
+        <tr><td>FRC1 Freight/quantity</td><td>Quantity</td><td>INR 5 per KG</td><td>INR 5,000</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Watch out with FRB1 on partial deliveries</span>FRB1 is a fixed amount for the item. At a partial GR, SAP accrues freight in proportion to the quantity received (e.g. 400 KG of 1,000 → 2,000). If the transporter actually charges a full trip per delivery, a fixed amount per item may not reflect reality; discuss with the business whether FRC1 (per KG) is a better fit.</div>
+
+    <h3>3.2 Include conditions in the calculation schema with accrual key</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define Calculation Schema</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Conditions → Define Price Determination Process → Define Calculation Schema</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">M/08</span></td></tr>
+        <tr><td>Purpose</td><td>The freight conditions must be in the schema assigned to the vendor (standard RM0000). The <strong>Accruals</strong> column (accrual key) on each freight line points to the OBYC transaction key used at GR, normally <strong>FR1</strong> for freight; customs lines use their own key (typically FR3). Freight lines usually come after the net value (so FRA1 % is calculated on net) and are summed into the effective price / actual price subtotal.</td></tr>
+        <tr><td>Example</td><td>RM0000: step for FRA1, FRB1, FRC1 with Accruals = FR1, statistical not ticked, subtotal into effective value. Customs ZOA1/ZOB1 with Accruals = FR3.</td></tr>
+        <tr><td>Validation</td><td>PO item conditions: effective price includes freight; Condition analysis shows FR1 accrual. GR simulation posts a FR1 line.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Accrual key vs account key</span>In the purchasing schema there are two key columns. <strong>Account key</strong> is used for things like non-deductible tax (NAV) and other direct postings. <strong>Accruals</strong> holds the delivery-cost clearing key (FR1, FR2, FR3...). Freight lines need the accrual key. Always read the columns in your release's M/08 screen because column titles vary slightly.</div>
+
+    <h3>3.3 Schema determination (check, rarely changed)</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Define Schema Group / Define Schema Determination</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Purchasing → Conditions → Define Price Determination Process → Define Schema Group</span> and <span class="path">... → Define Schema Determination</span></td></tr>
+        <tr><td>T-code</td><td>Via SPRO</td></tr>
+        <tr><td>Purpose</td><td>Links purchasing org schema group + vendor schema group to the calculation schema, so the freight conditions are available for the vendor's PO.</td></tr>
+        <tr><td>Example</td><td>Purchasing org 1000 + vendor schema group standard → RM0000.</td></tr>
+        <tr><td>Validation</td><td>PO for vendor 300000: Conditions tab → Analysis shows schema RM0000.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 OBYC: freight clearing account</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Configure Automatic Postings (transaction key FR1, and FR3 for customs)</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Valuation and Account Assignment → Account Determination → Account Determination Without Wizard → Configure Automatic Postings</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OBYC</span> / <span class="tcode">OMWB</span></td></tr>
+        <tr><td>Purpose</td><td>Assign the freight clearing G/L. Rules for FR1 can include valuation grouping code and valuation class if finance wants freight clearing per material category; most clients use one account.</td></tr>
+        <tr><td>Example</td><td>YCOA · FR1 → 21300000 Freight clearing (example). YCOA · FR3 → 21310000 Customs clearing (example). PRD → 52500000 Price differences (example).</td></tr>
+        <tr><td>Validation</td><td>OMWB simulation (Invoice Verification / GR) shows FR1 → 21300000. Test GR posts the line.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout interview"><span class="c-title">Interview point: FR1 vs FRE</span><strong>FR1</strong> is the freight <em>clearing</em> account (credited at GR, debited at freight invoice): every client using planned freight needs it. <strong>FRE</strong> is the <em>purchase freight account</em>, used only when <strong>purchase account management</strong> is active (EIN/EKG logic), where freight must also be shown separately as a purchase expense. Most Indian implementations without purchase account management maintain only FR1 (and FR3 for customs).</div>
+
+    <h3>3.5 Unplanned delivery costs</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Treatment of unplanned delivery costs (Logistics Invoice Verification)</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Logistics Invoice Verification → Incoming Invoice → Configure Treatment of Unplanned Delivery Costs</span> (activity name may differ slightly by release)</td></tr>
+        <tr><td>T-code</td><td>Via SPRO</td></tr>
+        <tr><td>Purpose</td><td>Per company code, decide whether unplanned delivery costs entered in MIRO are <strong>distributed among the invoice items</strong> (in proportion to value; goes to stock for V-price with sufficient stock, else PRD) or <strong>posted to a separate G/L account</strong> (OBYC key UPF).</td></tr>
+        <tr><td>Example</td><td>Company code 1000: post to separate G/L account → UPF → 52800000 Unplanned freight (example), because finance wants to monitor surprise freight.</td></tr>
+        <tr><td>Validation</td><td>MIRO with unplanned delivery costs 800 → Simulate shows a UPF line (or distributed amounts on BSX/PRD).</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Business impact</span>Distributing unplanned costs gives a more accurate inventory value but makes the MAP move unexpectedly. A separate G/L gives transparency but understates inventory cost. Decide with finance and document the choice; it is a company-code-wide setting.</div>
+
+    <h3>3.6 Tolerance limits for invoice verification</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration activity</td><td>Set Tolerance Limits</td></tr>
+        <tr><td>SPRO path</td><td><span class="path">SPRO → Materials Management → Logistics Invoice Verification → Invoice Block → Set Tolerance Limits</span></td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OMR6</span></td></tr>
+        <tr><td>Purpose</td><td>Tolerance keys (e.g. PP price variance, DQ quantity variance, BD small differences) decide whether a freight invoice that differs from the planned amount is blocked for payment.</td></tr>
+        <tr><td>Example</td><td>Company code 1000, PP: upper limit 2 % / INR 500, whichever lower.</td></tr>
+        <tr><td>Validation</td><td>Freight invoice 5,600 vs planned 5,000 → posted with payment block (R); released in MRBR.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.7 Optional: freight condition records</h3>
+    <p>If freight rates are stable per vendor/material, give FRC1 (or a Z copy) an access sequence and create condition records (MEK1 / via info record conditions ME11). The PO then picks up freight automatically. Freight vendor can be stored on the condition record so it defaults too.</p>
+
+    <div class="callout s4"><span class="c-title">ECC vs S/4HANA</span>
+      <ul>
+        <li>The planned delivery cost logic (condition category B, accrual key, FR1) is unchanged in S/4HANA.</li>
+        <li>Vendors are Business Partners (BP with supplier role, CVI mandatory); XK01/MK01 are replaced by <span class="tcode">BP</span>.</li>
+        <li>Postings land in ACDOCA; Material Ledger is mandatory, so freight that increases inventory value is also recorded in ML currencies.</li>
+        <li>Fiori: "Manage Purchase Orders" shows conditions per item; "Create Supplier Invoice" supports planned delivery costs.</li>
+        <li>Some S/4HANA customers move complex freight to SAP Transportation Management (freight settlement documents), which is a separate topic.</li>
+        <li>Public cloud: no SPRO; pricing and account settings via configuration apps (SSCUI) with predefined condition types.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 3A ============ -->
+  <section class="chapter" id="tables">
+    <h2><span class="ch-num">Chapter 3A</span>Table-Level Configuration: Tables, Fields &amp; Values</h2>
+
+    <p>Planned freight works because three tables agree with each other: the condition type in <code>T685A</code> says "I am a delivery cost", the schema step in <code>T683S</code> gives it an accrual key, and <code>T030</code> turns that accrual key (FR1) into the freight clearing G/L. The PO then stores the actual freight values in <code>PRCD_ELEMENTS</code>, and GR / freight invoice update the delivery cost history in <code>EKBZ</code>.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["SPRO activity (M/06, M/08, OBYC)"] --> B["Maintenance screen"]
+  B --> C["Tables T685A, T683S, T030"]
+  C --> D["Fields KNTYP, KRUEK, KVSL2, KONTS"]
+  D --> E["Runtime: ME21N, MIGO 101, MIRO"]
+  E --> F["PRCD_ELEMENTS, EKBZ, FR1 line 21300000"]
+</pre>
+      <div class="diagram-caption">Figure 3A-1: From freight configuration to the documents and G/L line it produces.</div>
+    </div>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["PO 4500000101 item, FRB1 INR 5,000"] --> B["T685A FRB1: category B, accruals on"]
+  B --> C["T683S RM0000 step: KVSL2 = FR1"]
+  C --> D["T030 YCOA FR1: KONTS = 21300000"]
+  D --> E["GR 101: Cr 21300000"]
+  E --> F["EKBZ: GR line for FRB1"]
+  F --> G["MIRO freight vendor 300002: Dr 21300000"]
+</pre>
+      <div class="diagram-caption">Figure 3A-2: How the freight accrual key travels from configuration to GR and freight invoice.</div>
+    </div>
+
+    <h3>3A.1 Config table map</h3>
+    <table>
+      <thead><tr><th>Setting / business need</th><th>SPRO activity / T-code</th><th>Maintenance view (SM30)</th><th>Table</th><th>Key fields</th><th>Field to change (technical name + label)</th><th>Values &amp; meaning</th><th>Example value for ABC Manufacturing</th></tr></thead>
+      <tbody>
+        <tr><td>Freight is a delivery cost (not a price discount)</td><td>Define Condition Types / <span class="tcode">M/06</span></td><td>Maintained via M/06</td><td><code>T685A</code></td><td><code>KVEWE</code> = A (pricing), <code>KAPPL</code> = M (purchasing), <code>KSCHL</code></td><td><code>KNTYP</code> Condition category</td><td>B = delivery costs. Only category B conditions create planned delivery costs and EKBZ history</td><td>FRA1, FRB1, FRC1: B</td></tr>
+        <tr><td>Freight as %, fixed amount or per quantity</td><td><span class="tcode">M/06</span></td><td>Maintained via M/06</td><td><code>T685A</code></td><td>As above</td><td><code>KRECH</code> Calculation type</td><td>A = percentage, B = fixed amount, C = quantity</td><td>FRA1 A; FRB1 B; FRC1 C</td></tr>
+        <tr><td>Surcharge vs price</td><td><span class="tcode">M/06</span></td><td>Maintained via M/06</td><td><code>T685A</code></td><td>As above</td><td><code>KOAID</code> Condition class</td><td>A = discount or surcharge; B = prices</td><td>FRA1/FRB1/FRC1: A</td></tr>
+        <tr><td>Freight must be accrued at GR</td><td><span class="tcode">M/06</span> → "Accruals" checkbox</td><td>Maintained via M/06</td><td><code>T685A</code></td><td>As above</td><td><code>KRUEK</code> Accruals (condition is relevant for accrual)</td><td>X = value is posted as an accrual at GR (credit FR1), not paid to the main vendor</td><td>FRA1/FRB1/FRC1: X</td></tr>
+        <tr><td>Freight proposed automatically from condition records</td><td><span class="tcode">M/06</span> (access sequence) + <span class="tcode">MEK1</span> records</td><td>Maintained via M/06</td><td><code>T685A</code></td><td>As above</td><td><code>KOZGF</code> Access sequence</td><td>Blank = manual entry only; filled = SAP searches condition records</td><td>FRB1: blank (manual); FRC1: access sequence used if stable per-KG rates exist</td></tr>
+        <tr><td>Freight line in the vendor's schema</td><td>Define Calculation Schema / <span class="tcode">M/08</span></td><td>Maintained via M/08</td><td><code>T683S</code></td><td><code>KVEWE</code>, <code>KAPPL</code>, <code>KALSM</code> = RM0000, <code>STUNR</code> step, <code>ZAEHK</code> counter</td><td><code>KSCHL</code> Condition type; <code>VON</code> / <code>BIS</code> From/To step (base for %)</td><td>Freight steps placed after the net value so FRA1 % is calculated on net</td><td>RM0000: steps for FRA1, FRB1, FRC1 after net value</td></tr>
+        <tr><td>Which OBYC key the freight accrues to</td><td><span class="tcode">M/08</span> → "Accruals" column</td><td>Maintained via M/08</td><td><code>T683S</code></td><td>As above</td><td><code>KVSL2</code> Accrual key</td><td>FR1 = freight clearing; FR2 = freight provision; FR3 = customs clearing; FR4 = customs provision (transaction keys in OBYC)</td><td>FRA1/FRB1/FRC1 → FR1; customs lines → FR3</td></tr>
+        <tr><td>Direct posting key (not for freight)</td><td><span class="tcode">M/08</span> → "Account key" column</td><td>Maintained via M/08</td><td><code>T683S</code></td><td>As above</td><td><code>KVSL1</code> Account key</td><td>Used for e.g. non-deductible tax (NAV). Freight lines normally leave it blank</td><td>Freight steps: blank</td></tr>
+        <tr><td>Freight shown but not added to value</td><td><span class="tcode">M/08</span> → "Statistical"</td><td>Maintained via M/08</td><td><code>T683S</code></td><td>As above</td><td><code>KSTAT</code> Statistical</td><td>X = not part of the net/effective value. Planned freight must be non-statistical so it enters the effective price</td><td>Freight steps: blank</td></tr>
+        <tr><td>Vendor gets the right schema</td><td>Define Schema Group / Schema Determination (SPRO)</td><td>Maintained via SPRO</td><td>Vendor schema group on <code>LFM1</code>; determination table maintained via SPRO activity "Define Schema Determination"</td><td>Purchasing org schema group + vendor schema group</td><td><code>LFM1-KALSK</code> Schema group, supplier (BP purchasing data)</td><td>Points to the calculation schema</td><td>Purchasing org 1000 + standard group → RM0000</td></tr>
+        <tr><td>Freight clearing G/L</td><td>Configure Automatic Postings / <span class="tcode">OBYC</span> → FR1, FR3</td><td>Maintained via OBYC</td><td><code>T030</code></td><td><code>KTOPL</code> = YCOA, <code>KTOSL</code> = FR1 (BWMOD, KOMOK, BKLAS per <code>T030R</code> rules; usually blank)</td><td><code>KONTS</code> / <code>KONTH</code> Account</td><td>Balance sheet clearing account, open item managed</td><td>FR1 → 21300000 Freight clearing; FR3 → 21310000 Customs clearing (examples)</td></tr>
+        <tr><td>Purchase freight account (purchase account management only)</td><td><span class="tcode">OBYC</span> → FRE</td><td>Maintained via OBYC</td><td><code>T030</code></td><td><code>KTOPL</code>, <code>KTOSL</code> = FRE</td><td><code>KONTS</code></td><td>Needed only if purchase account management is active for the company code</td><td>Not used at ABC (no purchase account management)</td></tr>
+        <tr><td>Unplanned delivery costs to separate G/L</td><td>Configure Treatment of Unplanned Delivery Costs (SPRO) + <span class="tcode">OBYC</span> → UPF</td><td>Maintained via SPRO activity</td><td>Company-code setting of Logistics Invoice Verification (confirm table/field via F1); account in <code>T030</code></td><td><code>BUKRS</code>; for the account <code>KTOPL</code>, <code>KTOSL</code> = UPF</td><td>"Unplanned delivery costs" treatment option; <code>T030-KONTS</code> for UPF</td><td>Distribute among invoice items, or post to separate G/L account (UPF)</td><td>1000: separate G/L; UPF → 52800000 Unplanned freight (example)</td></tr>
+        <tr><td>Block freight invoices that deviate</td><td>Set Tolerance Limits / <span class="tcode">OMR6</span></td><td>Maintained via OMR6</td><td><code>T169G</code></td><td><code>BUKRS</code>, tolerance key</td><td>Upper/lower limits (absolute and %)</td><td>Above limit = payment block R</td><td>1000 · PP: +2 % / INR 500</td></tr>
+      </tbody>
+    </table>
+    <div class="callout info"><span class="c-title">In simple words</span><code>T685A</code> decides <em>what</em> freight is, <code>T683S</code> decides <em>where it sits and which accrual key it carries</em>, and <code>T030</code> decides <em>which G/L</em> that accrual key hits. If any of the three is missing, freight either never accrues or the GR fails.</div>
+
+    <h3>3A.2 Master and transaction data fields that drive the behaviour</h3>
+    <table>
+      <thead><tr><th>Table</th><th>Field</th><th>What it controls</th><th>Where it is maintained in the UI</th></tr></thead>
+      <tbody>
+        <tr><td><code>LFM1</code></td><td><code>KALSK</code> Schema group, supplier</td><td>Which calculation schema (and therefore which freight steps) the PO uses</td><td>BP → role Supplier (purchasing) → Purchasing data</td></tr>
+        <tr><td><code>EKKO</code></td><td><code>KNUMV</code> Number of the document condition</td><td>Link from PO header to its pricing conditions</td><td>Assigned automatically at ME21N save</td></tr>
+        <tr><td><code>PRCD_ELEMENTS</code> (S/4HANA; <code>KONV</code> in ECC)</td><td><code>KNUMV</code>, <code>KPOSN</code>, <code>STUNR</code>, <code>ZAEHK</code>, <code>KSCHL</code>, <code>KBETR</code> Rate, <code>KWERT</code> Value</td><td>The actual freight condition lines of each PO item</td><td>ME21N / ME22N item → Conditions tab</td></tr>
+        <tr><td><code>PRCD_ELEMENTS</code></td><td><code>LIFNR</code> Vendor of the condition line</td><td>Freight vendor (e.g. 300002 Express Freight Co.) who will invoice the freight; blank = main vendor</td><td>Conditions tab → Condition details → Vendor</td></tr>
+        <tr><td><code>EKBZ</code></td><td><code>EBELN</code>, <code>EBELP</code>, <code>STUNR</code>, <code>ZAEHK</code>, <code>VGABE</code> Transaction type, <code>DMBTR</code>, <code>LIFNR</code></td><td>History of delivery costs per PO item: accrued at GR, cleared at freight invoice</td><td>Updated by MIGO 101 and MIRO (planned delivery costs); view in ME23N → PO history</td></tr>
+        <tr><td><code>MBEW</code></td><td><code>VPRSV</code> Price control</td><td>V = freight goes to stock (BSX); S = freight goes to PRD</td><td>MM02 → Accounting 1</td></tr>
+        <tr><td><code>BSEG</code></td><td><code>KTOSL</code> Transaction key</td><td>Proof that the GR line was produced by FR1 (and UPF in MIRO)</td><td>FB03 → line item details</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">ECC vs S/4HANA</span>In ECC the PO condition lines are stored in <code>KONV</code>; in S/4HANA they are stored in <code>PRCD_ELEMENTS</code> (KONV remains only for compatibility). Custom reports and SE16N queries that read KONV must be switched to PRCD_ELEMENTS. <code>T685A</code>, <code>T683S</code> and <code>T030</code> are unchanged.</div>
+
+    <h3>3A.3 How to find the intended value</h3>
+    <ol class="steps">
+      <li><strong>F1 → Technical Information</strong> In M/06 put the cursor on "Accruals" or "Condition category", in M/08 on the "Accruals" column; F1 → Technical Information shows the table and field (<code>T685A-KRUEK</code>, <code>T683S-KVSL2</code>). Use the same method for the unplanned delivery cost setting, whose technical name this page does not state.</li>
+      <li><strong>F4 value help</strong> F4 on "Accruals" in M/08 lists the account/accrual keys defined for purchasing; F4 on condition category shows B = delivery costs.</li>
+      <li><strong>SE11 → domain → Value Range</strong> For <code>KRECH</code> (calculation type), <code>KNTYP</code> (condition category) and <code>KOAID</code> (condition class) read the domain's fixed values in <span class="tcode">SE11</span>.</li>
+      <li><strong>SE16N on the check table</strong> <code>T685A</code> with <code>KAPPL</code> = M and <code>KNTYP</code> = B lists every delivery cost condition in the system.</li>
+      <li><strong>Compare with the SAP reference</strong> Standard FRA1/FRB1/FRC1 and schema RM0000 in client 000; use <span class="tcode">SCU0</span> to compare T683S between DEV, QAS and PRD.</li>
+      <li><strong>Pricing analysis</strong> In ME23N → item Conditions → Analysis, SAP shows the schema, the step and whether each freight line was found; this confirms what is in T683S at runtime.</li>
+      <li><strong>Design document</strong> The G/L for FR1/FR3/UPF and the treatment of unplanned costs come from the finance design, not from the MM consultant.</li>
+    </ol>
+
+    <h3>3A.4 How to change it safely</h3>
+    <ol class="steps">
+      <li><strong>Change in DEV</strong> Use M/06, M/08 and OBYC through SPRO. Copy standard condition types to Z rather than changing FRA1/FRB1/FRC1. Never edit T685A / T683S / T030 with SE16N edit mode or directly in QAS/PRD.</li>
+      <li><strong>Transport</strong> Condition type, schema step and OBYC entry must travel in the same customizing request (<span class="tcode">SE09</span> / <span class="tcode">SE10</span>); importing a schema step with an accrual key whose OBYC entry is missing breaks every GR.</li>
+      <li><strong>Unit test</strong> ME21N with the freight condition and freight vendor, MIGO 101 (simulate: FR1 line), MIRO for the freight vendor with "Planned delivery costs", and MIRO with unplanned costs.</li>
+      <li><strong>Compare and release</strong> <span class="tcode">SCU0</span> / SE16N comparison, release to QAS, regression-test pricing of all PO types using RM0000, then PRD.</li>
+    </ol>
+    <div class="callout danger"><span class="c-title">Never do this</span>Do not change pricing tables (<code>T685A</code>, <code>T683S</code>) or <code>T030</code> directly, and never adjust freight values in <code>PRCD_ELEMENTS</code> or <code>EKBZ</code> with a table editor. Direct edits bypass pricing and OBYC checks, leave no change log, are not transported, and corrupt the GR/IR and freight clearing reconciliation.</div>
+    <div class="callout warn"><span class="c-title">Business impact</span>
+      <ul>
+        <li>Schema changes in <code>T683S</code> affect <strong>new pricing only</strong>. Open POs keep their old conditions until pricing is re-run (new pricing on the item), which can change the PO value already agreed with the vendor.</li>
+        <li>Changing the accrual key on a freight step while POs have partial GRs means the GR accrued to one key and the invoice may clear another: the freight clearing account stops balancing.</li>
+        <li>Changing the <code>T030</code> FR1 account moves new accruals only; open items on the old account must be cleared by finance.</li>
+        <li>Switching unplanned delivery cost treatment changes how MAP moves and how much reaches the P&amp;L for every future invoice in company code 1000.</li>
+      </ul>
+    </div>
+
+    <h3>3A.5 Worked example: separate accrual for local cartage</h3>
+    <p><strong>Requirement:</strong> ABC Manufacturing pays local truckers (cartage from Pune railway yard to plant 1000) separately from long-haul freight. Finance wants cartage accrued on its own clearing account 21320000 "Local cartage clearing" (example) so both can be reconciled separately. Long-haul freight stays on FR1 / 21300000.</p>
+    <table>
+      <thead><tr><th>Object</th><th>Table / key</th><th>Field</th><th>Before</th><th>After</th></tr></thead>
+      <tbody>
+        <tr><td>New condition type</td><td><code>T685A</code> · A · M · ZFR1</td><td>Exists</td><td>Not present</td><td>Copied from FRB1</td></tr>
+        <tr><td>Calculation type</td><td><code>T685A</code> · ZFR1</td><td><code>KRECH</code></td><td>n/a</td><td>B (fixed amount)</td></tr>
+        <tr><td>Condition category</td><td><code>T685A</code> · ZFR1</td><td><code>KNTYP</code></td><td>n/a</td><td>B (delivery costs)</td></tr>
+        <tr><td>Accruals</td><td><code>T685A</code> · ZFR1</td><td><code>KRUEK</code></td><td>n/a</td><td>X</td></tr>
+        <tr><td>Schema step</td><td><code>T683S</code> · RM0000 · new step after FRC1</td><td><code>KSCHL</code> / <code>KVSL2</code></td><td>No step</td><td>ZFR1 / FR2</td></tr>
+        <tr><td>Accrual G/L</td><td><code>T030</code> · YCOA · FR2</td><td><code>KONTS</code></td><td>Not maintained</td><td>21320000</td></tr>
+        <tr><td>Long-haul freight</td><td><code>T683S</code> · RM0000 · FRB1 step</td><td><code>KVSL2</code></td><td>FR1</td><td>FR1 (unchanged)</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> DEV → <span class="tcode">FS00</span> create 21320000 (open item, balance sheet) in company code 1000; then <span class="tcode">M/06</span>.</li>
+      <li><strong>Org data</strong> Copy FRB1 to ZFR1 "Local cartage"; in <span class="tcode">M/08</span> open RM0000 control data.</li>
+      <li><strong>Fields</strong> ZFR1: calculation type B, category B, Accruals ticked. RM0000: insert ZFR1 after the freight steps, accrual key FR2, not statistical, included in the effective price subtotal. <span class="tcode">OBYC</span> FR2 → 21320000.</li>
+      <li><strong>Save</strong> All three in one customizing request "ZFR1 local cartage".</li>
+      <li><strong>Verify</strong> PO 4500000101 for RAW001 1,000 KG with FRB1 INR 5,000 (vendor 300002) and ZFR1 INR 1,200. GR simulation: Dr 13100000 (stock incl. freight), Cr 21100000 GR/IR, Cr 21300000 INR 5,000, Cr 21320000 INR 1,200. EKBZ shows two delivery cost lines.</li>
+    </ol>
+
+    <h3>3A.6 Analysis queries (SE16N)</h3>
+    <table>
+      <thead><tr><th>Question</th><th>Table</th><th>Selection fields</th><th>What you learn</th></tr></thead>
+      <tbody>
+        <tr><td>Which condition types are delivery costs, and do they accrue?</td><td><code>T685A</code></td><td><code>KVEWE</code> = A, <code>KAPPL</code> = M, <code>KNTYP</code> = B</td><td>All freight/customs conditions with <code>KRECH</code>, <code>KRUEK</code> and <code>KOZGF</code>. Any line with KRUEK blank will not accrue.</td></tr>
+        <tr><td>Which accrual key does each freight step carry?</td><td><code>T683S</code></td><td><code>KAPPL</code> = M, <code>KALSM</code> = RM0000</td><td><code>STUNR</code>, <code>KSCHL</code>, <code>KVSL2</code>, <code>KSTAT</code> per step. Every KVSL2 value must exist as a transaction key in T030.</td></tr>
+        <tr><td>Is every accrual key mapped to a G/L?</td><td><code>T030</code></td><td><code>KTOPL</code> = YCOA, <code>KTOSL</code> = FR1, FR2, FR3, FR4, FRE, UPF</td><td>Missing rows explain GR or MIRO errors on freight.</td></tr>
+        <tr><td>What freight is on a PO?</td><td><code>PRCD_ELEMENTS</code></td><td><code>KNUMV</code> = EKKO-KNUMV of PO 4500000101, <code>KSCHL</code> = FRA1, FRB1, FRC1, ZFR1</td><td>Rate, value and freight vendor per item.</td></tr>
+        <tr><td>Which freight was accrued but not yet invoiced?</td><td><code>EKBZ</code></td><td><code>EBELN</code> = 4500000101 (or range), <code>LIFNR</code> = 300002</td><td>GR lines vs invoice lines per condition; the difference is the open freight accrual to chase with the transporter.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>SAP S/4HANA UI Navigation</h2>
+
+    <h3>4.1 Create PO with planned freight to a separate vendor</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI T-code</td><td><span class="tcode">ME21N</span> (change <span class="tcode">ME22N</span>, display <span class="tcode">ME23N</span>)</td></tr>
+        <tr><td>Fiori</td><td>"Manage Purchase Orders" (F0842A) / "Create Purchase Order - Advanced" (GUI-based) depending on release</td></tr>
+        <tr><td>Launchpad</td><td>Procurement → Manage Purchase Orders → Create</td></tr>
+        <tr><td>Screen/tab</td><td>Item detail → <strong>Conditions</strong> tab → condition line → <strong>Condition details</strong> (magnifier)</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Field</th><th>Value</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Vendor</td><td>300000</td><td>Material supplier</td></tr>
+        <tr><td>Purch. org / group / company code</td><td>1000 / 001 / 1000</td><td>Org data</td></tr>
+        <tr><td>Material / qty / plant / sloc</td><td>RAW001 / 1,000 KG / 1000 / RM01</td><td>Item</td></tr>
+        <tr><td>Net price (PB00)</td><td>100 INR/KG</td><td>Gross price</td></tr>
+        <tr><td>Condition type</td><td>FRB1</td><td>Freight absolute</td></tr>
+        <tr><td>Amount</td><td>5,000 INR</td><td>Planned freight</td></tr>
+        <tr><td>Vendor (in condition details)</td><td>300002</td><td>Freight is owed to Express Freight Co., not to 300000</td></tr>
+        <tr><td>Tax code (condition details, if separate)</td><td>As per FI-Tax design</td><td>Tax on freight</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">ME21N</span>, order type NB.</li>
+      <li><strong>Org data</strong> Vendor 300000, purchasing org 1000, group 001, company code 1000.</li>
+      <li><strong>Fields</strong> Item: RAW001, 1,000 KG, plant 1000, sloc RM01, price 100. Item detail → Conditions tab → new line FRB1, amount 5,000 → select line → Condition details → Vendor 300002 → back.</li>
+      <li><strong>Save</strong> Check and save → PO 4500000101.</li>
+      <li><strong>Verify</strong> <span class="tcode">ME23N</span> → Conditions: effective value 105,000; FRB1 line shows vendor 300002. Item → Condition analysis shows accrual.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">Header vs item conditions</span>Freight can also be entered on the PO header Conditions tab (e.g. FRB1 for the whole PO). SAP distributes header freight to items in proportion to value (or quantity, depending on the condition type). Header freight is convenient for "one truck for the whole PO".</div>
+
+    <h3>4.2 Goods receipt</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI T-code</td><td><span class="tcode">MIGO</span> → A01 Goods Receipt → R01 Purchase Order → 101</td></tr>
+        <tr><td>Fiori</td><td>"Post Goods Receipt for Purchasing Document" or "Post Goods Movement"</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">MIGO</span>, Goods Receipt, Purchase Order, 101.</li>
+      <li><strong>Org data</strong> Enter PO 4500000101.</li>
+      <li><strong>Fields</strong> Quantity 1,000 KG, sloc RM01, Item OK.</li>
+      <li><strong>Post</strong> Check and post → material doc 5000000101.</li>
+      <li><strong>Verify</strong> Doc. info → FI Documents: Dr inventory 105,000; Cr GR/IR 100,000; Cr freight clearing 5,000. ME23N PO history shows the GR and a delivery cost line.</li>
+    </ol>
+
+    <h3>4.3 Invoice from the freight vendor (planned delivery costs)</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>SAP GUI T-code</td><td><span class="tcode">MIRO</span></td></tr>
+        <tr><td>Fiori</td><td>"Create Supplier Invoice"</td></tr>
+        <tr><td>Screen/tab</td><td>Basic data tab; PO reference area with selection <strong>Planned delivery costs</strong></td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Field</th><th>Value</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Transaction</td><td>Invoice</td><td>Not credit memo</td></tr>
+        <tr><td>Invoice date / reference</td><td>05.12.2026 / EF-7781</td><td>Transporter bill</td></tr>
+        <tr><td>Amount</td><td>5,000 (plus tax as applicable)</td><td>Gross amount</td></tr>
+        <tr><td>PO reference</td><td>4500000101</td><td>Same PO as the steel</td></tr>
+        <tr><td>Selection (layout)</td><td>Planned delivery costs</td><td>Only delivery-cost lines are proposed</td></tr>
+        <tr><td>Invoicing party</td><td>300002 (proposed from the condition vendor, check on Details tab)</td><td>Who is paid</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">MIRO</span>, company code 1000.</li>
+      <li><strong>Org data</strong> Invoice date, reference EF-7781, amount 5,000, tax code.</li>
+      <li><strong>Fields</strong> PO 4500000101, choose <strong>Planned delivery costs</strong> in the selection next to the PO field. The FRB1 line for vendor 300002 is proposed. Confirm the invoicing party is 300002.</li>
+      <li><strong>Post</strong> Balance = 0 (green) → Simulate → Post → invoice document 5105600102.</li>
+      <li><strong>Verify</strong> Simulation / FB03: Dr freight clearing 5,000 / Cr vendor 300002 5,000 (plus tax lines). PO history shows the delivery cost invoice.</li>
+    </ol>
+    <div class="callout info"><span class="c-title">The three MIRO selections</span><strong>Goods/service items</strong>: only material lines (invoice from 300000 for steel). <strong>Planned delivery costs</strong>: only freight/customs lines (invoice from 300002). <strong>Goods/service items + planned delivery costs</strong>: both, when the material vendor bills freight on the same invoice.</div>
+
+    <h3>4.4 Unplanned delivery costs in MIRO</h3>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="tcode">MIRO</span> for the steel invoice from 300000.</li>
+      <li><strong>Org data</strong> Invoice amount 100,800 (100,000 steel + 800 unplanned loading charge), PO 4500000101, selection Goods/service items.</li>
+      <li><strong>Fields</strong> <strong>Details</strong> tab → field <strong>Unplanned delivery costs</strong> = 800.</li>
+      <li><strong>Post</strong> Balance 0 → Simulate → Post.</li>
+      <li><strong>Verify</strong> Simulation shows 800 either on BSX/PRD (distributed) or on the UPF account (separate G/L), per configuration.</li>
+    </ol>
+    <div class="callout info"><span class="c-title">Alternative navigation</span>Display: <span class="tcode">MIR4</span> (invoice), <span class="tcode">ME23N</span> PO history, <span class="tcode">FB03</span> journal entry. Release blocked invoices: <span class="tcode">MRBR</span>. Reverse: <span class="tcode">MR8M</span>. Fiori: "Supplier Invoices List", "Manage Journal Entries", "Display G/L Account Line Items" for the freight clearing account.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>End-to-End Business Process</h2>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Buyer negotiates freight"] --> B["PO with FRB1 and freight vendor"]
+  B --> C["Truck arrives"]
+  C --> D["MIGO 101: stock incl. freight"]
+  D --> E["Material invoice MIRO from 300000"]
+  D --> F["Freight invoice MIRO from 300002"]
+  E --> G{"Within tolerance?"}
+  F --> G
+  G -->|Yes| H["Released for payment"]
+  G -->|No| I["Blocked, release in MRBR"]
+  I --> H
+  H --> J["Payment run F110"]
+  J --> K["Month close: freight clearing review"]
+</pre>
+      <div class="diagram-caption">Figure 3: Planned freight paid to a separate freight vendor.</div>
+    </div>
+
+    <table>
+      <thead><tr><th>Step</th><th>Business activity</th><th>T-code</th><th>Responsible department</th><th>Document generated</th><th>Next activity</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Agree freight rate with transporter</td><td>(offline) / <span class="tcode">ME11</span></td><td>Procurement / logistics</td><td>Rate agreement / info record</td><td>Create PO</td></tr>
+        <tr><td>2</td><td>Create PO with freight condition</td><td><span class="tcode">ME21N</span></td><td>Procurement</td><td>PO 4500000101</td><td>Release / send PO</td></tr>
+        <tr><td>3</td><td>Goods receipt</td><td><span class="tcode">MIGO</span> 101</td><td>Stores</td><td>Material doc 5000000101 + FI doc (BSX, WRX, FR1)</td><td>Invoices</td></tr>
+        <tr><td>4</td><td>Material invoice</td><td><span class="tcode">MIRO</span></td><td>Accounts payable</td><td>Invoice 5105600101</td><td>Payment</td></tr>
+        <tr><td>5</td><td>Freight invoice</td><td><span class="tcode">MIRO</span> (planned delivery costs)</td><td>Accounts payable</td><td>Invoice 5105600102</td><td>Payment</td></tr>
+        <tr><td>6</td><td>Release blocked invoices</td><td><span class="tcode">MRBR</span></td><td>AP / buyer</td><td>Release</td><td>Payment</td></tr>
+        <tr><td>7</td><td>Payment</td><td><span class="tcode">F110</span></td><td>Treasury / AP</td><td>Payment documents</td><td>Clearing review</td></tr>
+        <tr><td>8</td><td>Review freight clearing account</td><td><span class="tcode">FAGLL03</span> / <span class="tcode">ME2M</span>, PO history</td><td>Finance + procurement</td><td>Open items list</td><td>Chase transporter bills</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-Time Industry Scenario</h2>
+
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Company code</div><div class="v">1000 · INR · YCOA</div></div>
+      <div class="data-card"><div class="k">Plant / sloc</div><div class="v">1000 Pune / RM01</div></div>
+      <div class="data-card"><div class="k">Material vendor</div><div class="v">300000 Steel Suppliers Ltd.</div></div>
+      <div class="data-card"><div class="k">Freight vendor</div><div class="v">300002 Express Freight Co.</div></div>
+      <div class="data-card"><div class="k">Material</div><div class="v">RAW001 · 1,000 KG @ 100</div></div>
+      <div class="data-card"><div class="k">Planned freight</div><div class="v">FRB1 INR 5,000</div></div>
+      <div class="data-card"><div class="k">PO</div><div class="v">4500000101</div></div>
+      <div class="data-card"><div class="k">Freight clearing (example)</div><div class="v">21300000</div></div>
+    </div>
+
+    <h3>1. Business requirement</h3>
+    <p>Freight for steel must be included in inventory value; the transporter is paid separately; finance must see the freight liability at GR; surprise charges on invoices must be visible separately.</p>
+
+    <h3>2. What procurement does</h3>
+    <p>The buyer adds FRB1 5,000 with vendor 300002 to every steel PO where ABC arranges transport. Where the steel supplier delivers "freight paid" (included in price), no freight condition is added.</p>
+
+    <h3>3. What the consultant configures</h3>
+    <table>
+      <thead><tr><th>Setting</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>M/06 FRB1</td><td>Category B, Accruals ticked (standard)</td></tr>
+        <tr><td>M/08 RM0000</td><td>FRB1 with accrual key FR1</td></tr>
+        <tr><td>OBYC FR1</td><td>21300000 Freight clearing (example)</td></tr>
+        <tr><td>OBYC PRD</td><td>52500000 Price differences (example)</td></tr>
+        <tr><td>Unplanned delivery costs</td><td>Company code 1000: separate G/L; OBYC UPF → 52800000 (example)</td></tr>
+        <tr><td>OMR6</td><td>PP tolerance 2 % / INR 500</td></tr>
+      </tbody>
+    </table>
+
+    <h3>4. How the end user executes</h3>
+    <ol class="steps">
+      <li><strong>PO</strong> ME21N as in 4.1 → PO 4500000101.</li>
+      <li><strong>GR</strong> MIGO 101 full quantity → material doc 5000000101.</li>
+      <li><strong>Steel invoice</strong> MIRO, vendor 300000, Goods/service items, 100,000 → 5105600101.</li>
+      <li><strong>Freight invoice</strong> MIRO, Planned delivery costs, vendor 300002, 5,000 → 5105600102.</li>
+    </ol>
+
+    <h3>5. Expected accounting entries (GST omitted for clarity)</h3>
+
+    <h4>Case A: V-price material, no prior stock</h4>
+    <p><strong>GR (MIGO 101)</strong></p>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>Key</th><th>G/L (example)</th><th>Amount INR</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>BSX</td><td>13100000 Inventory raw material</td><td>105,000</td></tr>
+        <tr><td>Cr</td><td>WRX</td><td>21100000 GR/IR clearing</td><td>100,000</td></tr>
+        <tr><td>Cr</td><td>FR1</td><td>21300000 Freight clearing</td><td>5,000</td></tr>
+      </tbody>
+    </table>
+    <p>Moving average price after GR = 105,000 / 1,000 = <strong>INR 105/KG</strong>.</p>
+
+    <p><strong>Steel invoice (MIRO, 300000)</strong></p>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>Key</th><th>G/L</th><th>Amount INR</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>WRX</td><td>21100000 GR/IR clearing</td><td>100,000</td></tr>
+        <tr><td>Cr</td><td>Vendor</td><td>21000000 Vendor reconciliation (300000)</td><td>100,000</td></tr>
+      </tbody>
+    </table>
+
+    <p><strong>Freight invoice (MIRO, 300002) exactly as planned</strong></p>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>Key</th><th>G/L</th><th>Amount INR</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>FR1</td><td>21300000 Freight clearing</td><td>5,000</td></tr>
+        <tr><td>Cr</td><td>Vendor</td><td>21000000 Vendor reconciliation (300002)</td><td>5,000</td></tr>
+      </tbody>
+    </table>
+
+    <p><strong>Freight invoice higher than planned: 5,400</strong> (within tolerance), all 1,000 KG still in stock:</p>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>Key</th><th>G/L</th><th>Amount INR</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>FR1</td><td>21300000 Freight clearing</td><td>5,000</td></tr>
+        <tr><td>Dr</td><td>BSX</td><td>13100000 Inventory raw material</td><td>400</td></tr>
+        <tr><td>Cr</td><td>Vendor</td><td>21000000 (300002)</td><td>5,400</td></tr>
+      </tbody>
+    </table>
+    <p>MAP becomes 105.40. If part of the stock had already been consumed, the share for the consumed quantity would go to PRD instead of BSX.</p>
+
+    <h4>Case B: S-price material (standard price 98/KG)</h4>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>Key</th><th>G/L</th><th>Amount INR</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>BSX</td><td>13100000 Inventory raw material</td><td>98,000</td></tr>
+        <tr><td>Dr</td><td>PRD</td><td>52500000 Price differences</td><td>7,000</td></tr>
+        <tr><td>Cr</td><td>WRX</td><td>21100000 GR/IR clearing</td><td>100,000</td></tr>
+        <tr><td>Cr</td><td>FR1</td><td>21300000 Freight clearing</td><td>5,000</td></tr>
+      </tbody>
+    </table>
+    <p>For S-price materials, freight never changes stock value; it increases the price difference. A freight invoice above plan adds to PRD.</p>
+
+    <h4>Case C: unplanned delivery costs of 800 on the steel invoice</h4>
+    <table>
+      <thead><tr><th>Setting</th><th>Posting of the 800</th></tr></thead>
+      <tbody>
+        <tr><td>Distribute among invoice items (V-price, stock sufficient)</td><td>Dr BSX 13100000 800 (MAP rises by 0.80)</td></tr>
+        <tr><td>Distribute among invoice items (S-price)</td><td>Dr PRD 52500000 800</td></tr>
+        <tr><td>Separate G/L account</td><td>Dr UPF 52800000 800 (cost element, CO object per FI design)</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Case D: partial GR of 400 KG (FRB1 5,000)</h4>
+    <table>
+      <thead><tr><th>Dr/Cr</th><th>Key</th><th>G/L</th><th>Amount INR</th></tr></thead>
+      <tbody>
+        <tr><td>Dr</td><td>BSX</td><td>13100000</td><td>42,000</td></tr>
+        <tr><td>Cr</td><td>WRX</td><td>21100000</td><td>40,000</td></tr>
+        <tr><td>Cr</td><td>FR1</td><td>21300000</td><td>2,000</td></tr>
+      </tbody>
+    </table>
+
+    <h3>6. How to validate</h3>
+    <ol class="steps">
+      <li><strong>PO</strong> ME23N conditions: FRB1 with vendor 300002; effective price 105.</li>
+      <li><strong>GR</strong> FI document shows FR1 line; MM03 Accounting 1 shows MAP 105.</li>
+      <li><strong>Invoices</strong> PO history: GR, IR-L (goods) and delivery-cost invoice lines all present; GR/IR and freight clearing balances for the PO are zero.</li>
+      <li><strong>Clearing account</strong> FAGLL03 for 21300000: open items match GRs without freight invoices.</li>
+      <li><strong>Vendor</strong> Vendor line items (FBL1N / Fiori "Manage Supplier Line Items"): 300002 shows 5,000 open for payment.</li>
+    </ol>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Integration with Other SAP Modules</h2>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  PO["MM: PO conditions FRB1"] --> GR["MM: MIGO 101"]
+  GR --> FI["FI: BSX, WRX, FR1"]
+  FI --> ML["Material Ledger: MAP incl. freight"]
+  PO --> IV["MM: MIRO freight invoice"]
+  IV --> AP["FI-AP: vendor 300002"]
+  AP --> PAY["FI: payment F110"]
+  IV --> TAX["FI-Tax: tax on freight"]
+  ML --> CO["CO-PC: product cost"]
+</pre>
+      <div class="diagram-caption">Figure 4: Integration of delivery costs.</div>
+    </div>
+    <table>
+      <thead><tr><th>Module</th><th>Trigger</th><th>SAP activity</th><th>Accounting / document impact</th><th>Business result</th></tr></thead>
+      <tbody>
+        <tr><td>MM</td><td>PO with FRB1</td><td>Pricing via calculation schema</td><td>None at PO (commitment if account-assigned)</td><td>Landed cost planned</td></tr>
+        <tr><td>FI-GL</td><td>GR 101</td><td>Accrual via FR1</td><td>Dr BSX / Cr WRX, Cr FR1</td><td>Freight liability recognized at receipt</td></tr>
+        <tr><td>FI-AP</td><td>Freight invoice</td><td>MIRO planned delivery costs</td><td>Dr FR1 / Cr vendor 300002</td><td>Transporter paid on PO basis</td></tr>
+        <tr><td>CO-PC / ML</td><td>Freight in stock value</td><td>MAP update or PRD</td><td>Inventory / price difference</td><td>Correct material cost in product costing</td></tr>
+        <tr><td>CO</td><td>Account-assigned PO with freight (e.g. K)</td><td>Freight added to consumption</td><td>Cost center debited incl. freight</td><td>Full cost on cost center</td></tr>
+        <tr><td>FI-Tax</td><td>Freight invoice with tax code</td><td>Tax determination</td><td>Input tax / reverse-charge lines as configured</td><td>Statutory compliance</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Error Handling &amp; Troubleshooting</h2>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Freight problem"] --> B{"At GR or at MIRO?"}
+  B -->|GR| C{"Account determination error?"}
+  C -->|Yes| D["Maintain OBYC FR1"]
+  C -->|No| E["Freight missing: check PO conditions before GR"]
+  B -->|MIRO| F{"No lines proposed?"}
+  F -->|Yes| G["Check selection and invoicing party"]
+  F -->|No| H{"Invoice blocked?"}
+  H -->|Yes| I["Tolerance OMR6, release MRBR"]
+  H -->|No| J["Check balance and tax"]
+</pre>
+      <div class="diagram-caption">Figure 5: Troubleshooting decision tree.</div>
+    </div>
+
+    <h3>Error 1: No account for freight clearing</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Account determination for entry YCOA FR1 ____ ____ not possible (blank positions depend on the FR1 rules)</td></tr>
+        <tr><td>Message number</td><td>M8 147</td></tr>
+        <tr><td>Category</td><td><span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>Freight condition with accrual key FR1 used, but OBYC FR1 not maintained (or rules require valuation class and the class is missing).</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why does GR fail? No FR1 account. → Why? Freight was never tested. → Why? Test PO had no freight. → Why? Business scenario list missed transporter-arranged deliveries. → Why? Logistics not interviewed during design.</td></tr>
+        <tr><td>Resolution</td><td>Create 21300000 (FS00) if needed and maintain OBYC FR1 → 21300000; transport.</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">OBYC</span>, <span class="tcode">OMWB</span></td></tr>
+        <tr><td>Validation</td><td>Repost GR; FI doc has FR1 line.</td></tr>
+        <tr><td>Prevention</td><td>Test GR for every accrual key in the schema (FR1, FR3...).</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 2: MIRO proposes no delivery cost lines</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>MIRO shows no items for the PO (status message that no suitable items were found; exact text varies)</td></tr>
+        <tr><td>Message number</td><td>Message class M8 (check long text for the number in your system)</td></tr>
+        <tr><td>Category</td><td><span class="badge enduser">Transaction data</span></td></tr>
+        <tr><td>Root cause</td><td>AP clerk left the selection on "Goods/service items" for the freight invoice, or entered invoicing party 300000 instead of 300002, or the GR has not been posted (with GR-based IV, delivery costs are invoiceable only after GR).</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why no lines? Wrong selection. → Why? Clerk always uses default. → Why? No training on delivery costs. → Why? Freight invoices were previously FB60 postings. → Why? AS-IS process was non-PO.</td></tr>
+        <tr><td>Resolution</td><td>Choose "Planned delivery costs", check invoicing party 300002 on the Details tab, confirm GR posted (ME23N PO history).</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">MIRO</span>, <span class="tcode">ME23N</span></td></tr>
+        <tr><td>Validation</td><td>FRB1 line proposed for 5,000.</td></tr>
+        <tr><td>Prevention</td><td>Work instruction for freight invoices; optionally set a user default for the selection.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 3: Freight invoice blocked for payment</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>Warning in MIRO that the price variance exceeds tolerance; invoice is posted with payment block R</td></tr>
+        <tr><td>Message number</td><td>Message class M8 (price variance warning; check long text)</td></tr>
+        <tr><td>Category</td><td><span class="badge enduser">Transaction data</span> / <span class="badge config">Configuration</span></td></tr>
+        <tr><td>Root cause</td><td>Transporter billed 6,000 against planned 5,000; PP tolerance 2 %/INR 500 exceeded.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why blocked? Above tolerance. → Why higher? Diesel surcharge. → Why not in PO? Rate changed after PO. → Why not updated? No process to amend PO freight. → Why? Logistics and procurement work separately.</td></tr>
+        <tr><td>Resolution</td><td>Buyer confirms the surcharge; either release in MRBR or amend PO freight before invoicing. Do not just widen tolerances (business impact: weaker control for all vendors).</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">MRBR</span>, <span class="tcode">ME22N</span>, <span class="tcode">OMR6</span></td></tr>
+        <tr><td>Validation</td><td>Invoice released; appears in payment proposal.</td></tr>
+        <tr><td>Prevention</td><td>Freight rate contracts/condition records; update PO when rates change.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 4: Freight not included in stock value</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>None. Finance notices MAP 100 instead of 105, and freight invoices posting large amounts to stock/PRD in MIRO.</td></tr>
+        <tr><td>Message number</td><td>Not applicable</td></tr>
+        <tr><td>Category</td><td><span class="badge enduser">Transaction data</span></td></tr>
+        <tr><td>Root cause</td><td>Buyer added FRB1 <strong>after</strong> GR. The GR had no freight accrual, so the full freight invoice hits BSX/PRD at MIRO time (and to PRD if stock was already consumed).</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why MAP low? No freight at GR. → Why? Condition added later. → Why? Freight rate unknown at PO time. → Why? Transporter booked at dispatch. → Why? No standard rate card.</td></tr>
+        <tr><td>Resolution</td><td>For future POs, enter estimated freight at PO creation. Current case: accept PRD/stock posting at MIRO, or treat as unplanned delivery cost per policy.</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">ME22N</span>, <span class="tcode">ME23N</span> (PO history), <span class="tcode">MM03</span></td></tr>
+        <tr><td>Validation</td><td>New POs show FR1 accrual at GR.</td></tr>
+        <tr><td>Prevention</td><td>Freight condition records / info record conditions so freight defaults at PO creation.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Error 5: Freight clearing account not clearing</h3>
+    <table>
+      <thead><tr><th>Row</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Error message</td><td>None. 21300000 shows a growing balance.</td></tr>
+        <tr><td>Message number</td><td>Not applicable</td></tr>
+        <tr><td>Category</td><td><span class="badge enduser">Transaction data</span> / <span class="badge enduser">Integration</span></td></tr>
+        <tr><td>Root cause</td><td>Freight vendors' bills posted as non-PO invoices (FB60) to an expense account instead of MIRO against the PO; the accrual from GR remains open and freight is counted twice.</td></tr>
+        <tr><td>Why 1 to Why 5</td><td>Why balance? Accruals never debited. → Why? FB60 used. → Why? AP did not know which PO the bill belongs to. → Why? Transporter bill has no PO number. → Why? PO number not communicated to transporter.</td></tr>
+        <tr><td>Resolution</td><td>Reverse FB60 postings and re-enter via MIRO with planned delivery costs; finance reviews open accruals monthly. Clearing old differences needs agreement with finance (business impact: P&amp;L adjustment).</td></tr>
+        <tr><td>T-code</td><td><span class="tcode">FAGLL03</span>, <span class="tcode">FB08</span>, <span class="tcode">MIRO</span></td></tr>
+        <tr><td>Validation</td><td>Open items on 21300000 reduce to GRs awaiting freight bills.</td></tr>
+        <tr><td>Prevention</td><td>Print PO number on transporter documents; block FB60 for freight vendors by policy.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>Consultant-Level Knowledge</h2>
+
+    <h3>Responsibilities</h3>
+    <ul>
+      <li>Design the delivery cost conditions (which types, % / value / quantity, header or item), accrual keys and clearing accounts with finance.</li>
+      <li>Decide treatment of unplanned delivery costs and tolerances.</li>
+      <li>Train buyers (enter freight and freight vendor in PO) and AP (MIRO selections).</li>
+    </ul>
+
+    <h3>Questions to ask the client</h3>
+    <ol>
+      <li>Who arranges transport: the supplier (price includes freight) or ABC (separate transporter)?</li>
+      <li>How are freight rates agreed: per trip, per KG, % of value? Are there rate contracts?</li>
+      <li>Is freight known at PO time, or only at dispatch?</li>
+      <li>Do you need separate accruals for freight, customs, insurance, loading/unloading?</li>
+      <li>Should unexpected charges on invoices go into inventory value or to a separate expense?</li>
+      <li>What tolerance is acceptable for freight invoices?</li>
+      <li>Are freight bills under reverse charge (GST) or forward charge, and who owns the tax code design?</li>
+      <li>For imports, is customs duty paid to customs authority as a vendor via the PO (customs conditions)?</li>
+    </ol>
+
+    <h3>AS-IS vs TO-BE</h3>
+    <table>
+      <thead><tr><th>Area</th><th>AS-IS</th><th>TO-BE</th></tr></thead>
+      <tbody>
+        <tr><td>Freight booking</td><td>Transporter bill booked as expense via FB60</td><td>Planned freight in PO, MIRO against PO</td></tr>
+        <tr><td>Inventory cost</td><td>Excludes freight</td><td>Landed cost in MAP</td></tr>
+        <tr><td>Liability timing</td><td>At bill receipt</td><td>Accrued at GR (FR1)</td></tr>
+        <tr><td>Control</td><td>No check vs agreed rate</td><td>Tolerance check, payment block</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Fit-gap</h3>
+    <table>
+      <thead><tr><th>Requirement</th><th>Fit / Gap</th><th>Solution</th></tr></thead>
+      <tbody>
+        <tr><td>Freight to separate vendor</td><td>Fit</td><td>Vendor in condition details</td></tr>
+        <tr><td>Separate accrual for loading charges</td><td>Fit (config)</td><td>Z condition type with own accrual key (e.g. FR2) and OBYC account</td></tr>
+        <tr><td>One freight invoice covering many POs</td><td>Fit</td><td>MIRO with multiple PO references (or delivery note / bill of lading reference)</td></tr>
+        <tr><td>Freight per truck shared across POs by weight</td><td>Partial / Gap</td><td>Header conditions per PO; cross-PO allocation needs TM or custom logic</td></tr>
+        <tr><td>Automatic freight rate by route</td><td>Partial</td><td>Condition records with access sequence (e.g. by vendor/plant); route-based needs custom condition table or TM</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Documentation and FS</h3>
+    <p>Document condition types, schema steps and accrual keys, OBYC FR1/FR3/UPF entries, unplanned cost setting, tolerance keys. FS needed for: (R) freight accrual ageing report by transporter if standard line items are insufficient; (E) custom condition table for route-based freight; (I) interface for transporter e-invoices; (F) PO form printing freight vendor details.</p>
+
+    <h3>Test cases</h3>
+    <table>
+      <thead><tr><th>ID</th><th>Test</th><th>Expected result</th></tr></thead>
+      <tbody>
+        <tr><td>FR-01</td><td>PO with FRB1 5,000 and vendor 300002</td><td>Effective value 105,000; vendor on condition</td></tr>
+        <tr><td>FR-02</td><td>GR full (V-price)</td><td>Dr BSX 105,000, Cr WRX 100,000, Cr FR1 5,000; MAP 105</td></tr>
+        <tr><td>FR-03</td><td>GR partial 400 KG</td><td>FR1 2,000</td></tr>
+        <tr><td>FR-04</td><td>MIRO freight, planned delivery costs</td><td>Dr FR1 5,000 / Cr 300002</td></tr>
+        <tr><td>FR-05</td><td>MIRO freight 5,400</td><td>400 to BSX (stock sufficient)</td></tr>
+        <tr><td>FR-06</td><td>S-price material GR with freight</td><td>Freight in PRD</td></tr>
+        <tr><td>FR-07</td><td>Unplanned delivery cost 800</td><td>UPF account (or distributed per setting)</td></tr>
+        <tr><td>FR-08</td><td>Freight invoice above tolerance</td><td>Payment block R; MRBR release</td></tr>
+        <tr><td>FR-09</td><td>Material vendor bills freight on same invoice</td><td>Selection goods + planned delivery costs clears WRX and FR1</td></tr>
+      </tbody>
+    </table>
+
+    <h3>UAT, transports, cutover, support</h3>
+    <ul>
+      <li><strong>UAT:</strong> buyers, stores, AP and finance test jointly; typical defects: freight vendor not proposed in MIRO, FR1 account missing in company code, wrong tax on freight.</li>
+      <li><strong>Transports:</strong> M/06, M/08, OBYC, unplanned cost setting, OMR6 are customizing; condition records (MEK1/ME11) are master data, created per system.</li>
+      <li><strong>Cutover:</strong> for open POs migrated with partial GRs, decide whether freight accruals are migrated (FI balance on 21300000 with open item details) or whether open freight is invoiced as unplanned.</li>
+      <li><strong>Production support:</strong> clearing account reconciliation, invoices without lines, blocked freight invoices, MAP questions.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Practical Assessment</h2>
+
+    <h3>Beginner</h3>
+    <details class="qa"><summary>B1. What is the difference between planned and unplanned delivery costs?</summary><div class="answer"><p>Planned: entered in the PO as conditions, accrued at GR, invoiced against the PO. Unplanned: unknown at PO time, entered only in MIRO; distributed to items or posted to a separate G/L per configuration.</p></div></details>
+    <details class="qa"><summary>B2. What do FRA1, FRB1 and FRC1 mean?</summary><div class="answer"><p>Freight as percentage of value (FRA1), absolute amount (FRB1), and per quantity (FRC1).</p></div></details>
+    <details class="qa"><summary>B3. Which OBYC key holds the freight clearing account?</summary><div class="answer"><p>FR1 (customs clearing typically FR3).</p></div></details>
+    <details class="qa"><summary>B4. How do you pay freight to a different vendor?</summary><div class="answer"><p>Enter the freight vendor in the condition details of the freight condition in the PO. Then post MIRO for that vendor with the "Planned delivery costs" selection.</p></div></details>
+    <details class="qa"><summary>B5. What accounting entry does a GR with planned freight create?</summary><div class="answer"><p>Dr inventory (material + freight for V-price), Cr GR/IR (material value), Cr freight clearing (freight). For S-price, inventory at standard and the difference to PRD.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>S1. The steel supplier bills freight on the same invoice as the material. How does AP post?</summary><div class="answer"><p>MIRO with selection "Goods/service items + planned delivery costs" (the freight condition vendor is the material vendor). Both GR/IR and freight clearing are debited on one invoice.</p></div></details>
+    <details class="qa"><summary>S2. Freight invoice is 10 % higher than planned and half the material is consumed. What happens?</summary><div class="answer"><p>If within tolerance (or released), for a V-price material the extra freight is split: share for remaining stock to BSX (MAP rises), share for consumed quantity to PRD. For S-price all extra goes to PRD.</p></div></details>
+    <details class="qa"><summary>S3. Finance wants loading charges accrued separately from freight. How?</summary><div class="answer"><p>Create a Z condition type (copy of FRB1, category B, accruals ticked), add it to the schema with its own accrual key (e.g. FR2 or a dedicated key per your design), and maintain a separate OBYC account.</p></div></details>
+    <details class="qa"><summary>S4. Import PO: customs duty paid to customs authority, freight to a forwarder. Design?</summary><div class="answer"><p>Customs condition (e.g. ZOA1/ZOB1) with customs authority as condition vendor and accrual key for customs (FR3); freight condition with forwarder as vendor and FR1. Each vendor's invoice is posted in MIRO with "Planned delivery costs".</p></div></details>
+    <details class="qa"><summary>S5. Unplanned delivery costs keep distorting MAP. What do you suggest?</summary><div class="answer"><p>Switch the company-code setting to post unplanned delivery costs to a separate G/L (UPF) after finance agrees, and encourage buyers to plan freight in the PO.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>T1. GR fails with account determination error mentioning FR1.</summary><div class="answer"><p>Maintain OBYC FR1 (M8 147 context) with a freight clearing account that exists in the company code; check the FR1 rules (valuation class needed?).</p></div></details>
+    <details class="qa"><summary>T2. MIRO for the freight vendor shows no lines.</summary><div class="answer"><p>Wrong selection (use Planned delivery costs), wrong invoicing party, or GR not yet posted for GR-based IV.</p></div></details>
+    <details class="qa"><summary>T3. Freight clearing balance keeps growing.</summary><div class="answer"><p>Freight bills booked outside MIRO (FB60) or not yet received. Reconcile open items with PO history, reverse wrong FB60 postings, enforce PO-based freight invoicing.</p></div></details>
+
+    <h3>Configuration</h3>
+    <details class="qa"><summary>C1. Which settings make a condition type a planned delivery cost?</summary><div class="answer"><p>In M/06: condition category B (delivery costs) and the Accruals indicator; in M/08: the condition in the vendor's schema with an accrual key (e.g. FR1); OBYC account for that key.</p></div></details>
+    <details class="qa"><summary>C2. Where do you decide how unplanned delivery costs post?</summary><div class="answer"><p>In Logistics Invoice Verification → Incoming Invoice, the unplanned delivery costs activity, per company code: distribute among items or post to a separate G/L account (OBYC UPF).</p></div></details>
+
+    <h3>Real-time client scenario</h3>
+    <details class="qa"><summary>R1. The client's product costs look too low and the P&amp;L has a large "freight expense" account. Analyse and fix.</summary><div class="answer"><p>Root cause: freight booked as expense via FB60, not included in inventory. Fix: 1) Configure/enable FRB1/FRC1 with accrual FR1; 2) freight rates as condition records so they default; 3) freight vendor in conditions; 4) MIRO with planned delivery costs for transporter bills; 5) unplanned costs policy; 6) monthly FR1 clearing review. Result: MAP includes freight, accurate product cost, liability at GR, and controlled freight payments.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">A-B-C of Freight</div>
+      <p><strong>FRA1 = A for "As a percent", FRB1 = B for "Block amount", FRC1 = C for "Count / quantity".</strong> (Their calculation types are A, B and C too.)</p>
+      <p><strong>One-line trick:</strong> "Plan it in the PO, park it in FR1 at GR, pay it in MIRO with Planned delivery costs."</p>
+      <p><strong>Analogy:</strong> Ordering furniture online with a separate courier: the shop's bill (material) and the courier's bill (freight) arrive separately, but both belong to the same order and both are part of what the sofa really cost.</p>
+      <div class="flow-line"><span>ME21N + FRB1</span><i>→</i><span>MIGO 101: BSX / WRX / FR1</span><i>→</i><span>MIRO 300000</span><i>→</i><span>MIRO 300002</span><i>→</i><span>FR1 = 0</span></div>
+    </div>
+    <table>
+      <thead><tr><th>T-code / key</th><th>Remember as</th></tr></thead>
+      <tbody>
+        <tr><td><span class="tcode">M/06</span></td><td>Condition types (category B, accruals)</td></tr>
+        <tr><td><span class="tcode">M/08</span></td><td>Calculation schema (accrual key FR1)</td></tr>
+        <tr><td><span class="tcode">OBYC</span> FR1 / FR3</td><td>Freight / customs clearing</td></tr>
+        <tr><td>FRE</td><td>Purchase freight (purchase account management only)</td></tr>
+        <tr><td>UPF</td><td>Unplanned delivery costs separate G/L</td></tr>
+        <tr><td><span class="tcode">ME21N</span></td><td>Enter FRB1 + vendor in condition details</td></tr>
+        <tr><td><span class="tcode">MIRO</span></td><td>Planned delivery costs selection; Details tab for unplanned</td></tr>
+        <tr><td><span class="tcode">OMR6</span> / <span class="tcode">MRBR</span></td><td>Tolerances / release blocked invoices</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Freight Charges in PO — 3-minute revision</span><span>Topic 31</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Planned delivery costs (PO conditions FRA1/FRB1/FRC1, customs) vs unplanned (MIRO Details tab).</td></tr>
+          <tr><td>Business purpose</td><td>Landed cost in inventory, liability at GR, separate freight vendor payment, invoice control.</td></tr>
+          <tr><td>Prerequisites</td><td>Freight vendor BP, condition types in schema with accrual key, OBYC FR1, tolerances.</td></tr>
+          <tr><td>SPRO path</td><td>MM → Purchasing → Conditions → Define Price Determination Process (condition types, calculation schema); MM → Valuation and Account Assignment → ... Configure Automatic Postings; MM → LIV → Incoming Invoice (unplanned delivery costs).</td></tr>
+          <tr><td>T-codes</td><td>M/06, M/08, OBYC, ME21N, MIGO, MIRO, OMR6, MRBR, ME23N, FAGLL03</td></tr>
+          <tr><td>Process flow</td><td>PO + FRB1 (vendor 300002) → GR: Dr BSX 105k / Cr WRX 100k / Cr FR1 5k → MIRO material → MIRO freight: Dr FR1 / Cr 300002.</td></tr>
+          <tr><td>Integration</td><td>FI-GL (clearing), FI-AP (two vendors), ML/CO-PC (MAP), FI-Tax (freight tax).</td></tr>
+          <tr><td>Common errors</td><td>M8 147 for FR1; no lines in MIRO (wrong selection/vendor); payment block; freight added after GR; FR1 not clearing due to FB60.</td></tr>
+          <tr><td>Memory trick</td><td>A-B-C: FRA1 percent, FRB1 block amount, FRC1 count/quantity.</td></tr>
+          <tr><td>Consultant tip</td><td>Get freight into the PO before GR (condition records help) and review the FR1 clearing account every month with finance.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK YOUR UNDERSTANDING ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Self-Check</span>Check Your Understanding</h2>
+    <details class="qa"><summary>Q1. Where in the PO do you enter the freight vendor?</summary><div class="answer"><p>In the condition details of the freight condition line (item or header Conditions tab).</p></div></details>
+    <details class="qa"><summary>Q2. With V-price, PO 100,000 + freight 5,000 for 1,000 KG and no prior stock, what is the MAP after GR?</summary><div class="answer"><p>INR 105 per KG.</p></div></details>
+    <details class="qa"><summary>Q3. Which MIRO selection is used for the transporter's invoice?</summary><div class="answer"><p>Planned delivery costs.</p></div></details>
+    <details class="qa"><summary>Q4. For an S-price material, where does planned freight post at GR?</summary><div class="answer"><p>To price differences (PRD); stock stays at standard price.</p></div></details>
+    <details class="qa"><summary>Q5. What are the two options for unplanned delivery costs?</summary><div class="answer"><p>Distribute among invoice items, or post to a separate G/L account (UPF).</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Practical exercise</span>
+      <p><strong>Task:</strong> (1) Create a PO for vendor 300000, RAW001 1,000 KG at 100, add FRB1 5,000 with vendor 300002. (2) Post GR 101. (3) Post MIRO for 300000 (Goods/service items, 100,000). (4) Post MIRO for 300002 (Planned delivery costs, 5,400). (5) Check ME23N PO history and MM03 Accounting 1.</p>
+      <p><strong>Expected result:</strong> GR FI doc: Dr 13100000 105,000 / Cr 21100000 100,000 / Cr 21300000 5,000 (example accounts). Freight invoice: Dr 21300000 5,000, Dr 13100000 400 / Cr vendor 300002 5,400 (if within tolerance). MAP 105.40. PO history shows GR, goods invoice and delivery cost invoice; GR/IR and freight clearing for the PO are zero.</p>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>
