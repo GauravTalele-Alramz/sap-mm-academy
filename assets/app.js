@@ -61,12 +61,15 @@
     aside.setAttribute("aria-label", "Course navigation");
     var logo = TRACK ? TRACK.logo : ACADEMY.logo;
     var html = '' +
+      '<button type="button" class="side-collapse" id="collapseBtn" aria-label="Hide menu" title="Hide menu">' +
+      '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m15 18-6-6 6-6"/></svg></button>' +
       (TRACK ? '<a class="side-switch" href="' + root + 'index.html">← All skills · ' + esc(ACADEMY.name) + '</a>' : '') +
       '<a class="brand" href="' + (TRACK ? trackBase : root) + 'index.html"><div class="brand-logo"' + (TRACK && TRACK.color ? ' style="background:' + esc(TRACK.color) + '"' : '') + '>' + esc(logo) + '</div><div><div class="brand-name">' + esc(TRACK ? TRACK.title : ACADEMY.name) + '</div><div class="brand-sub">' + esc(TRACK ? TRACK.subtitle || "" : ACADEMY.tagline) + '</div></div></a>' +
       '<div class="side-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input type="search" id="navSearch" placeholder="' + (TRACK ? 'Search topics…' : 'Search skills…') + '  ( / )" autocomplete="off"></div>' +
       (TRACK ? '<div class="side-progress"><span id="progTxt"></span><div class="bar"><span id="progBar"></span></div></div>' : '') +
       '<nav class="side-nav" id="sideNav">';
     if (TRACK) html += '<a class="nav-home' + (currentFile ? '' : ' active') + '" href="' + trackBase + 'index.html"><span class="nav-num">⌂</span>Track Home &amp; Roadmap</a>';
+    if (TRACK && TRACK.resources && TRACK.resources.length) html += '<a class="nav-home" href="' + trackBase + 'index.html#resources"><span class="nav-num">⤓</span>Resources · ' + TRACK.resources.length + '</a>';
     else html += homeNav();
     var collapsed = store.get("academy-collapsed-" + trackId, {});
     NAV.forEach(function (s) {
@@ -99,11 +102,16 @@
       var tb = document.createElement("div");
       tb.className = "topbar";
       var title = currentFile ? (flat.filter(function (t) { return t.file === currentFile; })[0] || {}).title : (TRACK ? TRACK.title : ACADEMY.name);
-      tb.innerHTML = '<button type="button" id="menuBtn" aria-label="Open navigation"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button><span class="t-title">' + esc(title || "") + '</span>';
+      tb.innerHTML = '<button type="button" id="menuBtn" aria-label="Open menu" title="Open menu"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button><span class="t-title">' + esc(title || "") + '</span>';
       page.insertBefore(tb, page.firstChild);
-      document.getElementById("menuBtn").addEventListener("click", function () { body.classList.add("nav-open"); });
+      document.getElementById("menuBtn").addEventListener("click", function () {
+        if (isMobile()) body.classList.add("nav-open"); else setCollapsed(false);
+      });
     }
     scrim.addEventListener("click", function () { body.classList.remove("nav-open"); });
+    document.getElementById("collapseBtn").addEventListener("click", function () {
+      if (isMobile()) body.classList.remove("nav-open"); else setCollapsed(true);
+    });
     aside.addEventListener("click", function (e) { if (e.target.closest("a")) body.classList.remove("nav-open"); });
 
     // collapse
@@ -133,6 +141,7 @@
     document.addEventListener("keydown", function (e) {
       if (e.key === "/" && document.activeElement.tagName !== "INPUT") { e.preventDefault(); input.focus(); }
       if (e.key === "Escape") body.classList.remove("nav-open");
+      if ((e.ctrlKey || e.metaKey) && (e.key === "b" || e.key === "B") && !isMobile()) { e.preventDefault(); setCollapsed(!body.classList.contains("nav-collapsed")); }
     });
 
     document.getElementById("themeBtn").addEventListener("click", function () {
@@ -149,6 +158,30 @@
       nav.scrollTop = act.offsetTop - nav.offsetTop - nav.clientHeight / 3;
     }, 0);
     updateProgress();
+  }
+
+  /* ---------- drawer: the left menu collapses on desktop and slides in on mobile ---------- */
+  function isMobile() { return window.matchMedia("(max-width: 900px)").matches; }
+  function setCollapsed(c) {
+    body.classList.toggle("nav-collapsed", c);
+    store.set("academy-nav-collapsed", c);
+  }
+  if (store.get("academy-nav-collapsed", false)) body.classList.add("nav-collapsed");
+
+  /* ---------- downloadable resources (track home) ---------- */
+  function buildResources() {
+    var host = document.getElementById("trackResources");
+    if (!host || !TRACK) return;
+    var list = TRACK.resources || [];
+    if (!list.length) { host.innerHTML = '<p class="res-empty">No resources yet.</p>'; return; }
+    host.innerHTML = '<div class="res-list">' + list.map(function (r) {
+      var href = trackBase + r.file, name = r.file.split("/").pop();
+      var meta = [r.type, r.pages ? r.pages + " pages" : "", r.size, r.updated ? "Updated " + r.updated : ""].filter(Boolean).join(" · ");
+      return '<div class="res-item"><div class="res-icon">' + esc((r.type || "FILE").slice(0, 4)) + '</div>' +
+        '<div class="res-body"><h3>' + esc(r.title) + '</h3>' + (r.desc ? '<p>' + esc(r.desc) + '</p>' : '') + '<span class="res-meta">' + esc(meta) + '</span></div>' +
+        '<div class="res-actions"><a class="res-btn" href="' + esc(href) + '" download="' + esc(name) + '">⤓ Download</a>' +
+        '<a class="res-btn alt" href="' + esc(href) + '" target="_blank" rel="noopener">Open</a></div></div>';
+    }).join("") + '</div>';
   }
 
   /* platform home: one sidebar group per category, one link per skill */
@@ -187,11 +220,29 @@
     var wrap = document.querySelector(".content-wrap");
     if (!wrap || !chapters.length) return;
     var toc = document.createElement("aside");
-    toc.className = "toc";
-    var h = '<div class="toc-title">On this page</div>';
+    toc.className = "toc"; toc.id = "toc"; toc.setAttribute("aria-label", "On this page");
+    var h = '<div class="toc-head"><div class="toc-title">On this page</div>' +
+      '<button type="button" class="toc-close" id="tocClose" aria-label="Hide page index" title="Hide page index">' +
+      '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m9 18 6-6-6-6"/></svg></button></div>';
     chapters.forEach(function (c) { h += '<a href="#' + c.id + '" data-target="' + c.id + '">' + esc(chapterLabel(c)) + '</a>'; });
     toc.innerHTML = h;
     wrap.appendChild(toc);
+
+    /* right-hand index drawer: collapses on wide screens, slides in on narrow ones */
+    var tab = document.createElement("button");
+    tab.type = "button"; tab.className = "toc-tab"; tab.id = "tocTab";
+    tab.setAttribute("aria-controls", "toc"); tab.title = "Show page index";
+    tab.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m15 18-6-6 6-6"/></svg><span>On this page</span>';
+    body.appendChild(tab);
+    function narrow() { return window.matchMedia("(max-width: 1200px)").matches; }
+    function setTocCollapsed(c) { body.classList.toggle("toc-collapsed", c); store.set("academy-toc-collapsed", c); }
+    if (store.get("academy-toc-collapsed", false)) body.classList.add("toc-collapsed");
+    tab.addEventListener("click", function () { if (narrow()) body.classList.add("toc-open"); else setTocCollapsed(false); });
+    document.getElementById("tocClose").addEventListener("click", function () { if (narrow()) body.classList.remove("toc-open"); else setTocCollapsed(true); });
+    toc.addEventListener("click", function (e) { if (e.target.closest("a") && narrow()) body.classList.remove("toc-open"); });
+    var scrim = document.querySelector(".scrim");
+    if (scrim) scrim.addEventListener("click", function () { body.classList.remove("toc-open"); });
+    document.addEventListener("keydown", function (e) { if (e.key === "Escape") body.classList.remove("toc-open"); });
   }
   function spy() {
     var y = window.scrollY + 120, cur = null;
@@ -355,7 +406,9 @@
     buildSidebar();
     buildToc();
     buildTopicExtras();
+    buildResources();
     wrapTables();
+    if (location.hash) { var tgt = document.getElementById(location.hash.slice(1)); if (tgt) setTimeout(function () { tgt.scrollIntoView(); }, 0); }
     window.addEventListener("scroll", spy, { passive: true });
     spy();
     if (document.readyState === "complete") renderMermaid(); else window.addEventListener("load", function () { renderMermaid(); });

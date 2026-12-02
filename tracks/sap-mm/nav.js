@@ -8,6 +8,28 @@ window.ACADEMY_TRACKS["sap-mm"] = {
   logo: "MM",
   color: "linear-gradient(135deg, #0a6ed1, #5b4bdb)",
   legacyStorageKey: "sapmm-done",   // keeps progress saved before the multi-skill restructure
+  /* Downloadable resources shown in the track's Resources section. Add as many as you like.
+     file is relative to this track folder; type/size/pages/updated are shown as labels. */
+  resources: [
+    {
+      title: "Table-Level Configuration Handbook",
+      desc: "Chapter 3A from all 35 topics in one PDF: the customizing tables, fields and values behind every SPRO setting, how to find the intended value and how to change it safely.",
+      file: "resources/sap-mm-table-level-configuration-handbook.pdf",
+      type: "PDF", size: "3.7 MB", pages: 192, updated: "2026-12-02"
+    },
+    {
+      title: "SAP MM Process Handbook",
+      desc: "All 37 topics as crisp 2-page revision sheets: key concepts, process diagrams, steps with T-codes, configuration, ABC Manufacturing examples, memory tricks and consultant must-knows. Plus movement type, OBYC and T-code cheat sheets.",
+      file: "resources/sap-mm-process-handbook.pdf",
+      type: "PDF", size: "2.5 MB", pages: 97, updated: "2026-12-02"
+    },
+    {
+      title: "SAP MM Process Handbook (Markdown)",
+      desc: "All 37 topics as crisp 2-page revision sheets: key concepts, Mermaid process diagrams, steps with T-codes, configuration, ABC Manufacturing examples, memory tricks and consultant must-knows. Plus movement type, OBYC and T-code cheat sheets.",
+      file: "resources/sap-mm-process-handbook.md",
+      type: "MD", size: "310 KB", updated: "2026-12-02"
+    }
+  ],
   stages: [
   {
     stage: "Beginner", cls: "s-beginner",

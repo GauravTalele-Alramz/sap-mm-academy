@@ -18,6 +18,7 @@ tracks/
     nav.js                  Track metadata + ordered stages/topics (drives sidebar & prev/next)
     access.js               The skill's 6-digit access code (stored as a salted hash, JSON object)
     AUTHORING_GUIDE.md      Content rules specific to this skill
+    resources/              Downloadable files listed in the track's Resources section (PDFs etc.)
     topics/                 One HTML page per topic (+ _TEMPLATE.html)
   _starter/                 Copy this to start a new skill
 tools/set-code.html         Browser page that generates a skill's access.js (set or rotate a code)
@@ -32,9 +33,30 @@ tools/set-code.html         Browser page that generates a skill's access.js (set
    `data-root="../../../" data-track="<id>" data-topic="<file name>"`.
 5. Register the skill in `assets/catalog.js` (title, category, logo, description). Use `status: "soon"` to show it greyed out before it is ready.
 6. Set its access code: open `tools/set-code.html` in a browser, enter the skill id (and a code, or leave it empty for a random one), then save the result as `tracks/<id>/access.js`. A skill without `access.js` cannot be opened.
-7. Optionally add `tracks/<id>/AUTHORING_GUIDE.md` with skill-specific content rules (see the SAP MM one as a model).
+7. Optionally add downloads: put files in `tracks/<id>/resources/` and list each one in the `resources` array of `nav.js`.
+8. Optionally add `tracks/<id>/AUTHORING_GUIDE.md` with skill-specific content rules (see the SAP MM one as a model).
 
 The sidebar, table of contents, "mark complete" button, progress bar and prev/next pager are all injected by `assets/app.js`. Do not hand-write them.
+
+## Resources (downloads)
+
+Each skill can offer any number of downloadable files. List them in the `resources` array of `tracks/<id>/nav.js`:
+
+```js
+resources: [
+  { title: "Table-Level Configuration Handbook", desc: "…", file: "resources/handbook.pdf",
+    type: "PDF", size: "3.7 MB", pages: 192, updated: "2026-12-02" },
+  { title: "Another file", file: "resources/another.pdf", type: "PDF" }
+]
+```
+
+They appear in a **Resources** section on the track home page, each with a **Download** and an **Open** button, and in a "Resources" link in the sidebar. On a hosted site, Download saves the file. When the site is opened from disk, browsers open the PDF in their viewer instead; save it from there.
+
+SAP MM ships with `resources/sap-mm-table-level-configuration-handbook.pdf`: Chapter 3A from all 35 topics that have one (topics 34 and 37 have no Chapter 3A).
+
+## Navigation drawer
+
+The left menu is a drawer. On desktop, the ‹ button at its top hides it and the ☰ button brings it back (shortcut: Ctrl/Cmd + B); the choice is remembered in this browser. On phones and narrow windows it slides over the page and closes with ‹, Esc or a tap outside.
 
 ## Access codes
 
@@ -44,7 +66,7 @@ Every skill's pages (its roadmap and all topics) stay hidden behind a 6-digit co
 - **To change a code:** open `tools/set-code.html`, generate the file and replace `tracks/<id>/access.js`. The tool shows the code once; keep it somewhere safe, because it cannot be recovered from the file.
 - **No caching:** the unlock is never remembered. Nothing goes into localStorage, sessionStorage, cookies or the HTTP cache, so the code is asked again on every page load, including reload and back/forward. `access.js` is loaded with a cache-busting query each time and removed from memory after it is read, and every page carries no-cache meta tags.
 - **Hosting:** if your static host lets you set headers, add `Cache-Control: no-store` as well. Meta tags alone are not honoured by every browser.
-- **Limits:** this is a client-side gate on a static site. Anyone who reads the raw HTML files can see the content, and a 6-digit code can be brute-forced offline from the hash. It keeps casual visitors out. To truly protect content, put the site behind server-side authentication (for example Cloudflare Access, Netlify password protection, or a small backend that serves pages only after verifying the code).
+- **Limits:** this is a client-side gate on a static site. Resource files such as PDFs are also reachable by direct link. Anyone who reads the raw HTML files can see the content, and a 6-digit code can be brute-forced offline from the hash. It keeps casual visitors out. To truly protect content, put the site behind server-side authentication (for example Cloudflare Access, Netlify password protection, or a small backend that serves pages only after verifying the code).
 
 ## Progress storage
 
