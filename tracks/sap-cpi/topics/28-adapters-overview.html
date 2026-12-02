@@ -1,0 +1,1096 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Adapter Landscape · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="28-adapters-overview.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 28 · Phase 2 · Production Readiness</div>
+    <h1>Adapter Landscape</h1>
+    <p>Know every standard Cloud Integration adapter well enough to pick the right one in a design meeting: which side it works on, whether it is synchronous, how it authenticates, which settings matter, how to make addresses dynamic, how to test connectivity before you blame your iFlow, and how to practise against open-source mock endpoints.</p>
+    <div class="hero-chips"><span>Sender vs Receiver</span><span>HTTPS / HTTP</span><span>SOAP / SAP RM</span><span>OData V2 / V4</span><span>ProcessDirect</span><span>SFTP / Mail / AMQP</span><span>Connectivity Tests</span><span>${header.x} in addresses</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>An <strong>adapter</strong> is the piece of Cloud Integration that speaks a specific protocol to the outside world. Your iFlow logic (Content Modifier, mapping, Router, script) works on a neutral Camel message: body, headers, properties. Adapters translate between that neutral message and HTTP requests, SOAP envelopes, files on an SFTP server, e-mails, IDocs, AMQP messages, database statements and so on. You configure an adapter on the <strong>channel</strong>: the arrow between a participant (sender or receiver box) and the integration process.</p>
+    <p>Why does this matter so much? Because most production problems are not in your mapping, they are at the edges: wrong URL, wrong authentication type, a certificate the partner does not trust, a timeout too short, a polling adapter that picks up the same file twice. Choosing the right adapter and understanding its settings is half of an integration consultant's job.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Adapters are plug adapters for travel. Your laptop (the iFlow) always has the same plug. In India, Germany, the US or New Zealand the wall socket differs (HTTP, SOAP, SFTP, IDoc). The travel adapter converts the shape without changing what flows through. A <strong>sender</strong> adapter is the socket where electricity (messages) comes in to your laptop; a <strong>receiver</strong> adapter is where your laptop powers another device.</div>
+
+    <h3>Sender vs receiver: the one rule</h3>
+    <p>The direction is always seen <strong>from the iFlow</strong>. A <strong>sender adapter</strong> sits on the arrow from a Sender participant to the Start event: it brings messages <em>into</em> the iFlow, either because a system calls CPI (HTTPS, SOAP, IDoc, AS2, XI: the iFlow exposes an endpoint) or because CPI polls a source (SFTP, FTP, Mail, JMS, AMQP, Kafka, SuccessFactors, Ariba: the iFlow pulls). A <strong>receiver adapter</strong> sits on the arrow from a step (Request Reply, Send, End or a Content Enricher) to a Receiver participant: CPI calls out.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  S1["Partner calls CPI"] -->|"HTTPS, SOAP, IDoc, AS2, XI"| P["Integration Process"]
+  S2["CPI polls a source"] -->|"SFTP, Mail, JMS, AMQP, Kafka"| P
+  T["Timer start event"] --> P
+  P -->|"HTTP, SOAP, OData, RFC, IDoc"| R1["Synchronous receivers"]
+  P -->|"SFTP, Mail, JMS, AMQP, Kafka"| R2["Asynchronous receivers"]
+  P -->|"ProcessDirect"| R3["Another iFlow on the same tenant"]
+</pre>
+      <div class="diagram-caption">Figure: Push senders expose an endpoint, polling senders fetch, a Timer starts the flow with no sender at all. Receivers are called from Request Reply (synchronous) or Send (fire and forget).</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Adapter</td><td>Protocol component that converts between an external protocol and the Camel message.</td></tr>
+        <tr><td>Channel</td><td>The configured connection (arrow) in the iFlow where you choose the adapter and fill its tabs.</td></tr>
+        <tr><td>Sender adapter</td><td>Inbound to the iFlow. Push (the partner calls an endpoint) or poll (CPI fetches on a schedule).</td></tr>
+        <tr><td>Receiver adapter</td><td>Outbound from the iFlow.</td></tr>
+        <tr><td>Synchronous (sync)</td><td>The caller waits for a response in the same connection (request-reply).</td></tr>
+        <tr><td>Asynchronous (async)</td><td>Fire and forget: the message is handed over and the caller does not wait for business processing.</td></tr>
+        <tr><td>Message exchange pattern (MEP)</td><td>One-Way (async) or Request-Reply (sync), configured on SOAP and some others.</td></tr>
+        <tr><td>Address</td><td>For push senders: the relative path under <code>/http</code>, <code>/cxf</code> etc. on your runtime host. For receivers: the full target URL or host.</td></tr>
+        <tr><td>Dynamic address</td><td>An address containing <code>${header.x}</code>, <code>${property.x}</code> or <code>${date:...}</code>, resolved per message.</td></tr>
+        <tr><td>Externalized parameter</td><td><code>{{NAME}}</code> placeholder set per tenant at deploy time (dev, QA, prod values).</td></tr>
+        <tr><td>Proxy Type</td><td>Internet (direct) or On-Premise (through Cloud Connector, with Location ID).</td></tr>
+        <tr><td>Credential Name</td><td>Name of a security material artifact (User Credentials, OAuth2 Client Credentials, Secure Parameter) deployed in Manage Security.</td></tr>
+        <tr><td>Principal propagation</td><td>Forwarding the identity of the calling user to an on-premise system through Cloud Connector.</td></tr>
+        <tr><td>Polling</td><td>Sender adapter checks a source on a schedule (SFTP folder, mailbox, OData entity set).</td></tr>
+        <tr><td>Adapter version</td><td>Each channel records the version of the adapter it was created with (for example 1.15); newer versions add fields.</td></tr>
+        <tr><td>Connectivity Test</td><td><span class="path">Monitor → Integrations and APIs → Manage Security → Connectivity Tests</span>: tests TLS, SSH, SMTP and other connections from the tenant without an iFlow.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC's landscape needs almost every adapter family: S/4HANA <code>S4D</code> sends sales order IDocs and offers OData services and BAPIs (IDoc, OData, RFC via Cloud Connector <code>ABC_PUNE</code>); the warehouse partner exchanges files on <code>sftp.abc-warehouse.example.com</code> (SFTP); Salesforce is reached over REST (HTTP or Open Connectors); order events go to Event Mesh queue <code>abc/orders/created</code> (AMQP); alerts go out by Gmail SMTP (Mail); reusable sub-flows are called with ProcessDirect. This topic gives you the map; topics 29 to 36 go deep into each.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Lab iFlow</div><div class="v">ABC_Adapter_Showcase</div></div>
+      <div class="data-card"><div class="k">Address</div><div class="v">/abc/adapters/showcase</div></div>
+      <div class="data-card"><div class="k">HTTP target</div><div class="v">WireMock or postman-echo.com</div></div>
+      <div class="data-card"><div class="k">SOAP target</div><div class="v">ABC_Lab_SOAP_Mock</div></div>
+      <div class="data-card"><div class="k">ProcessDirect target</div><div class="v">/abc/pd/echo</div></div>
+      <div class="data-card"><div class="k">Cloud Connector</div><div class="v">ABC_PUNE</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Build the showcase iFlows</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>All lab parts work on trial (HTTP to a public echo service, SOAP to your own mock iFlow, ProcessDirect)</td></tr>
+        <tr><td>SAP Help Portal</td><td>Adapter reference pages</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Configure Communication Channels" and the adapter name</td></tr>
+        <tr><td>SAP Cloud Connector</td><td>Reach local mocks (WireMock, SFTPGo, Mailpit) from CPI</td><td><a href="https://tools.hana.ondemand.com/#cloud" target="_blank" rel="noopener">tools.hana.ondemand.com</a></td><td>Free download (SAP software)</td><td>None for Cloud Connector; JDK: <a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td><td>Covered in <a href="31-cloud-connector.html">Topic 31</a>; optional here</td></tr>
+        <tr><td>WireMock</td><td>Mock REST and SOAP endpoints with exact responses and errors</td><td><a href="https://wiremock.org" target="_blank" rel="noopener">wiremock.org</a></td><td>Open source</td><td>Itself open source</td><td>Standalone JAR: <code>java -jar wiremock-standalone.jar --port 8080</code></td></tr>
+        <tr><td>json-server</td><td>Instant fake REST API from a JSON file</td><td><a href="https://github.com/typicode/json-server" target="_blank" rel="noopener">github.com/typicode/json-server</a></td><td>Open source</td><td>Itself open source</td><td>Needs Node.js (<a href="https://nodejs.org" target="_blank" rel="noopener">nodejs.org</a>, open source)</td></tr>
+        <tr><td>SFTPGo</td><td>Local SFTP/FTP server for SFTP and FTP adapter practice</td><td><a href="https://github.com/drakkan/sftpgo" target="_blank" rel="noopener">github.com/drakkan/sftpgo</a></td><td>Open source</td><td>Itself open source; OpenSSH server (<a href="https://www.openssh.com" target="_blank" rel="noopener">openssh.com</a>)</td><td>Expose only via Cloud Connector, never open to the internet</td></tr>
+        <tr><td>Mailpit</td><td>Local SMTP catcher with web UI for Mail receiver practice</td><td><a href="https://mailpit.axllent.org" target="_blank" rel="noopener">mailpit.axllent.org</a></td><td>Open source</td><td>Itself open source</td><td>SMTP on port 1025, UI on 8025 by default</td></tr>
+        <tr><td>Apache ActiveMQ Artemis</td><td>AMQP 1.0 broker for AMQP adapter concepts</td><td><a href="https://activemq.apache.org/components/artemis/" target="_blank" rel="noopener">activemq.apache.org</a></td><td>Open source</td><td>Itself open source; <a href="https://www.rabbitmq.com" target="_blank" rel="noopener">RabbitMQ</a> with AMQP 1.0</td><td>Event Mesh is the SAP managed option (<a href="35-event-mesh.html">Topic 35</a>)</td></tr>
+        <tr><td>Postman</td><td>Call the showcase iFlow</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a></td><td>Reuse Topic 7 auth</td></tr>
+        <tr><td>curl</td><td>Every call on this page</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td><code>curl.exe</code> on Windows</td></tr>
+        <tr><td>WinSCP / FileZilla</td><td>Look at files written by SFTP receiver</td><td><a href="https://winscp.net" target="_blank" rel="noopener">winscp.net</a>, <a href="https://filezilla-project.org" target="_blank" rel="noopener">filezilla-project.org</a></td><td>Open source</td><td>Both open source</td><td>Optional</td></tr>
+        <tr><td>Postman Echo</td><td>Public HTTP endpoint that echoes your request, for trial labs without Cloud Connector</td><td><a href="https://postman-echo.com" target="_blank" rel="noopener">postman-echo.com</a></td><td>Free public service</td><td>WireMock locally (via Cloud Connector)</td><td>Never send real business or personal data to public services</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles and capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Build and deploy</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>As in Topic 7</td></tr>
+        <tr><td>Deploy security material and run Connectivity Tests</td><td><code>PI_Administrator</code> (or collections with security material authorizations)</td><td>Names differ in newer booster setups</td></tr>
+        <tr><td>Call iFlows</td><td><code>abc-iflow-client</code> service key (<code>ESBMessaging.send</code>)</td><td>Also used by the SOAP channel to call your own mock</td></tr>
+        <tr><td>JMS, AS2</td><td>Message queues capability</td><td>See <a href="27-exception-handling-jms-retry.html">Topic 27</a></td></tr>
+        <tr><td>Some adapters (for example certain third-party or B2B adapters)</td><td>Additional licence or deployment from the Discover area</td><td>Check SAP Help and your licence</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="07-first-iflow.html">Topic 7</a>: HTTPS sender, service key, curl.</li>
+      <li><a href="11-router-filter.html">Topic 11</a>: Router with non-XML conditions.</li>
+      <li><a href="14-process-call-local-process.html">Topic 14</a>: ProcessDirect between iFlows.</li>
+      <li><a href="15-request-reply-enrichers.html">Topic 15</a>: Request Reply and the OData receiver against Northwind.</li>
+    </ul>
+
+    <h3>4. Sample files</h3>
+    <p>The showcase payload <code>order-4500000103.xml</code> (Chapter 4), the mock SOAP response, WireMock stubs, and a <code>db.json</code> for json-server (Chapter 5).</p>
+
+    <h3>5. Readiness checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Package <code>ABC_Order_Integration</code></td><td>Design view</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Service key credentials</td><td>curl to Topic 7 iFlow returns 200</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Can create security material</td><td>Monitor → Manage Security → Security Material → Create</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Cloud Connector connected</td><td>Cloud Connector Test in Connectivity Tests</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>WireMock / json-server / SFTPGo / Mailpit running</td><td>Open their local URLs</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 What an adapter does at runtime</h3>
+    <ol>
+      <li><strong>Push sender</strong> (HTTPS, SOAP, IDoc, AS2, XI): the platform authenticates the call (role-based or client certificate), the adapter turns the request into a message: body = request body, selected headers become message headers, technical headers such as <code>CamelHttpMethod</code>, <code>CamelHttpQuery</code> and <code>CamelHttpUri</code> are set.</li>
+      <li><strong>Polling sender</strong> (SFTP, FTP, Mail, SuccessFactors, Ariba, Data Store): a scheduler starts a poll, each found item becomes one message; after success the adapter performs a post-processing action (delete, move, mark as read, keep with idempotency).</li>
+      <li><strong>Consuming sender</strong> (JMS, AMQP, Kafka): a listener consumes messages from a broker and starts the iFlow, acknowledging only after success.</li>
+      <li><strong>Receiver</strong>: the adapter evaluates the address (including dynamic expressions), fetches credentials from the secure store, opens the connection (direct or via Cloud Connector), sends the body plus selected headers, and for synchronous adapters replaces the body with the response.</li>
+      <li><strong>Failure</strong>: connection errors, timeouts and (if configured) HTTP error statuses raise an exception that your exception subprocess can catch (<a href="27-exception-handling-jms-retry.html">Topic 27</a>).</li>
+    </ol>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Request Reply step"] --> B["Adapter resolves address and parameters"]
+  B --> C["Credential from secure store"]
+  C --> D{"Proxy Type"}
+  D -->|"Internet"| E["Direct TLS connection"]
+  D -->|"On-Premise"| F["Cloud Connector, Location ID"]
+  E --> G["Send body and allowed headers"]
+  F --> G
+  G --> H{"Response OK?"}
+  H -->|"Yes"| I["Body replaced by response"]
+  H -->|"No"| J["Exception to subprocess"]
+</pre>
+      <div class="diagram-caption">Figure: Receiver adapter processing, common to HTTP, SOAP, OData and others.</div>
+    </div>
+
+    <h3>3.2 The big comparison table</h3>
+    <p>Direction: S = sender, R = receiver. Auth options listed are the main ones; each adapter version may offer more or fewer (check SAP Help for your release).</p>
+    <table>
+      <thead><tr><th>Adapter</th><th>Direction</th><th>Sync / async</th><th>Main authentication options</th><th>Typical use</th><th>Deep dive</th></tr></thead>
+      <tbody>
+        <tr><td><strong>HTTPS</strong></td><td>S</td><td>Sync (caller waits for the iFlow's response)</td><td>Role-based (User Role, e.g. <code>ESBMessaging.send</code>, with OAuth or basic via service key), Client Certificate</td><td>Any REST or plain HTTP client calling CPI</td><td><a href="07-first-iflow.html">Topic 7</a></td></tr>
+        <tr><td><strong>HTTP</strong></td><td>R</td><td>Sync with Request Reply; fire-and-forget with Send</td><td>None, Basic, Client Certificate, OAuth2 Client Credentials, OAuth2 SAML Bearer, Principal Propagation (on-premise)</td><td>REST APIs, webhooks, token endpoints</td><td>This topic</td></tr>
+        <tr><td><strong>SOAP (SOAP 1.x)</strong></td><td>S, R</td><td>One-Way or Request-Reply</td><td>Sender: role-based, client certificate; Receiver: Basic, Client Certificate, OAuth2, Principal Propagation, WS-Security options</td><td>Web services from SAP and non-SAP systems</td><td>This topic</td></tr>
+        <tr><td><strong>SOAP (SAP RM)</strong></td><td>S, R</td><td>Async with SAP Reliable Messaging (exactly-once semantics with the SAP backend); sync also possible</td><td>Similar to SOAP 1.x</td><td>SAP proxies (ABAP enterprise services) from S/4HANA</td><td>Topic 33</td></tr>
+        <tr><td><strong>IDoc</strong></td><td>S, R</td><td>Async (IDoc over SOAP)</td><td>Sender: role-based, client certificate; Receiver: Basic, Client Certificate, Principal Propagation</td><td>S/4HANA and ECC IDocs (ORDERS, MATMAS, DEBMAS)</td><td><a href="33-rfc-idoc-adapters.html">Topic 33</a></td></tr>
+        <tr><td><strong>RFC</strong></td><td>R</td><td>Sync</td><td>Basic via destination, Principal Propagation; always through Cloud Connector</td><td>BAPIs and remote-enabled function modules</td><td><a href="33-rfc-idoc-adapters.html">Topic 33</a></td></tr>
+        <tr><td><strong>OData V2 / V4</strong></td><td>R (OData sender exists only for OData API artifacts, not plain iFlows)</td><td>Sync</td><td>None, Basic, Client Certificate, OAuth2 Client Credentials, OAuth2 SAML Bearer, Principal Propagation</td><td>S/4HANA APIs, SuccessFactors-like services, Northwind</td><td><a href="32-s4hana-odata-adapter.html">Topic 32</a></td></tr>
+        <tr><td><strong>SFTP</strong></td><td>S (poll), R</td><td>Async</td><td>Public Key (key pair in keystore), User Name/Password, Dual (both)</td><td>Partner file exchange, bank files</td><td><a href="29-mail-sftp-compression.html">Topic 29</a></td></tr>
+        <tr><td><strong>FTP</strong></td><td>S (poll), R</td><td>Async</td><td>User credentials; plain FTP or FTPS (explicit/implicit TLS, check version)</td><td>Legacy file servers</td><td>Topic 29</td></tr>
+        <tr><td><strong>Mail</strong></td><td>S (IMAP or POP3 poll), R (SMTP)</td><td>Async</td><td>None, plain or encrypted user/password, OAuth2 Authorization Code (for providers that require it; check version)</td><td>Alerts, mailed orders, reports</td><td>Topic 29</td></tr>
+        <tr><td><strong>AMQP</strong></td><td>S, R</td><td>Async</td><td>SASL (user/password), OAuth2 Client Credentials, none; transport TCP or WebSocket</td><td>SAP Event Mesh, Advanced Event Mesh, other AMQP 1.0 brokers</td><td><a href="35-event-mesh.html">Topic 35</a></td></tr>
+        <tr><td><strong>JMS</strong></td><td>S, R</td><td>Async</td><td>None (tenant-internal queues)</td><td>Decoupling and retry inside the tenant</td><td><a href="27-exception-handling-jms-retry.html">Topic 27</a></td></tr>
+        <tr><td><strong>Kafka</strong></td><td>S, R</td><td>Async</td><td>SASL variants, client certificate, none (check version)</td><td>Apache Kafka or Confluent clusters</td><td>SAP Help</td></tr>
+        <tr><td><strong>ProcessDirect</strong></td><td>S, R</td><td>Sync with Request Reply, async with Send</td><td>None (same tenant only)</td><td>Reusable sub-flows, common error and alert services</td><td><a href="14-process-call-local-process.html">Topic 14</a></td></tr>
+        <tr><td><strong>XI</strong></td><td>S, R</td><td>Sync (BE) or async (EO, EOIO) with delivery assurance via JMS or data store</td><td>Basic, Client Certificate</td><td>Interoperability with SAP PI/PO and SAP systems using the XI 3.0 protocol</td><td><a href="39-architecture-operations.html">Topic 39</a></td></tr>
+        <tr><td><strong>AS2</strong></td><td>S, R</td><td>Async, with synchronous or asynchronous MDN</td><td>Client certificate, basic; message signing and encryption with certificates</td><td>B2B EDI exchange (EDIFACT, X12) with trading partners</td><td>SAP Help (Trading Partner Management)</td></tr>
+        <tr><td><strong>Ariba</strong></td><td>S (poll), R</td><td>Async / sync depending on document</td><td>Ariba Network credentials (shared secret / certificate, check version)</td><td>cXML documents with SAP Business Network</td><td>SAP Help</td></tr>
+        <tr><td><strong>SuccessFactors</strong></td><td>S (poll), R</td><td>Sync for receiver calls; sender polls</td><td>Basic, OAuth2 SAML Bearer</td><td>SuccessFactors SOAP, OData V2, OData V4, REST APIs (protocol chosen on the channel)</td><td>SAP Help</td></tr>
+        <tr><td><strong>JDBC</strong></td><td>R</td><td>Sync</td><td>JDBC data source artifact (user/password managed in Manage JDBC Material)</td><td>SAP HANA Cloud, HANA on-premise and other supported databases</td><td><a href="34-jdbc-hana.html">Topic 34</a></td></tr>
+        <tr><td><strong>Open Connectors</strong></td><td>R</td><td>Sync</td><td>User secret, organization secret, element token from the Open Connectors instance</td><td>Hundreds of SaaS APIs through one REST facade</td><td><a href="36-open-connectors.html">Topic 36</a></td></tr>
+        <tr><td><strong>LDAP</strong></td><td>R</td><td>Sync</td><td>Simple authentication (user/password), via Cloud Connector for on-premise directories</td><td>Create or modify entries in a directory such as Active Directory (operations depend on version)</td><td>SAP Help</td></tr>
+        <tr><td><strong>Data Store</strong></td><td>S (poll, newer releases)</td><td>Async</td><td>None (tenant-internal)</td><td>Process entries written to a data store by another iFlow (operations on stores are steps, Topic 24)</td><td><a href="24-data-stores-variables.html">Topic 24</a></td></tr>
+        <tr><td><strong>Timer (Start Timer event)</strong></td><td>Not an adapter: start event</td><td>n/a</td><td>n/a</td><td>Scheduled jobs: Run Once, daily, weekly, recurring interval</td><td><a href="14-process-call-local-process.html">Topic 14</a></td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">Release and availability notes</span>SAP adds adapters and adapter versions regularly; some (for example cloud provider or third-party application adapters) are delivered as separately deployed content from the Discover area or need extra licences. Whether a sender variant exists for JDBC, Data Store or OData in plain iFlows has changed over time. Always check the "Adapters" list in SAP Help for your release before promising a design. Neo used the same adapters; build new content on Cloud Foundry.</div>
+
+    <h3>3.3 Push sender address patterns</h3>
+    <table>
+      <thead><tr><th>Adapter</th><th>Address you type</th><th>Full runtime URL (pattern)</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>HTTPS</td><td><code>/abc/adapters/showcase</code></td><td><code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/adapters/showcase</code></td><td>Unique per tenant; wildcard <code>*</code> at the end allowed in some versions</td></tr>
+        <tr><td>SOAP</td><td><code>/abc/soap/order</code></td><td><code>https://&lt;runtime-host&gt;/cxf/abc/soap/order</code></td><td>Prefix <code>/cxf</code>; WSDL downloadable from the Endpoints tab</td></tr>
+        <tr><td>IDoc</td><td><code>/abc/idoc/orders</code></td><td><code>https://&lt;runtime-host&gt;/cxf/abc/idoc/orders</code></td><td>S/4HANA RFC destination type G points here</td></tr>
+        <tr><td>XI</td><td><code>/abc/xi/order</code></td><td>Under <code>/cxf</code> as well (check the Endpoints tab)</td><td>Partner must use XI protocol</td></tr>
+        <tr><td>ProcessDirect</td><td><code>/abc/pd/echo</code></td><td>No URL: internal only</td><td>Must match the caller's receiver address exactly</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 HTTPS sender: every field</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Connection</td><td><strong>Address</strong></td><td>Relative path</td><td>Endpoint path under <code>/http</code></td><td>/abc/adapters/showcase</td><td>No host, no protocol</td></tr>
+        <tr><td>Connection</td><td><strong>Authorization</strong></td><td>User Role, Client Certificate</td><td>How callers are authorized</td><td>User Role</td><td>Authentication happens before the iFlow runs</td></tr>
+        <tr><td>Connection</td><td><strong>User Role</strong></td><td>Role name</td><td>Required role</td><td>ESBMessaging.send</td><td>Custom roles possible for per-partner access</td></tr>
+        <tr><td>Connection</td><td><strong>CSRF Protected</strong></td><td>On / off</td><td>Requires an X-CSRF-Token fetch first</td><td>On in production for browser callers</td><td>Most system-to-system callers turn it off; decide consciously</td></tr>
+        <tr><td>Connection</td><td>Body Size (in MB) / Attachments Size</td><td>MB</td><td>Rejects larger requests</td><td>40</td><td>Present in newer versions (label may differ by release)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 HTTP receiver: every field</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Connection</td><td><strong>Address</strong></td><td>Full URL, may contain <code>${header.x}</code>, <code>${property.x}</code>, <code>{{param}}</code></td><td>Target endpoint</td><td><code>https://postman-echo.com/post</code></td><td>Query string here or in Query field, not both</td></tr>
+        <tr><td>Connection</td><td><strong>Query</strong></td><td>Query string, dynamic allowed</td><td>Appended to the URL</td><td><code>orderId=${property.OrderID}</code></td><td>URL-encode values yourself if they can contain spaces</td></tr>
+        <tr><td>Connection</td><td><strong>Proxy Type</strong></td><td>Internet, On-Premise, Manual (check version)</td><td>Direct or via Cloud Connector</td><td>On-Premise</td><td>On-Premise requires <strong>Location ID</strong> if more than one Cloud Connector is connected</td></tr>
+        <tr><td>Connection</td><td><strong>Location ID</strong></td><td>Text</td><td>Which Cloud Connector</td><td>ABC_PUNE</td><td>Must match the Cloud Connector configuration exactly</td></tr>
+        <tr><td>Connection</td><td><strong>Method</strong></td><td>GET, POST, PUT, PATCH, DELETE, HEAD, Dynamic</td><td>HTTP verb; Dynamic uses header <code>CamelHttpMethod</code></td><td>POST</td><td>An incoming HTTPS call already set <code>CamelHttpMethod</code>; with Dynamic it may unintentionally be reused</td></tr>
+        <tr><td>Connection</td><td><strong>Send Body</strong></td><td>On / off</td><td>Sends a body with GET/DELETE</td><td>Off</td><td>Shown only for some methods</td></tr>
+        <tr><td>Connection</td><td><strong>Authentication</strong></td><td>None, Basic, Client Certificate, OAuth2 Client Credentials, OAuth2 SAML Bearer Assertion, Principal Propagation (and others by version)</td><td>Outbound auth</td><td>Basic</td><td>Principal Propagation needs On-Premise and a user context</td></tr>
+        <tr><td>Connection</td><td><strong>Credential Name</strong></td><td>Security material name</td><td>Credentials to use</td><td><code>ABC_S4_USER</code></td><td>Dynamic credential names possible in newer versions</td></tr>
+        <tr><td>Connection</td><td><strong>Private Key Alias</strong></td><td>Alias in tenant keystore</td><td>Client certificate</td><td>abc_client_cert</td><td>Partner must trust the certificate chain</td></tr>
+        <tr><td>Connection</td><td><strong>Timeout (in ms)</strong></td><td>Milliseconds</td><td>Max wait for the response</td><td>60000</td><td>A timeout is not proof the target did nothing (duplicates on retry)</td></tr>
+        <tr><td>Connection</td><td><strong>Throw Exception on Failure</strong></td><td>On / off</td><td>Status 300 and above raise an exception</td><td>On</td><td>Off: you get the error body and must check <code>CamelHttpResponseCode</code> yourself</td></tr>
+        <tr><td>Connection</td><td><strong>Request Headers</strong></td><td><code>*</code>, list separated by <code>|</code></td><td>Which message headers are sent</td><td><code>Content-Type|X-Correlation-ID</code></td><td><code>*</code> leaks internal headers to partners</td></tr>
+        <tr><td>Connection</td><td><strong>Response Headers</strong></td><td><code>*</code>, list</td><td>Which response headers become message headers</td><td><code>Location|ETag</code></td><td>Needed to read tokens or ETags</td></tr>
+        <tr><td>Connection</td><td>Allow Chunking</td><td>On / off</td><td>Chunked transfer encoding</td><td>On</td><td>Some old servers reject chunking: switch off</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.6 SOAP 1.x sender and receiver: key fields</h3>
+    <table>
+      <thead><tr><th>Side</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Sender</td><td><strong>Address</strong></td><td>Relative path</td><td>Endpoint under <code>/cxf</code></td><td>/abc/soap/order</td><td></td></tr>
+        <tr><td>Sender</td><td><strong>Service Definition</strong></td><td>WSDL, Manual</td><td>Contract of the service</td><td>WSDL</td><td>Manual accepts any SOAP body</td></tr>
+        <tr><td>Sender</td><td><strong>Message Exchange Pattern</strong></td><td>One-Way, Request-Reply</td><td>Async or sync</td><td>Request-Reply</td><td>One-Way returns HTTP 202 to the caller after receipt</td></tr>
+        <tr><td>Sender</td><td>Processing Settings</td><td>WS Standard, Robust (check version)</td><td>When the caller gets errors in One-Way mode</td><td>WS Standard</td><td>Robust returns processing errors for one-way calls</td></tr>
+        <tr><td>Sender</td><td><strong>Authorization</strong></td><td>User Role, Client Certificate</td><td>Inbound auth</td><td>User Role</td><td></td></tr>
+        <tr><td>Receiver</td><td><strong>Address</strong></td><td>URL, dynamic allowed</td><td>Target endpoint</td><td><code>{{SOAP_MOCK_URL}}</code></td><td></td></tr>
+        <tr><td>Receiver</td><td><strong>URL to WSDL</strong></td><td>Uploaded WSDL resource</td><td>Contract used to select Service, Endpoint, Operation</td><td>/wsdl/OrderService.wsdl</td><td>Optional in many versions; if left empty the adapter sends the body as SOAP body (check your version)</td></tr>
+        <tr><td>Receiver</td><td><strong>Service / Endpoint / Operation Name</strong></td><td>From WSDL</td><td>Target operation and SOAPAction</td><td>SubmitOrder</td><td>Wrong operation is a classic cause of SOAP faults</td></tr>
+        <tr><td>Receiver</td><td><strong>Proxy Type, Location ID</strong></td><td>Internet, On-Premise</td><td>As HTTP</td><td>Internet</td><td></td></tr>
+        <tr><td>Receiver</td><td><strong>Authentication, Credential Name</strong></td><td>None, Basic, Client Certificate, OAuth2, Principal Propagation</td><td>Outbound auth</td><td>Basic, <code>ABC_SELF_CALL</code></td><td></td></tr>
+        <tr><td>Receiver</td><td><strong>Timeout (in ms)</strong></td><td>ms</td><td>Max wait</td><td>60000</td><td></td></tr>
+        <tr><td>Receiver</td><td>Compress Message, Allow Chunking, Request/Response Headers, WS-Security tab</td><td>Various</td><td>Advanced transport and signing options</td><td>defaults</td><td>WS-Security config needs keys in the keystore (<a href="30-security-essentials.html">Topic 30</a>)</td></tr>
+      </tbody>
+    </table>
+    <p>The SOAP adapter wraps the outgoing body in a SOAP envelope and returns only the content of the response <code>soap:Body</code> to your iFlow. Do not build the envelope yourself unless you use the HTTP adapter instead (a valid choice for unusual SOAP services).</p>
+
+    <h3>3.7 Other key settings at a glance</h3>
+    <table>
+      <thead><tr><th>Adapter</th><th>Fields that matter most</th><th>Typical gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>ProcessDirect</td><td>Address only</td><td>Caller and consumer addresses must match; consumer must be deployed first; properties do not cross, headers do</td></tr>
+        <tr><td>OData receiver</td><td>Address (service root), Proxy Type, Authentication, Operation Details (Query GET, Create POST, Update PUT/MERGE, Delete, Function Import), Resource Path, Query Options, Page Size, Process in Pages, CSRF</td><td>Query modelled with the wizard; paging must be configured for large entity sets</td></tr>
+        <tr><td>SFTP sender</td><td>Directory, File Name (wildcards), Address (host:port), Proxy Type, Authentication, Credential Name, User Name, Host key verification (Known Hosts), Poll interval/scheduler, Post-Processing (Delete, Keep and mark processed, Move), Lock timeout</td><td>Known hosts entry missing; two tenants polling the same folder</td></tr>
+        <tr><td>SFTP receiver</td><td>Directory, File Name (dynamic), Handling for Existing Files (Override, Append, Fail, Ignore, Unique name), Create Directories, temporary file then rename</td><td>Same file name for every message overwrites data</td></tr>
+        <tr><td>Mail receiver</td><td>Address (host:port), Protection (Off, STARTTLS Optional, STARTTLS Mandatory, SMTPS), Authentication, Credential Name, From, To, Cc, Bcc, Subject, Mail Body, Body MIME-Type, Attachments, Signature/Encryption</td><td>Provider requires app password or OAuth; ports 587 vs 465</td></tr>
+        <tr><td>Mail sender</td><td>Address (IMAP/POP3), Protection, Folder, Selection (Unread only), Post-Processing (Mark as Read, Delete, Move), Max. Messages per Poll</td><td>Mailbox shared with humans who read mails first</td></tr>
+        <tr><td>AMQP</td><td>Transport Protocol (TCP, WebSocket), Host, Port, Path, Proxy Type, Authentication, Queue/Topic name, Number of Concurrent Processes, retry and dead-letter settings on sender</td><td>Queue name format such as <code>queue:abc/orders/created</code> depends on broker; check SAP Help</td></tr>
+        <tr><td>IDoc receiver</td><td>Address (<code>/sap/bc/srt/idoc?sap-client=100</code> style), Proxy Type On-Premise, Location ID, Authentication, Content Type (Application/x-sap.idoc or text/xml)</td><td>SOAP-IDoc service must be activated in SRTIDOC on the backend</td></tr>
+        <tr><td>RFC receiver</td><td>RFC destination name (BTP destination), Send Confirm Transaction, Commit settings</td><td>The destination lives in the BTP cockpit, not in the channel</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.8 Dynamic addresses</h3>
+    <p>Most receiver adapters evaluate Camel Simple expressions in fields such as Address, Query, Directory, File Name, To and Subject at runtime. This lets one channel serve many targets.</p>
+    <table>
+      <thead><tr><th>Adapter / field</th><th>Example value</th><th>Result for OrderID 4500000103, Country NZ</th></tr></thead>
+      <tbody>
+        <tr><td>HTTP Address</td><td><code>https://api.${property.Region}.abc-partner.example.com/orders/${property.OrderID}</code></td><td>https://api.apac.abc-partner.example.com/orders/4500000103</td></tr>
+        <tr><td>HTTP Query</td><td><code>country=${header.Country}&amp;source=cpi</code></td><td>country=NZ&amp;source=cpi</td></tr>
+        <tr><td>SFTP Directory</td><td><code>/inbound/orders/${header.Country}</code></td><td>/inbound/orders/NZ</td></tr>
+        <tr><td>SFTP File Name</td><td><code>ORD_${property.OrderID}_${date:now:yyyyMMddHHmmss}.xml</code></td><td>ORD_4500000103_20261202101500.xml</td></tr>
+        <tr><td>Mail To</td><td><code>${property.NotifyMail}</code></td><td>Recipient chosen per message</td></tr>
+        <tr><td>ProcessDirect Address</td><td><code>/abc/route/${header.Country}</code></td><td>/abc/route/NZ (dynamic ProcessDirect is supported in newer versions; check)</td></tr>
+        <tr><td>Any field, per tenant</td><td><code>{{WMS_URL}}</code></td><td>Value set at deploy time (static per tenant)</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Dynamic does not mean untrusted</span>Never build an address directly from a value the caller sends (for example a header <code>TargetUrl</code>). That turns your iFlow into an open proxy (server-side request forgery). Map caller input to an allowed list (value mapping, Topic 17) and build the address from your own values.</div>
+
+    <h3>3.9 Connectivity tests</h3>
+    <p><span class="path">Monitor → Integrations and APIs → Manage Security → Connectivity Tests</span> runs a connection from the tenant itself, so you test exactly the network path, certificates and credentials the iFlow will use. Tabs typically include:</p>
+    <table>
+      <thead><tr><th>Tab</th><th>Tests</th><th>Inputs</th><th>Typical finding</th></tr></thead>
+      <tbody>
+        <tr><td>TLS</td><td>TLS handshake to a host:port, server certificate chain, optional client certificate</td><td>Host, port, Proxy Type, Location ID, Valid Certificate Required, Authenticate with Client Certificate</td><td>Missing root CA in the tenant keystore; download the server chain from here and add it</td></tr>
+        <tr><td>SSH</td><td>SSH connection for SFTP, host key, authentication</td><td>Host, port, Proxy Type, Location ID, Authentication, Credential Name or user, Check Directory Access</td><td>Copy the host key line into known_hosts; wrong key alias</td></tr>
+        <tr><td>FTP</td><td>FTP/FTPS login and directory</td><td>Host, port, encryption, credential</td><td>Passive mode or TLS mismatch</td></tr>
+        <tr><td>SMTP</td><td>Connect and authenticate to a mail server</td><td>Host, port, Protection, Authentication, credential</td><td>App password needed; STARTTLS vs SMTPS port</td></tr>
+        <tr><td>IMAP / POP3</td><td>Mailbox login, folders</td><td>Host, port, protection, credential</td><td>Folder names</td></tr>
+        <tr><td>AMQP</td><td>Broker connection</td><td>Host, port, transport, path, auth</td><td>WebSocket path or OAuth token URL wrong</td></tr>
+        <tr><td>Kafka</td><td>Broker connection</td><td>Host, auth</td><td>SASL mechanism mismatch</td></tr>
+        <tr><td>Cloud Connector</td><td>Is a Cloud Connector with this Location ID connected</td><td>Location ID</td><td>Location ID typo, Cloud Connector down</td></tr>
+      </tbody>
+    </table>
+    <p>Tab list and field labels may differ by release; check SAP Help "Performing Connectivity Tests".</p>
+
+    <h3>3.10 Adapter versions and upgrading</h3>
+    <ul>
+      <li>Each channel stores the adapter version it was created with; you see it in the channel's technical details (for example "Version 1.16"), placement may differ by release.</li>
+      <li>Existing channels keep working on their version after tenant updates; new fields appear only in newer versions.</li>
+      <li>To move a channel to a newer version, the editor may offer a migrate action on the channel; otherwise delete the channel, draw it again (it is created with the latest version) and re-enter values. Externalized parameters keep their names if you reuse them.</li>
+      <li>After upgrading, re-test: defaults of new fields can change behaviour (for example new size limits or header handling).</li>
+      <li>Adapters delivered as separate content (from Discover) are updated by deploying the new adapter content version; check release notes.</li>
+    </ul>
+
+    <h3>3.11 Authentication options explained</h3>
+    <table>
+      <thead><tr><th>Option</th><th>What happens</th><th>Security material / setup</th><th>Typical adapters</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>None</td><td>No credentials sent</td><td>Nothing</td><td>HTTP to public APIs, ProcessDirect, JMS</td><td>Only for public or internal targets</td></tr>
+        <tr><td>Basic</td><td>User and password in the Authorization header</td><td>User Credentials artifact</td><td>HTTP, SOAP, OData, IDoc, RFC (via destination)</td><td>Only over TLS; rotate passwords</td></tr>
+        <tr><td>Client Certificate</td><td>Mutual TLS with a key pair from the tenant keystore</td><td>Key pair in Keystore, alias in channel; partner trusts your certificate</td><td>HTTP, SOAP, OData, IDoc, AS2, XI; HTTPS sender inbound</td><td>Certificate expiry on both sides</td></tr>
+        <tr><td>OAuth2 Client Credentials</td><td>CPI fetches a token from the token URL and sends it as Bearer</td><td>OAuth2 Client Credentials artifact (token URL, client ID, secret)</td><td>HTTP, OData, SOAP, AMQP</td><td>Token URL and scope; some APIs need the credentials in the body vs header (option in artifact)</td></tr>
+        <tr><td>OAuth2 SAML Bearer Assertion</td><td>CPI creates a SAML assertion to get a user-specific token</td><td>OAuth2 SAML Bearer artifact, trust with the target</td><td>SuccessFactors, S/4HANA Cloud, HTTP, OData</td><td>Trust setup on target side</td></tr>
+        <tr><td>Principal Propagation</td><td>Identity of the calling user forwarded via Cloud Connector, which issues a short-lived certificate</td><td>Cloud Connector principal propagation setup and backend trust</td><td>HTTP, SOAP, OData, IDoc, RFC (On-Premise)</td><td>Only works when the iFlow is called with a user context</td></tr>
+        <tr><td>Public Key (SSH)</td><td>SSH key authentication</td><td>Key pair in Keystore, public key given to partner; Known Hosts</td><td>SFTP</td><td>Partner needs your public key in OpenSSH format</td></tr>
+        <tr><td>SASL</td><td>Broker authentication mechanism</td><td>User Credentials</td><td>AMQP, Kafka</td><td>Mechanism must match broker</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.12 Which adapter? A quick decision tree</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  Q1{"Target inside the same tenant?"} -->|"Yes, need persistence"| JMS["JMS"]
+  Q1 -->|"Yes, in-memory call"| PD["ProcessDirect"]
+  Q1 -->|"No"| Q2{"Files or messages?"}
+  Q2 -->|"Files"| SF["SFTP, FTP or AS2 for EDI"]
+  Q2 -->|"Mail"| ML["Mail"]
+  Q2 -->|"Events, broker"| AM["AMQP or Kafka"]
+  Q2 -->|"API call"| Q3{"Which API style?"}
+  Q3 -->|"OData"| OD["OData V2 or V4"]
+  Q3 -->|"SOAP or SAP proxy"| SO["SOAP 1.x or SAP RM"]
+  Q3 -->|"IDoc or BAPI"| ID["IDoc or RFC"]
+  Q3 -->|"REST, JSON"| HT["HTTP, or Open Connectors for SaaS"]
+</pre>
+      <div class="diagram-caption">Figure: A first cut. Partner capabilities, security and volume refine the choice.</div>
+    </div>
+
+    <h3>3.13 How headers cross each adapter</h3>
+    <table>
+      <thead><tr><th>Adapter</th><th>Incoming to iFlow</th><th>Outgoing from iFlow</th></tr></thead>
+      <tbody>
+        <tr><td>HTTPS sender</td><td>Only headers matching Allowed Header(s), plus Camel technical headers</td><td>Response headers allowed by Allowed Header(s) may be returned to the caller</td></tr>
+        <tr><td>HTTP receiver</td><td>Response headers in Response Headers field</td><td>Message headers in Request Headers field</td></tr>
+        <tr><td>SOAP</td><td>SOAP and HTTP headers per configuration (check version)</td><td>SOAPAction from operation; selected headers</td></tr>
+        <tr><td>ProcessDirect</td><td>All headers of the caller (subject to the consumer's settings)</td><td>Headers set by the consumer return to the caller</td></tr>
+        <tr><td>JMS</td><td>Headers stored with the message</td><td>Headers (and optionally properties) stored</td></tr>
+        <tr><td>Mail</td><td>Mail headers as message headers (check version)</td><td>Subject, To and others from channel fields, often dynamic</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>You send the <strong>same order payload</strong> to three different receivers from one iFlow and compare what each adapter does with it: an <strong>HTTP</strong> receiver (REST echo), a <strong>SOAP</strong> receiver (a SOAP mock you build yourself on the same tenant, so it works on trial without Cloud Connector) and a <strong>ProcessDirect</strong> receiver (another iFlow). A header <code>Channel</code> chooses the route.</p>
+
+    <h3>4.1 Design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  C["curl with header Channel"] -->|"HTTPS"| R{"Router on Channel"}
+  R -->|"HTTP"| H["Request Reply: HTTP receiver"]
+  R -->|"SOAP"| S["Request Reply: SOAP receiver"]
+  R -->|"PD"| P["Request Reply: ProcessDirect"]
+  R -->|"other"| X["Build 400 reply"]
+  H --> E1["postman-echo.com or WireMock"]
+  S --> E2["iFlow ABC_Lab_SOAP_Mock"]
+  P --> E3["iFlow ABC_PD_Echo"]
+</pre>
+      <div class="diagram-caption">Figure: ABC_Adapter_Showcase. One payload, three adapters, three response formats.</div>
+    </div>
+
+    <h3>4.2 Input payload</h3>
+    <div class="code"><div class="code-head"><span>XML · order-4500000103.xml</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000103&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;NZ&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;1&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Quantity&gt;20&lt;/Quantity&gt;&lt;Price&gt;850&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+
+    <h3>4.3 Part A: the ProcessDirect target</h3>
+    <ol class="steps">
+      <li><strong>Create</strong> In <code>ABC_Order_Integration</code>: <span class="path">Add → Integration Flow</span>, name <code>ABC_PD_Echo</code>. Open, <strong>Edit</strong>.</li>
+      <li><strong>ProcessDirect sender</strong> Rename the sender to <code>SHOWCASE</code>, connect to Start, adapter <strong>ProcessDirect</strong>, <strong>Address</strong> <code>/abc/pd/echo</code>.</li>
+      <li><strong>Content Modifier "Wrap"</strong> Body (Expression) as below. Message Header: <code>Content-Type</code> = Constant <code>application/xml</code>.</li>
+      <li><strong>Save and deploy first</strong> A ProcessDirect consumer must be started before callers use it.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML + Camel Simple · ABC_PD_Echo body</span></div><pre><code>&lt;AdapterResult&gt;
+  &lt;Channel&gt;ProcessDirect&lt;/Channel&gt;
+  &lt;ReceivedBy&gt;ABC_PD_Echo&lt;/ReceivedBy&gt;
+  &lt;ChannelHeader&gt;${header.Channel}&lt;/ChannelHeader&gt;
+  &lt;OrderIdProperty&gt;${property.OrderID}&lt;/OrderIdProperty&gt;
+  &lt;Payload&gt;${in.body}&lt;/Payload&gt;
+&lt;/AdapterResult&gt;</code></pre></div>
+    <p><code>ChannelHeader</code> will be filled (headers cross ProcessDirect) while <code>OrderIdProperty</code> stays empty (properties do not): a built-in proof of the rule from Topic 14.</p>
+
+    <h3>4.4 Part B: the SOAP mock on your own tenant</h3>
+    <ol class="steps">
+      <li><strong>Create</strong> iFlow <code>ABC_Lab_SOAP_Mock</code>. HTTPS sender, <strong>Address</strong> <code>/abc/mock/soap</code>, User Role <code>ESBMessaging.send</code>, CSRF off.</li>
+      <li><strong>Content Modifier "Build SOAP response"</strong> Exchange Property <code>OrderID</code> = XPath <code>//*[local-name()='OrderID'][1]</code>, type <code>java.lang.String</code> (<code>local-name()</code> avoids namespace mapping). Header <code>Content-Type</code> = Constant <code>text/xml; charset=utf-8</code>. Body as below.</li>
+      <li><strong>Save and deploy</strong>. Copy the endpoint URL from the Endpoints tab: <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/mock/soap</code>.</li>
+      <li><strong>Security material</strong> <span class="path">Monitor → Integrations and APIs → Manage Security → Security Material → Create → User Credentials</span>. Name <code>ABC_SELF_CALL</code>, Type <code>User Credentials</code>, User = <code>clientid</code> and Password = <code>clientsecret</code> of the <code>abc-iflow-client</code> service key. <strong>Deploy</strong>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML + Camel Simple · ABC_Lab_SOAP_Mock response body</span></div><pre><code>&lt;soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"
+                  xmlns:ord="http://abc-manufacturing.example.com/soap/orders"&gt;
+  &lt;soapenv:Body&gt;
+    &lt;ord:SubmitOrderResponse&gt;
+      &lt;ord:Channel&gt;SOAP&lt;/ord:Channel&gt;
+      &lt;ord:OrderID&gt;${property.OrderID}&lt;/ord:OrderID&gt;
+      &lt;ord:Status&gt;RECEIVED&lt;/ord:Status&gt;
+      &lt;ord:ReceivedAt&gt;${date:now:yyyy-MM-dd'T'HH:mm:ss}&lt;/ord:ReceivedAt&gt;
+    &lt;/ord:SubmitOrderResponse&gt;
+  &lt;/soapenv:Body&gt;
+&lt;/soapenv:Envelope&gt;</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>Calling the mock directly with curl and any SOAP envelope returns the envelope above with the order number. That proves the mock before you involve the SOAP adapter:</div>
+    <div class="code"><div class="code-head"><span>Bash · test the SOAP mock directly</span></div><pre><code>RT='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com'
+curl -i -X POST "$RT/http/abc/mock/soap" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -H "Content-Type: text/xml" \
+  -d '&lt;soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"&gt;&lt;soapenv:Body&gt;&lt;Orders&gt;&lt;Order&gt;&lt;OrderID&gt;4500000103&lt;/OrderID&gt;&lt;/Order&gt;&lt;/Orders&gt;&lt;/soapenv:Body&gt;&lt;/soapenv:Envelope&gt;'</code></pre></div>
+
+    <h3>4.5 Part C: the showcase iFlow</h3>
+    <ol class="steps">
+      <li><strong>Create</strong> iFlow <code>ABC_Adapter_Showcase</code>, open, <strong>Edit</strong>.</li>
+      <li><strong>Allowed headers</strong> Click the canvas background, <strong>Runtime Configuration</strong> tab, <strong>Allowed Header(s)</strong> <code>Channel</code>.</li>
+      <li><strong>HTTPS sender</strong> Sender <code>CLIENT</code> to Start, adapter <strong>HTTPS</strong>, Address <code>/abc/adapters/showcase</code>, User Role <code>ESBMessaging.send</code>, CSRF off.</li>
+      <li><strong>Content Modifier "Read order"</strong> Property <code>OrderID</code> = XPath <code>/Orders/Order/OrderID</code> (String). Header <code>SAP_ApplicationID</code> = XPath same path.</li>
+      <li><strong>Router "Which adapter?"</strong> Add a Router. Routes (Expression Type Non-XML): <code>HTTP</code> with <code>${header.Channel} = 'HTTP'</code>; <code>SOAP</code> with <code>${header.Channel} = 'SOAP'</code>; <code>PD</code> with <code>${header.Channel} = 'PD'</code>; <code>Unknown</code> as Default Route.</li>
+      <li><strong>HTTP route</strong> Add Request Reply <code>Call HTTP</code>, receiver participant <code>ECHO_HTTP</code>, adapter <strong>HTTP</strong>: Address <code>{{HTTP_TARGET}}</code>, Proxy Type Internet, Method POST, Authentication None, Timeout 30000, Request Headers <code>Content-Type</code>, Throw Exception on Failure on.</li>
+      <li><strong>Content-Type for HTTP</strong> Before <code>Call HTTP</code> add Content Modifier <code>Set HTTP headers</code>: header <code>Content-Type</code> = Constant <code>application/xml</code>.</li>
+      <li><strong>SOAP route</strong> Add Request Reply <code>Call SOAP</code>, receiver <code>SOAP_MOCK</code>, adapter <strong>SOAP</strong>, message protocol <strong>SOAP 1.x</strong>. Address <code>{{SOAP_TARGET}}</code>, Proxy Type Internet, URL to WSDL empty (or the WSDL from 4.7 if your version requires one), Authentication Basic, Credential Name <code>ABC_SELF_CALL</code>, Timeout 30000.</li>
+      <li><strong>ProcessDirect route</strong> Add Request Reply <code>Call PD</code>, receiver <code>PD_ECHO</code>, adapter <strong>ProcessDirect</strong>, Address <code>/abc/pd/echo</code>.</li>
+      <li><strong>Unknown route</strong> Content Modifier <code>Build 400 reply</code>: header <code>CamelHttpResponseCode</code> = <code>400</code>, body <code>Unknown Channel '${header.Channel}'. Use HTTP, SOAP or PD.</code></li>
+      <li><strong>Join to End</strong> Connect all four branches to the single End event.</li>
+      <li><strong>Configure parameters</strong> Save, then <strong>Configure</strong>: <code>HTTP_TARGET</code> = <code>https://postman-echo.com/post</code>; <code>SOAP_TARGET</code> = <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/mock/soap</code> (your runtime host).</li>
+      <li><strong>Deploy</strong> and wait for Started. Switch Log Configuration to Trace to compare the messages per adapter.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>Three Started artifacts: <code>ABC_PD_Echo</code>, <code>ABC_Lab_SOAP_Mock</code>, <code>ABC_Adapter_Showcase</code>. The showcase Endpoints tab lists <code>/http/abc/adapters/showcase</code>; <code>ABC_PD_Echo</code> has no endpoint URL (ProcessDirect is internal).</div>
+
+    <h3>4.6 Call it three times</h3>
+    <div class="code"><div class="code-head"><span>Bash · same payload, three adapters</span></div><pre><code>for CH in HTTP SOAP PD; do
+  echo "===== $CH ====="
+  curl -s -i -X POST "$RT/http/abc/adapters/showcase" \
+    -u "$CLIENT_ID:$CLIENT_SECRET" \
+    -H "Content-Type: application/xml" \
+    -H "Channel: $CH" \
+    --data-binary @order-4500000103.xml
+  echo
+done</code></pre></div>
+    <h4>Expected output: HTTP (postman-echo returns JSON describing your request)</h4>
+    <div class="code"><div class="code-head"><span>JSON · response via HTTP receiver (shortened)</span></div><pre><code>{
+  "args": {},
+  "data": "&lt;Orders&gt;\n  &lt;Order&gt;\n    &lt;OrderID&gt;4500000103&lt;/OrderID&gt; ...",
+  "headers": {
+    "content-type": "application/xml",
+    "user-agent": "..."
+  },
+  "url": "https://postman-echo.com/post"
+}</code></pre></div>
+    <h4>Expected output: SOAP (envelope stripped by the adapter)</h4>
+    <div class="code"><div class="code-head"><span>XML · response via SOAP receiver</span></div><pre><code>&lt;ord:SubmitOrderResponse xmlns:ord="http://abc-manufacturing.example.com/soap/orders"&gt;
+  &lt;ord:Channel&gt;SOAP&lt;/ord:Channel&gt;
+  &lt;ord:OrderID&gt;4500000103&lt;/ord:OrderID&gt;
+  &lt;ord:Status&gt;RECEIVED&lt;/ord:Status&gt;
+  &lt;ord:ReceivedAt&gt;2026-12-02T10:15:00&lt;/ord:ReceivedAt&gt;
+&lt;/ord:SubmitOrderResponse&gt;</code></pre></div>
+    <h4>Expected output: ProcessDirect</h4>
+    <div class="code"><div class="code-head"><span>XML · response via ProcessDirect</span></div><pre><code>&lt;AdapterResult&gt;
+  &lt;Channel&gt;ProcessDirect&lt;/Channel&gt;
+  &lt;ReceivedBy&gt;ABC_PD_Echo&lt;/ReceivedBy&gt;
+  &lt;ChannelHeader&gt;PD&lt;/ChannelHeader&gt;
+  &lt;OrderIdProperty&gt;&lt;/OrderIdProperty&gt;
+  &lt;Payload&gt;&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000103&lt;/OrderID&gt; ...
+  &lt;/Order&gt;
+&lt;/Orders&gt;&lt;/Payload&gt;
+&lt;/AdapterResult&gt;</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see in Monitor</span>HTTP and PD calls: one MPL for the showcase (plus one for <code>ABC_PD_Echo</code> on the PD call, correlated). SOAP call: two MPLs, the showcase and <code>ABC_Lab_SOAP_Mock</code>, because the SOAP adapter really went out over HTTPS and back into your tenant. Compare durations: ProcessDirect is the fastest because it never leaves the runtime.</div>
+
+    <h3>4.7 Optional minimal WSDL for the SOAP receiver</h3>
+    <p>If your SOAP receiver version requires a WSDL, add this file under the iFlow's <strong>References → WSDL</strong> (upload) and select Service <code>OrderService</code>, Endpoint <code>OrderServicePort</code>, Operation <code>SubmitOrder</code>.</p>
+    <div class="code"><div class="code-head"><span>WSDL · OrderService.wsdl</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;definitions xmlns="http://schemas.xmlsoap.org/wsdl/"
+             xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+             xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+             xmlns:tns="http://abc-manufacturing.example.com/soap/orders"
+             targetNamespace="http://abc-manufacturing.example.com/soap/orders"
+             name="OrderService"&gt;
+  &lt;types&gt;
+    &lt;xsd:schema targetNamespace="http://abc-manufacturing.example.com/soap/orders"
+                elementFormDefault="qualified"&gt;
+      &lt;xsd:element name="Orders" type="xsd:anyType"/&gt;
+      &lt;xsd:element name="SubmitOrderResponse" type="xsd:anyType"/&gt;
+    &lt;/xsd:schema&gt;
+  &lt;/types&gt;
+  &lt;message name="SubmitOrderRequest"&gt;&lt;part name="parameters" element="tns:Orders"/&gt;&lt;/message&gt;
+  &lt;message name="SubmitOrderResponseMsg"&gt;&lt;part name="parameters" element="tns:SubmitOrderResponse"/&gt;&lt;/message&gt;
+  &lt;portType name="OrderPortType"&gt;
+    &lt;operation name="SubmitOrder"&gt;
+      &lt;input message="tns:SubmitOrderRequest"/&gt;
+      &lt;output message="tns:SubmitOrderResponseMsg"/&gt;
+    &lt;/operation&gt;
+  &lt;/portType&gt;
+  &lt;binding name="OrderBinding" type="tns:OrderPortType"&gt;
+    &lt;soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/&gt;
+    &lt;operation name="SubmitOrder"&gt;
+      &lt;soap:operation soapAction="SubmitOrder"/&gt;
+      &lt;input&gt;&lt;soap:body use="literal"/&gt;&lt;/input&gt;
+      &lt;output&gt;&lt;soap:body use="literal"/&gt;&lt;/output&gt;
+    &lt;/operation&gt;
+  &lt;/binding&gt;
+  &lt;service name="OrderService"&gt;
+    &lt;port name="OrderServicePort" binding="tns:OrderBinding"&gt;
+      &lt;soap:address location="https://abc-placeholder.example.com/http/abc/mock/soap"/&gt;
+    &lt;/port&gt;
+  &lt;/service&gt;
+&lt;/definitions&gt;</code></pre></div>
+    <p>The WSDL says the request element is namespaced, while the lab payload has no namespace. With a strict WSDL-based receiver you may need to add the namespace to the payload (XSLT or mapping) or keep the WSDL field empty. The <code>soap:address</code> is ignored because the channel Address wins.</p>
+
+    <h3>4.8 Part D: add a fourth route with the OData adapter (Northwind)</h3>
+    <p>The same order also needs customer data in real flows. Add an OData lookup so you see a fourth adapter that behaves differently: it ignores your body for a GET and returns a feed.</p>
+    <ol class="steps">
+      <li><strong>Router route</strong> In <code>ABC_Adapter_Showcase</code> add route <code>ODATA</code>: <code>${header.Channel} = 'ODATA'</code>.</li>
+      <li><strong>Request Reply</strong> Add <code>Call OData</code>, receiver <code>NORTHWIND</code>, adapter <strong>OData</strong>, protocol <strong>OData V2</strong>.</li>
+      <li><strong>Connection</strong> Address <code>https://services.odata.org/V2/Northwind/Northwind.svc/</code>, Proxy Type Internet, Authentication None.</li>
+      <li><strong>Processing</strong> Operation Details <strong>Query (GET)</strong>, Resource Path <code>Customers</code>, Query Options <code>$select=CustomerID,CompanyName,Country&amp;$filter=Country eq 'Germany'&amp;$top=3</code> (use the query wizard if you prefer: Select Connection Source Remote, then pick entity and fields).</li>
+      <li><strong>Connect</strong> the route to the End event, Save, Deploy.</li>
+      <li><strong>Call</strong> with <code>-H "Channel: ODATA"</code>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · expected OData response (shape, values shortened)</span></div><pre><code>&lt;Customers&gt;
+  &lt;Customer&gt;
+    &lt;CustomerID&gt;ALFKI&lt;/CustomerID&gt;
+    &lt;CompanyName&gt;Alfreds Futterkiste&lt;/CompanyName&gt;
+    &lt;Country&gt;Germany&lt;/Country&gt;
+  &lt;/Customer&gt;
+  ...
+&lt;/Customers&gt;</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>The OData adapter converts the OData feed into a simple XML structure named after the entity set (the exact element names follow the service metadata). Your order payload is ignored for a Query, a key difference from HTTP, SOAP and ProcessDirect. Details in <a href="15-request-reply-enrichers.html">Topic 15</a> and <a href="32-s4hana-odata-adapter.html">Topic 32</a>.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 Expressions used in the lab</h3>
+    <table>
+      <thead><tr><th>Expression</th><th>Where</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>${header.Channel} = 'HTTP'</code></td><td>Router</td><td>Header from the caller (allowed via Allowed Header(s)) equals HTTP</td></tr>
+        <tr><td><code>{{HTTP_TARGET}}</code></td><td>HTTP Address</td><td>Externalized parameter set per tenant</td></tr>
+        <tr><td><code>//*[local-name()='OrderID'][1]</code></td><td>SOAP mock XPath</td><td>First OrderID element in any namespace</td></tr>
+        <tr><td><code>${date:now:yyyy-MM-dd'T'HH:mm:ss}</code></td><td>SOAP mock body</td><td>ISO-style timestamp; quotes around T keep it literal</td></tr>
+        <tr><td><code>${in.body}</code></td><td>PD echo</td><td>Whole incoming body</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 Variation: dynamic HTTP address</h3>
+    <p>Replace the fixed HTTP target with a path chosen per message. Content Modifier before <code>Call HTTP</code>: property <code>TargetPath</code> = Expression <code>orders/${property.OrderID}</code>. HTTP Address: <code>{{HTTP_BASE}}/${property.TargetPath}</code> with <code>HTTP_BASE</code> = <code>http://wiremock-virtual:8080/api</code> (Proxy Type On-Premise, Location ID <code>ABC_PUNE</code>). Result: <code>POST http://wiremock-virtual:8080/api/orders/4500000103</code>.</p>
+    <div class="code"><div class="code-head"><span>JSON · WireMock stub mappings/order-post.json</span></div><pre><code>{
+  "request": { "method": "POST", "urlPathPattern": "/api/orders/[0-9]{10}" },
+  "response": {
+    "status": 201,
+    "headers": { "Content-Type": "application/json", "Location": "/api/orders/{{request.pathSegments.[2]}}" },
+    "jsonBody": { "status": "CREATED", "channel": "HTTP", "orderId": "{{request.pathSegments.[2]}}" },
+    "transformers": ["response-template"]
+  }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · run WireMock and test locally</span></div><pre><code>java -jar wiremock-standalone.jar --port 8080 --root-dir ./abc-mock
+curl -i -X POST http://localhost:8080/api/orders/4500000103 -H "Content-Type: application/xml" --data-binary @order-4500000103.xml</code></pre></div>
+    <p>Set HTTP receiver <strong>Response Headers</strong> to <code>Location</code> and read it afterwards with <code>${header.Location}</code>.</p>
+
+    <h3>5.3 Variation: SOAP mock in WireMock instead of an iFlow</h3>
+    <div class="code"><div class="code-head"><span>JSON · WireMock stub mappings/soap-submit.json</span></div><pre><code>{
+  "request": {
+    "method": "POST",
+    "urlPath": "/soap/orders",
+    "bodyPatterns": [ { "contains": "OrderID" } ]
+  },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "text/xml; charset=utf-8" },
+    "body": "&lt;soapenv:Envelope xmlns:soapenv=\"http://schemas.xmlsoap.org/soap/envelope/\"&gt;&lt;soapenv:Body&gt;&lt;SubmitOrderResponse&gt;&lt;Channel&gt;SOAP-WireMock&lt;/Channel&gt;&lt;Status&gt;RECEIVED&lt;/Status&gt;&lt;/SubmitOrderResponse&gt;&lt;/soapenv:Body&gt;&lt;/soapenv:Envelope&gt;"
+  }
+}</code></pre></div>
+    <p>A second stub returning HTTP 500 with a <code>soapenv:Fault</code> body lets you see how the SOAP receiver raises a fault as an exception. SOAP target via Cloud Connector: <code>http://wiremock-virtual:8080/soap/orders</code>, Proxy Type On-Premise.</p>
+
+    <h3>5.4 Variation: json-server as a REST back end</h3>
+    <div class="code"><div class="code-head"><span>JSON · db.json</span></div><pre><code>{
+  "orders": [
+    { "id": "4500000101", "customer": "500000", "country": "IN", "status": "OPEN" },
+    { "id": "4500000102", "customer": "500000", "country": "US", "status": "SHIPPED" }
+  ],
+  "materials": [
+    { "id": "FG100", "text": "Steel Cabinet" },
+    { "id": "RAW001", "text": "Steel Sheet" },
+    { "id": "PACK01", "text": "Carton Box" }
+  ]
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · start and query json-server</span></div><pre><code>npx json-server db.json --port 3000
+curl http://localhost:3000/orders/4500000101
+curl -X POST http://localhost:3000/orders -H "Content-Type: application/json" \
+  -d '{"id":"4500000103","customer":"500000","country":"NZ","status":"OPEN"}'</code></pre></div>
+    <p>From CPI: HTTP receiver, Address <code>http://jsonserver-virtual:3000/orders</code>, On-Premise, body JSON (use an XML to JSON converter first, Topic 10). json-server accepts any JSON and returns it with an id, which is perfect for quick POST tests.</p>
+
+    <h3>5.5 Variation: same payload to an SFTP folder (SFTPGo)</h3>
+    <ol class="steps">
+      <li><strong>Run SFTPGo</strong> Install from the official releases, start it, open the admin UI (default <code>http://localhost:8080</code>, change the port if WireMock uses it), create user <code>abcwh</code> with a password or public key and home folder containing <code>/inbound/orders</code>.</li>
+      <li><strong>Cloud Connector</strong> Map virtual host <code>sftp-virtual:2022</code> to the SFTPGo SSH port with protocol TCP (SFTPGo's default SFTP port is 2022; check your config).</li>
+      <li><strong>Known host</strong> Run the SSH Connectivity Test against <code>sftp-virtual:2022</code> via On-Premise, copy the host key, add it to the tenant's known hosts file (Manage Security → Security Material, Known Hosts (SSH); label may differ by release).</li>
+      <li><strong>SFTP receiver</strong> Add a fourth route <code>SFTP</code> with a Send step and SFTP receiver: Directory <code>/inbound/orders</code>, File Name <code>ORD_${property.OrderID}.xml</code>, Address <code>sftp-virtual:2022</code>, Proxy On-Premise, Location ID <code>ABC_PUNE</code>, Authentication User Name/Password, Credential Name <code>ABC_SFTPGO_USER</code>, Handling for Existing Files Override.</li>
+    </ol>
+    <p>Full details in <a href="29-mail-sftp-compression.html">Topic 29</a>.</p>
+
+    <h3>5.6 Variation: same payload by mail (Mailpit)</h3>
+    <p>Run Mailpit (<code>mailpit</code> binary; SMTP 1025, web UI 8025). Cloud Connector: virtual host <code>mail-virtual:25</code> to <code>localhost:1025</code> (TCP). Mail receiver: Address <code>mail-virtual:25</code>, Proxy On-Premise, Protection Off (lab only), Authentication None, From <code>cpi-lab@abc-manufacturing.example.com</code>, To <code>integration-support@abc-manufacturing.example.com</code>, Subject <code>Order ${property.OrderID} via Mail adapter</code>, Mail Body <code>${in.body}</code>, MIME type <code>text/plain</code>. Open <code>http://localhost:8025</code> and see the mail. Whether the Mail adapter can use On-Premise proxy depends on your adapter version; check SAP Help, otherwise use Gmail SMTP as in Topic 27.</p>
+
+    <h3>5.7 Variation: handling the HTTP status yourself</h3>
+    <p>Switch <strong>Throw Exception on Failure</strong> off on the HTTP receiver; then a 404 or 500 response does not raise an exception. The response code is available in header <code>CamelHttpResponseCode</code>. Route on it:</p>
+    <div class="code"><div class="code-head"><span>Groovy · CheckHttpStatus.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    def code = message.getHeader("CamelHttpResponseCode", Integer) ?: 0
+    message.setProperty("HttpStatus", code)
+    if (code == 404) {
+        message.setProperty("Outcome", "NOT_FOUND")       // business case: continue
+    } else if (code &gt;= 400) {
+        throw new Exception("Target returned HTTP " + code + ": " + message.getBody(String).take(200))
+    } else {
+        message.setProperty("Outcome", "OK")
+    }
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td>4</td><td>Reads the status as Integer; <code>?: 0</code> protects against null</td></tr>
+        <tr><td>6 to 7</td><td>404 is expected for "order not found": not an error</td></tr>
+        <tr><td>8 to 9</td><td>Everything else from 400 up becomes a real exception with a readable message for the exception subprocess</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.8 Comparing what each adapter does with the same message</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>HTTP</th><th>SOAP 1.x</th><th>ProcessDirect</th></tr></thead>
+      <tbody>
+        <tr><td>What leaves CPI</td><td>Body as is, chosen headers as HTTP headers</td><td>Body wrapped in SOAP envelope, SOAPAction header</td><td>Nothing leaves the runtime</td></tr>
+        <tr><td>Response body</td><td>Whatever the server returns</td><td>Content of soap:Body only</td><td>Body at the end of the consumer iFlow</td></tr>
+        <tr><td>Headers in response</td><td>Only those in Response Headers</td><td>Limited, check version</td><td>Consumer's headers come back</td></tr>
+        <tr><td>Properties</td><td>Not sent</td><td>Not sent</td><td>Not passed</td></tr>
+        <tr><td>Auth</td><td>Many options</td><td>Many options, WS-Security</td><td>None</td></tr>
+        <tr><td>Error behaviour</td><td>Status 300 and above raises exception (configurable)</td><td>SOAP fault raises exception</td><td>Consumer failure propagates to caller</td></tr>
+        <tr><td>MPLs</td><td>1</td><td>1 (+1 here because the mock is on the same tenant)</td><td>2, correlated</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.9 Variation: AMQP concepts locally with ActiveMQ Artemis</h3>
+    <p>The CPI AMQP adapter speaks AMQP 1.0. Artemis supports AMQP 1.0 on its default acceptor (port 5672 in the default <code>broker.xml</code>, check your config), so you can practise queue names, consumers and acknowledgements locally. Connecting the real CPI AMQP adapter to a local broker requires a TCP mapping in Cloud Connector and support for On-Premise in your adapter version (check SAP Help); the managed target in projects is Event Mesh (<a href="35-event-mesh.html">Topic 35</a>).</p>
+    <div class="code"><div class="code-head"><span>Bash · Artemis broker and a test message</span></div><pre><code>bin/artemis create abcbroker --user admin --password admin --allow-anonymous
+abcbroker/bin/artemis run
+
+# in a second terminal: send the order to queue abc.orders.created
+abcbroker/bin/artemis producer --url tcp://localhost:61616 --user admin --password admin \
+  --destination queue://abc.orders.created --message-count 1 \
+  --message "&lt;Orders&gt;&lt;Order&gt;&lt;OrderID&gt;4500000103&lt;/OrderID&gt;&lt;/Order&gt;&lt;/Orders&gt;"
+
+# consume it again
+abcbroker/bin/artemis consumer --url tcp://localhost:61616 --user admin --password admin \
+  --destination queue://abc.orders.created --message-count 1</code></pre></div>
+    <table>
+      <thead><tr><th>CPI AMQP receiver field</th><th>Artemis equivalent for practice</th></tr></thead>
+      <tbody>
+        <tr><td>Host / Port</td><td><code>localhost</code> / 5672 (AMQP acceptor)</td></tr>
+        <tr><td>Transport Protocol TCP</td><td>Plain AMQP acceptor</td></tr>
+        <tr><td>Destination (queue)</td><td><code>abc.orders.created</code> (anycast address)</td></tr>
+        <tr><td>Authentication SASL</td><td>User <code>admin</code> / password</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.10 Variation: the same idea in plain Apache Camel</h3>
+    <p>CPI adapters are Camel components underneath. This Camel JBang route sends the same payload to an HTTP endpoint, writes it to a folder (the "file adapter") and calls an in-memory route (the equivalent of ProcessDirect, Camel's <code>direct:</code> component).</p>
+    <div class="code"><div class="code-head"><span>Java · AdapterShowcase.java (camel run AdapterShowcase.java)</span></div><pre><code>import org.apache.camel.builder.RouteBuilder;
+
+public class AdapterShowcase extends RouteBuilder {
+    @Override
+    public void configure() {
+        String order = "&lt;Orders&gt;&lt;Order&gt;&lt;OrderID&gt;4500000103&lt;/OrderID&gt;&lt;/Order&gt;&lt;/Orders&gt;";
+
+        from("timer:showcase?repeatCount=1")
+            .setBody(constant(order))
+            .setHeader("Content-Type", constant("application/xml"))
+            .to("https://postman-echo.com/post")          // like the HTTP receiver
+            .log("HTTP response: ${body}")
+            .setBody(constant(order))
+            .setHeader("CamelFileName", constant("ORD_4500000103.xml"))
+            .to("file:out/inbound/orders")               // like an SFTP/File receiver
+            .setBody(constant(order))
+            .to("direct:echo")                             // like ProcessDirect
+            .log("Direct response: ${body}");
+
+        from("direct:echo")
+            .setBody(simple("&lt;AdapterResult&gt;&lt;Channel&gt;direct&lt;/Channel&gt;&lt;Payload&gt;${body}&lt;/Payload&gt;&lt;/AdapterResult&gt;"));
+    }
+}</code></pre></div>
+    <p>Note the identical Simple syntax and the header <code>CamelFileName</code>, which CPI's SFTP receiver also honours when File Name is empty (check SAP Help for your version).</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>ABC's integration lead must present an adapter plan for the order-to-warehouse programme: S/4HANA sales orders go to the warehouse partner, warehouse confirmations come back, Salesforce gets order status, management gets a daily summary mail, and every order creation is published as an event. The plan must say which adapter for each interface, why, and how it will be tested before go-live.</p>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  S4["S4D client 100"] -->|"IDoc ORDERS05"| CPI["CPI tenant abc-prod"]
+  CPI -->|"SFTP /inbound/orders"| WH["Warehouse partner SFTP"]
+  WH -->|"SFTP poll /outbound/conf"| CPI
+  CPI -->|"OData V2 via Cloud Connector"| S4
+  CPI -->|"HTTP REST, OAuth2"| SF["Salesforce CRM"]
+  CPI -->|"AMQP"| EM["Event Mesh abc/orders/created"]
+  CPI -->|"Mail SMTP"| MG["Management mailbox"]
+  CPI -->|"ProcessDirect"| AL["ABC_Common_Alert_Mail"]
+</pre>
+      <div class="diagram-caption">Figure: ABC's adapter map. Every arrow is a channel with its own adapter, authentication and test.</div>
+    </div>
+
+    <h3>Adapter decisions with reasons</h3>
+    <table>
+      <thead><tr><th>Interface</th><th>Adapter</th><th>Reason</th><th>Alternative considered</th></tr></thead>
+      <tbody>
+        <tr><td>S/4HANA orders to CPI</td><td>IDoc sender</td><td>Standard ALE output already exists for ORDERS; asynchronous; reprocessable in S/4HANA</td><td>SOAP (SAP RM) proxy: more modern but requires ABAP development</td></tr>
+        <tr><td>CPI to warehouse</td><td>SFTP receiver, Public Key</td><td>Partner only supports files; keys are safer than passwords</td><td>AS2: partner not EDI-capable</td></tr>
+        <tr><td>Warehouse confirmations</td><td>SFTP sender, poll every 5 min, Move after processing</td><td>Keeps an archive on partner side; idempotent processing</td><td>Delete after processing: no audit trail</td></tr>
+        <tr><td>Confirmations into S/4HANA</td><td>OData V2 receiver, On-Premise, Location ID ABC_PUNE</td><td>Released API for outbound delivery confirmation; synchronous error feedback</td><td>RFC/BAPI: fine but not released for cloud-style use in this programme</td></tr>
+        <tr><td>Order status to Salesforce</td><td>HTTP receiver, OAuth2 Client Credentials</td><td>Salesforce REST API; only one object; full control over JSON</td><td>Open Connectors: faster for many objects, extra service</td></tr>
+        <tr><td>Order created event</td><td>AMQP receiver to Event Mesh</td><td>Several subscribers (analytics, CRM, mobile app); publish-subscribe</td><td>JMS: tenant-internal only</td></tr>
+        <tr><td>Daily summary</td><td>Timer start + Mail receiver (SMTP, STARTTLS)</td><td>Simple; mailbox already monitored</td><td>None needed</td></tr>
+        <tr><td>Alerts</td><td>ProcessDirect to <code>ABC_Common_Alert_Mail</code></td><td>One place for SMTP and formatting</td><td>Mail in each iFlow: duplicated config</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build and test plan</h3>
+    <ol>
+      <li>Before any iFlow: Connectivity Tests for each target (TLS to Salesforce, SSH to the warehouse via Internet, Cloud Connector check for <code>ABC_PUNE</code>, SMTP to Gmail).</li>
+      <li>Dev tenant: point every receiver to open-source mocks via externalized parameters (WireMock for Salesforce and OData error cases, SFTPGo for the warehouse, Mailpit for mails).</li>
+      <li>QA tenant: real partner test systems; same iFlows, different parameter values.</li>
+      <li>Prod: values maintained by operations; adapter versions frozen for go-live.</li>
+    </ol>
+
+    <h3>Test data in, result out</h3>
+    <table>
+      <thead><tr><th>Interface</th><th>Input</th><th>Expected output</th></tr></thead>
+      <tbody>
+        <tr><td>Order to warehouse</td><td>IDoc for 4500000103</td><td>File <code>/inbound/orders/ORD_4500000103.xml</code></td></tr>
+        <tr><td>Confirmation</td><td>File <code>CONF_4500000103.xml</code> in <code>/outbound/conf</code></td><td>OData POST to S/4HANA, file moved to <code>/outbound/conf/archive</code></td></tr>
+        <tr><td>Event</td><td>Order 4500000103 created</td><td>Message on <code>abc/orders/created</code></td></tr>
+      </tbody>
+    </table>
+
+    <h3>Monitoring in production</h3>
+    <p>Each channel's failure shows up as a Failed MPL with the adapter name in the error; the support runbook lists, per adapter, the first check: certificate expiry (Manage Security → Keystore), Connectivity Test result, Cloud Connector status, partner contact. Polling senders are watched for "no files for 24 hours" via a timer iFlow that checks the last processing date in a variable.</p>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>7.1 Request setup</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Method</td><td>POST</td></tr>
+        <tr><td>URL pattern</td><td><code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/adapters/showcase</code></td></tr>
+        <tr><td>Auth</td><td>Basic with service key clientid/clientsecret, or OAuth token (Topic 7)</td></tr>
+        <tr><td>Headers</td><td><code>Content-Type: application/xml</code>, <code>Channel: HTTP | SOAP | PD</code></td></tr>
+        <tr><td>Body</td><td><code>order-4500000103.xml</code></td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.2 Test before you build: Connectivity Tests</h3>
+    <ol class="steps">
+      <li><strong>Open</strong> <span class="path">Monitor → Integrations and APIs → Manage Security → Connectivity Tests</span>.</li>
+      <li><strong>TLS test</strong> Tab <strong>TLS</strong>, Host <code>postman-echo.com</code>, Port 443, Proxy Type Internet, <strong>Valid Certificate Required</strong> on. Click <strong>Send</strong>.</li>
+      <li><strong>Read the result</strong> Success shows the server certificate chain. If the chain is not trusted, the result says so and offers to download the certificates; add the root CA to the tenant keystore (<a href="30-security-essentials.html">Topic 30</a>).</li>
+      <li><strong>Cloud Connector test</strong> Tab <strong>Cloud Connector</strong>, Location ID <code>ABC_PUNE</code>, Send: confirms the connector is connected.</li>
+      <li><strong>SSH test</strong> (if you did 5.5) Host <code>sftp-virtual</code>, Port 2022, Proxy On-Premise, Location ID <code>ABC_PUNE</code>, Authentication None at first to obtain the host key, then with credentials and <strong>Check Directory Access</strong> <code>/inbound/orders</code>.</li>
+      <li><strong>SMTP test</strong> Host <code>smtp.gmail.com</code>, Port 587, Protection STARTTLS Mandatory, Authentication with credential <code>ABC_GMAIL_SMTP</code>.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>A green success message and technical details per test. Connectivity Tests do not send business data and do not create MPLs: they are safe to run in production.</div>
+
+    <h3>7.3 What to check in Monitor</h3>
+    <ul>
+      <li><strong>MPL per call</strong>: status Completed; for PD and SOAP, the correlated second MPL.</li>
+      <li><strong>Trace</strong>: at <code>Call SOAP</code> the outgoing message body (still your order, the envelope is added by the adapter), at <code>Call PD</code> headers passed, properties not.</li>
+      <li><strong>Error details</strong> for failed calls: the receiver adapter type and target are named in the error, which tells you immediately which channel failed.</li>
+    </ul>
+
+    <h3>7.4 Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>T1 HTTP</td><td><code>Channel: HTTP</code></td><td>200, JSON echo containing the order XML in <code>data</code></td><td>curl output; 1 MPL</td></tr>
+        <tr><td>T2 SOAP</td><td><code>Channel: SOAP</code></td><td>200, <code>SubmitOrderResponse</code> with 4500000103</td><td>curl; 2 MPLs (showcase + mock)</td></tr>
+        <tr><td>T3 ProcessDirect</td><td><code>Channel: PD</code></td><td>200, <code>AdapterResult</code>, empty <code>OrderIdProperty</code></td><td>curl; 2 MPLs</td></tr>
+        <tr><td>T4 Unknown channel</td><td><code>Channel: FTP</code></td><td>400 text reply</td><td>curl -i</td></tr>
+        <tr><td>T5 Missing header in Allowed Header(s)</td><td>Remove <code>Channel</code> from Allowed Header(s), redeploy</td><td>Always 400 (header never arrives)</td><td>Trace shows no Channel header</td></tr>
+        <tr><td>T6 Wrong SOAP credentials</td><td>Deploy <code>ABC_SELF_CALL</code> with a wrong secret</td><td>Showcase fails; error mentions HTTP 401 from the SOAP target</td><td>MPL error details</td></tr>
+        <tr><td>T7 PD consumer stopped</td><td>Undeploy <code>ABC_PD_Echo</code></td><td>Showcase fails with a "no consumer" style error (text varies)</td><td>MPL error details</td></tr>
+        <tr><td>T8 HTTP timeout</td><td>WireMock stub with <code>"fixedDelayMilliseconds": 40000</code>, Timeout 30000</td><td>Failed with timeout</td><td>MPL; WireMock request journal shows the request did arrive</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.5 A reusable Bruno request (open source)</h3>
+    <p>Save this as <code>showcase-soap.bru</code> in a Bruno collection folder; duplicate it for HTTP, PD and ODATA by changing the header. Variables <code>rtHost</code>, <code>clientId</code> and <code>clientSecret</code> live in the collection environment.</p>
+    <div class="code"><div class="code-head"><span>Bruno · showcase-soap.bru</span></div><pre><code>meta {
+  name: Showcase SOAP
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{rtHost}}/http/abc/adapters/showcase
+  body: xml
+  auth: basic
+}
+
+headers {
+  Channel: SOAP
+}
+
+auth:basic {
+  username: {{clientId}}
+  password: {{clientSecret}}
+}
+
+body:xml {
+  &lt;Orders&gt;
+    &lt;Order&gt;
+      &lt;OrderID&gt;4500000103&lt;/OrderID&gt;
+      &lt;Customer&gt;500000&lt;/Customer&gt;
+      &lt;Country&gt;NZ&lt;/Country&gt;
+    &lt;/Order&gt;
+  &lt;/Orders&gt;
+}</code></pre></div>
+    <p>The same request in Postman or Hoppscotch: POST, Basic Auth, header <code>Channel</code>, raw XML body.</p>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h3>Problem 1: Certificate not trusted</h3>
+    <table><thead><tr><th>Aspect</th><th>Details</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Receiver call fails with an SSL handshake / PKIX path error (wording varies)</td></tr>
+      <tr><td>Where</td><td>MPL error details; TLS Connectivity Test</td></tr>
+      <tr><td>Root cause</td><td>Server's root or intermediate CA is not in the tenant keystore</td></tr>
+      <tr><td>Fix</td><td>TLS Connectivity Test → download chain → Manage Security → Keystore → Add → Certificate</td></tr>
+      <tr><td>Prevention</td><td>Run TLS tests for every new partner; track certificate expiry dates</td></tr>
+    </tbody></table>
+
+    <h3>Problem 2: Address already in use</h3>
+    <table><thead><tr><th>Aspect</th><th>Details</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Deployment error stating the endpoint address is already used by another artifact (text varies)</td></tr>
+      <tr><td>Where</td><td>Manage Integration Content</td></tr>
+      <tr><td>Root cause</td><td>Two iFlows with the same HTTPS/SOAP/ProcessDirect sender address (often a copied iFlow)</td></tr>
+      <tr><td>Fix</td><td>Change the address of the copy, or undeploy the old one</td></tr>
+      <tr><td>Prevention</td><td>Address naming convention <code>/abc/&lt;area&gt;/&lt;object&gt;/v1</code>; externalize the address</td></tr>
+    </tbody></table>
+
+    <h3>Problem 3: Cloud Connector route not found</h3>
+    <table><thead><tr><th>Aspect</th><th>Details</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>On-Premise call fails with an error about the virtual host or access denied by Cloud Connector</td></tr>
+      <tr><td>Where</td><td>MPL; Cloud Connector audit log</td></tr>
+      <tr><td>Root cause</td><td>Virtual host/port or path not mapped, wrong protocol (HTTP vs TCP), Location ID mismatch</td></tr>
+      <tr><td>Fix</td><td>Cloud Connector → Cloud To On-Premise → check mapping and resources; fix Location ID</td></tr>
+      <tr><td>Prevention</td><td>Cloud Connector Connectivity Test; document mappings (<a href="31-cloud-connector.html">Topic 31</a>)</td></tr>
+    </tbody></table>
+
+    <h3>Problem 4: Internal headers leak to the partner</h3>
+    <table><thead><tr><th>Aspect</th><th>Details</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Partner reports unexpected headers (for example <code>SAP_ApplicationID</code>, <code>Channel</code>) or a request rejected for header size</td></tr>
+      <tr><td>Where</td><td>Partner logs; WireMock request journal</td></tr>
+      <tr><td>Root cause</td><td>HTTP receiver Request Headers <code>*</code></td></tr>
+      <tr><td>Fix</td><td>List only needed headers: <code>Content-Type|X-Correlation-ID</code></td></tr>
+      <tr><td>Prevention</td><td>Review checklist item "no * in Request Headers"</td></tr>
+    </tbody></table>
+
+    <h3>Problem 5: SOAP fault "operation not found" style</h3>
+    <table><thead><tr><th>Aspect</th><th>Details</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>SOAP target returns a fault about unknown operation or unexpected element</td></tr>
+      <tr><td>Where</td><td>MPL error, response body in trace</td></tr>
+      <tr><td>Root cause</td><td>Wrong Operation Name / SOAPAction, or payload root element or namespace not matching the WSDL</td></tr>
+      <tr><td>Fix</td><td>Select the right operation; map payload to the WSDL's namespace</td></tr>
+      <tr><td>Prevention</td><td>Test the target first with a plain curl SOAP request</td></tr>
+    </tbody></table>
+
+    <h3>Problem 6: Method changed unexpectedly</h3>
+    <table><thead><tr><th>Aspect</th><th>Details</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Target receives GET although you configured POST, or vice versa</td></tr>
+      <tr><td>Where</td><td>Target logs</td></tr>
+      <tr><td>Root cause</td><td>Method Dynamic picks up <code>CamelHttpMethod</code> from the inbound call, or a previous Request Reply set it</td></tr>
+      <tr><td>Fix</td><td>Fixed Method, or set <code>CamelHttpMethod</code> explicitly before the call</td></tr>
+      <tr><td>Prevention</td><td>Use Dynamic only when required, and document the header that drives it</td></tr>
+    </tbody></table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Receiver call fails"] --> B{"Connectivity Test OK?"}
+  B -->|"No, TLS"| B1["Add CA to keystore"]
+  B -->|"No, Cloud Connector"| B2["Check Location ID and mapping"]
+  B -->|"No, auth"| B3["Check credential artifact"]
+  B -->|"Yes"| C{"HTTP status from target?"}
+  C -->|"401 or 403"| C1["Credential or role at target"]
+  C -->|"404"| C2["Address or dynamic path wrong"]
+  C -->|"500 or SOAP fault"| C3["Payload or operation mismatch"]
+  C -->|"No status, timeout"| C4["Timeout and target performance"]
+</pre>
+      <div class="diagram-caption">Figure: Separate network problems (Connectivity Tests) from application problems (status codes) first.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>Polling adapters and multiple nodes.</strong> SFTP and Mail senders run on a cluster; SAP coordinates polling, but if two different tenants (dev and prod) poll the same folder, files vanish into the wrong tenant. One folder, one tenant.</li>
+      <li><strong>Timeouts chain.</strong> Caller timeout must be larger than the sum of CPI processing plus receiver timeouts, otherwise the caller gives up while CPI still succeeds, and the caller resends: duplicate.</li>
+      <li><strong>HTTP vs SOAP adapter for SOAP services.</strong> The SOAP adapter is convenient; the HTTP adapter with a hand-built envelope gives full control (special headers, MTOM quirks). Both are legitimate; choose per partner.</li>
+      <li><strong>ProcessDirect is not free decoupling.</strong> Request Reply over ProcessDirect is synchronous: a slow consumer slows the caller. For true decoupling use JMS.</li>
+      <li><strong>Adapter version drift.</strong> Fifty iFlows with ten versions of the HTTP adapter behave subtly differently. Plan periodic upgrades and regression tests.</li>
+      <li><strong>Public test endpoints.</strong> Great for learning, but never for real data. Mock locally with WireMock for anything that resembles business data.</li>
+      <li><strong>Principal propagation</strong> is powerful but needs trust configuration on Cloud Connector and backend; budget days, not hours.</li>
+    </ul>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Externalize every address, credential name and timeout</td><td>Hard-code partner URLs</td></tr>
+        <tr><td>Run Connectivity Tests before building</td><td>Debug TLS problems through deployed iFlows</td></tr>
+        <tr><td>List explicit Request/Response Headers</td><td>Use <code>*</code> to "make it work"</td></tr>
+        <tr><td>Use ProcessDirect for reuse inside a tenant</td><td>Call your own tenant over HTTPS in production (extra auth, latency, MPLs)</td></tr>
+        <tr><td>Version addresses (<code>/v1</code>)</td><td>Break callers by changing an address in place</td></tr>
+        <tr><td>Allow-list dynamic targets</td><td>Build URLs from caller-provided headers</td></tr>
+        <tr><td>Set timeouts consciously per partner</td><td>Leave default timeouts for slow batch APIs</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story: the certificate that expired on a Sunday</span>A manufacturer's bank interface stopped at 00:00 on a Sunday: the bank had rotated its server certificate to a new intermediate CA that was not in the CPI keystore. Nobody had run a TLS test against the bank's pre-announced test host. Lesson: subscribe to partner certificate notices, run the TLS Connectivity Test against the new chain beforehand, and keep a calendar of certificate expiry dates for both directions.</div>
+    <div class="callout warn"><span class="c-title">War story: the copied iFlow that stole the orders</span>A developer copied a production SFTP sender iFlow to the same tenant for "a quick test" and deployed it with the same folder. For two hours half of the partner files were picked up by the test copy, which wrote them to a test target. Lesson: externalize directories, use a separate dev tenant, and never deploy copies of polling iFlows in production.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is the difference between a sender and a receiver adapter?</summary><div class="answer"><p>Seen from the iFlow: a sender adapter brings messages in (a system calls CPI or CPI polls/consumes), a receiver adapter sends messages out to a target system.</p></div></details>
+    <details class="qa"><summary>Q2. HTTPS vs HTTP adapter?</summary><div class="answer"><p>HTTPS is the sender adapter that exposes an endpoint on the tenant; HTTP is the receiver adapter to call any HTTP(S) URL. There is no HTTP sender and no HTTPS receiver as separate adapters.</p></div></details>
+    <details class="qa"><summary>Q3. Name three polling sender adapters.</summary><div class="answer"><p>SFTP, FTP, Mail (IMAP/POP3); also SuccessFactors and Ariba senders, and the Data Store sender in newer releases.</p></div></details>
+    <details class="qa"><summary>Q4. What is ProcessDirect used for?</summary><div class="answer"><p>Calling another iFlow on the same tenant in memory, without network or authentication: reusable sub-flows, common alerting and error services, splitting large flows.</p></div></details>
+    <details class="qa"><summary>Q5. What does Proxy Type On-Premise mean?</summary><div class="answer"><p>The call goes through the Cloud Connector identified by the Location ID to a virtual host that maps to an internal system.</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. A partner offers REST and SOAP. Which do you choose?</summary><div class="answer"><p>Depends on payload format, error contract, security (WS-Security needs SOAP), existing mappings and partner support. REST/JSON is usually simpler with HTTP receiver; SOAP gives a WSDL contract and standard faults. Document the decision.</p></div></details>
+    <details class="qa"><summary>Q7. The target URL differs per country. How?</summary><div class="answer"><p>Value mapping from country to a target key or base URL, property set in a Content Modifier, HTTP Address <code>${property.TargetBase}/orders</code>. Never take the URL from the caller.</p></div></details>
+    <details class="qa"><summary>Q8. S/4HANA needs to send sales orders to CPI. Which adapter?</summary><div class="answer"><p>IDoc sender if ALE output exists (async, standard), SOAP (SAP RM) for ABAP proxies, or event-based via Event Mesh and AMQP for S/4HANA business events; synchronous lookups the other way via OData or RFC.</p></div></details>
+    <details class="qa"><summary>Q9. How do you test the SFTP connection before the partner is ready?</summary><div class="answer"><p>SSH Connectivity Test for network and host key; local SFTPGo via Cloud Connector to test the iFlow end to end with identical folder structure.</p></div></details>
+    <details class="qa"><summary>Q10. Your iFlow must call a slow batch API (2 minutes). What do you change?</summary><div class="answer"><p>HTTP receiver timeout above 2 minutes, caller decoupled via JMS (caller gets 202), or the API's asynchronous mode if it has one. Check platform limits on long-running requests.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. "PKIX path building failed" style error on a new HTTPS target. Steps?</summary><div class="answer"><p>TLS Connectivity Test, download the chain, add the missing root/intermediate CA to the tenant keystore, retest.</p></div></details>
+    <details class="qa"><summary>Q12. Deployment fails because the address is in use. Why?</summary><div class="answer"><p>Another deployed iFlow uses the same sender address (HTTPS, SOAP or ProcessDirect). Change it or undeploy the other one.</p></div></details>
+    <details class="qa"><summary>Q13. Partner gets your internal headers. Fix?</summary><div class="answer"><p>Restrict HTTP receiver Request Headers to an explicit list and delete internal headers with a Content Modifier before the call.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. JMS vs AMQP vs ProcessDirect for connecting two iFlows?</summary><div class="answer"><p>ProcessDirect: synchronous or fire-and-forget in memory, no persistence. JMS: persistent, retries, tenant-internal. AMQP to a broker: persistent, cross-system, publish-subscribe, separate service.</p></div></details>
+    <details class="qa"><summary>Q15. How do you standardise adapter usage across 100 interfaces?</summary><div class="answer"><p>Adapter decision matrix, naming of channels and addresses, mandatory externalization, credential naming (<code>ABC_&lt;SYSTEM&gt;_&lt;TYPE&gt;</code>), header allow-lists, Connectivity Test checklist, version upgrade cycle and templates.</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw the adapter landscape for "customer master from S/4HANA to Salesforce and a legacy LDAP directory, with nightly reconciliation file to the bank".</summary><div class="answer"><p>IDoc DEBMAS sender (or S/4HANA business event via AMQP) into a common canonical iFlow; ProcessDirect fan-out to two target iFlows: HTTP receiver with OAuth2 Client Credentials to Salesforce REST, LDAP receiver via Cloud Connector to the directory; Timer-started nightly iFlow reading the data via OData V2 from S/4HANA and writing a file with SFTP receiver (public key) to the bank. Exception subprocesses with JMS decoupling for Salesforce and LDAP, alerts via ProcessDirect. Connectivity Tests: TLS (Salesforce), Cloud Connector, SSH (bank).</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">PUSH, POLL, CONSUME, CALL</div>
+      <p><strong>One-line trick:</strong> "Sender = into the iFlow, Receiver = out of the iFlow, always seen from CPI."</p>
+      <p><strong>Analogy:</strong> travel plug adapters: the laptop stays the same, the socket changes per country.</p>
+      <div class="flow-line"><span>Pick adapter</span><i>→</i><span>Connectivity Test</span><i>→</i><span>Credential artifact</span><i>→</i><span>Externalize address</span><i>→</i><span>Mock test</span><i>→</i><span>Real partner test</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Family</th><th>Adapters</th><th>Remember</th></tr></thead>
+      <tbody>
+        <tr><td>Push senders</td><td>HTTPS, SOAP, IDoc, XI, AS2</td><td>Expose an endpoint on the tenant</td></tr>
+        <tr><td>Polling senders</td><td>SFTP, FTP, Mail, SuccessFactors, Ariba, Data Store</td><td>Scheduler plus post-processing</td></tr>
+        <tr><td>Consuming senders</td><td>JMS, AMQP, Kafka</td><td>Broker delivers, ack after success</td></tr>
+        <tr><td>Sync receivers</td><td>HTTP, SOAP, OData, RFC, JDBC, Open Connectors, LDAP</td><td>Request Reply, body replaced by response</td></tr>
+        <tr><td>Async receivers</td><td>SFTP, FTP, Mail, JMS, AMQP, Kafka, IDoc, AS2</td><td>Send, hand over and continue</td></tr>
+        <tr><td>Internal</td><td>ProcessDirect, JMS, Data Store</td><td>Never leaves the tenant</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Adapter Landscape: 3-minute revision</span><span>Topic 28</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Adapters translate protocols to and from the Camel message; configured on channels</td></tr>
+          <tr><td>Why it exists</td><td>Every system speaks a different protocol; iFlow logic stays protocol-neutral</td></tr>
+          <tr><td>Key settings</td><td>Address, Proxy Type, Location ID, Authentication, Credential Name, Timeout, Request/Response Headers, Throw Exception on Failure</td></tr>
+          <tr><td>Expressions/code</td><td><code>${header.x}</code>, <code>${property.x}</code>, <code>{{PARAM}}</code> in addresses; <code>CamelHttpResponseCode</code>, <code>CamelHttpMethod</code></td></tr>
+          <tr><td>Typical errors</td><td>Untrusted certificate, address in use, Cloud Connector mapping, header leak, SOAP operation mismatch</td></tr>
+          <tr><td>Performance tip</td><td>ProcessDirect for in-tenant reuse; set timeouts per partner</td></tr>
+          <tr><td>Security tip</td><td>No <code>*</code> headers, allow-list dynamic targets, keys over passwords</td></tr>
+          <tr><td>Interview one-liner</td><td>"Sender brings in, receiver goes out; push, poll or consume; sync via Request Reply, async via Send."</td></tr>
+          <tr><td>Memory trick</td><td>PUSH, POLL, CONSUME, CALL</td></tr>
+          <tr><td>Senior tip</td><td>Connectivity Tests first, mocks second, partner third</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>Q1. Which adapter would you use to call a BAPI?</summary><div class="answer"><p>RFC receiver via Cloud Connector (or a SOAP/OData service wrapping it).</p></div></details>
+    <details class="qa"><summary>Q2. Why is OrderIdProperty empty in the PD echo?</summary><div class="answer"><p>Exchange properties do not cross ProcessDirect; only body and headers do.</p></div></details>
+    <details class="qa"><summary>Q3. What does the SOAP receiver return to the iFlow?</summary><div class="answer"><p>The content of the response soap:Body, not the whole envelope.</p></div></details>
+    <details class="qa"><summary>Q4. Where do you test TLS to a new partner without an iFlow?</summary><div class="answer"><p>Monitor → Integrations and APIs → Manage Security → Connectivity Tests → TLS.</p></div></details>
+    <details class="qa"><summary>Q5. How can one HTTP channel call different paths per message?</summary><div class="answer"><p>Use <code>${property.x}</code> or <code>${header.x}</code> in Address or Query, built from trusted values.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Mini-project: material lookup over four adapters</span>
+      <p><strong>Goal:</strong> iFlow <code>ABC_Adapter_MaterialLookup</code> that returns the text of a material from four sources chosen by header <code>Source</code>.</p>
+      <p><strong>Input file:</strong> <code>&lt;Lookup&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;/Lookup&gt;</code></p>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li><code>Source: REST</code> calls json-server <code>/materials/FG100</code> (dynamic path).</li>
+        <li><code>Source: SOAP</code> calls a WireMock SOAP stub.</li>
+        <li><code>Source: PD</code> calls an iFlow with a fixed value mapping of the three ABC materials.</li>
+        <li><code>Source: ODATA</code> calls Northwind <code>Products?$filter=ProductID eq 1&amp;$format=json</code> as stand-in.</li>
+        <li>All addresses externalized; response normalised to <code>&lt;MaterialText source="..."&gt;...&lt;/MaterialText&gt;</code>.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> four successful curl calls, a 400 for unknown sources, a clean 502 JSON when a target is down, Connectivity Tests documented.</p>
+      <p><strong>Stretch goal:</strong> add an SFTP route that writes the lookup result as a file to SFTPGo.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Copy <code>ABC_Adapter_Showcase</code>; Allowed Header(s) <code>Source</code>; property <code>Material</code> via XPath.</li>
+          <li>REST route: HTTP GET, Address <code>{{REST_BASE}}/materials/${property.Material}</code>, JSON to XML converter, XPath for text.</li>
+          <li>SOAP route: SOAP 1.x to WireMock stub; Content Modifier reads text with <code>local-name()</code> XPath.</li>
+          <li>PD route: consumer iFlow with Router or value mapping returning the text.</li>
+          <li>OData route: OData V2 receiver to Northwind, query modelled in the wizard (Topic 15).</li>
+          <li>Exception subprocess: <code>CamelHttpResponseCode</code> 502 plus JSON body, End (Topic 27).</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

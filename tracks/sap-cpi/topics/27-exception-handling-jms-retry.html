@@ -1,0 +1,1095 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exception Handling, JMS &amp; Retry · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="27-exception-handling-jms-retry.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 27 · Phase 2 · Production Readiness</div>
+    <h1>Exception Handling, JMS &amp; Retry</h1>
+    <p>Design an error strategy that a support team can live with: catch errors in Exception Subprocesses, choose deliberately between End, Error End, Escalation End and End Message, send alert mails, return clean error responses to callers, and decouple processing with JMS queues that retry with exponential backoff, stop after a fixed number of attempts and never lose a message.</p>
+    <div class="hero-chips"><span>Exception Subprocess</span><span>${exception.message}</span><span>CamelExceptionCaught</span><span>Error End / Escalation End</span><span>CamelHttpResponseCode</span><span>JMS Sender / Receiver</span><span>SAPJMSRetries</span><span>Message Queues</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>Every integration fails sometimes. The warehouse API is down for maintenance, a certificate expires, a partner sends an order for a material that does not exist, a database is locked, a network hop times out. The question is never "will it fail?" but "<strong>what happens when it fails?</strong>". A beginner's iFlow simply stops with status <strong>Failed</strong>, the caller gets a cryptic HTTP 500, nobody is told, and the order is lost unless the sender happens to resend it. A production iFlow does four things instead:</p>
+    <ol>
+      <li><strong>Catch</strong> the error in a controlled place (the <strong>Exception Subprocess</strong>).</li>
+      <li><strong>Classify</strong> it: technical and temporary (retry), technical and permanent (alert a human), or business (reject with a meaningful answer).</li>
+      <li><strong>Communicate</strong> it: a clean error response to a synchronous caller, an alert mail to support, a searchable MPL status.</li>
+      <li><strong>Protect the message</strong>: if the caller cannot resend, park the message in a persistent queue (<strong>JMS</strong>) and retry automatically until the back end is back, then stop after a limit and hand over to a human.</li>
+    </ol>
+    <p>This topic teaches all four. It builds on the Exception Subprocess and End events you met in <a href="13-multicast-join-gather.html">Topic 13</a> and <a href="14-process-call-local-process.html">Topic 14</a>, and on the shared alert iFlow <code>ABC_Common_Alert_Mail</code> (ProcessDirect address <code>/abc/common/alert</code>) from Topic 14.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Think of a courier company. When a delivery fails (nobody home), a good courier does not throw the parcel away. It leaves a note (<strong>alert</strong>), takes the parcel back to the depot shelf (<strong>JMS queue</strong>), tries again tomorrow, then the day after with a longer gap (<strong>exponential backoff</strong>), and after three failed attempts it stops trying and calls the customer service desk (<strong>give up and escalate</strong>). If the address does not exist at all, it does not retry three times; it reports "address unknown" immediately (<strong>business error, no retry</strong>). The Exception Subprocess is the depot supervisor who decides which of these happens.</div>
+
+    <h3>Where error handling sits</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  S["Sender: partner portal"] -->|"HTTPS"| A["iFlow 1: receive and store"]
+  A -->|"JMS receiver"| Q[("JMS queue ABC_ORDERS_IN")]
+  Q -->|"JMS sender, retries"| B["iFlow 2: process and deliver"]
+  B -->|"HTTP"| W["Warehouse API"]
+  B -. "error" .-> X["Exception Subprocess"]
+  X -->|"retry: Error End"| Q
+  X -->|"give up: alert"| M["Mail to integration support"]
+</pre>
+      <div class="diagram-caption">Figure: The asynchronous decoupling pattern. The caller is answered as soon as the message is safely in the queue; the second iFlow retries from the queue until it succeeds or gives up and alerts.</div>
+    </div>
+
+    <h3>The three classes of error</h3>
+    <table>
+      <thead><tr><th>Class</th><th>Example at ABC</th><th>Retry helps?</th><th>Right reaction</th></tr></thead>
+      <tbody>
+        <tr><td>Transient technical</td><td>Warehouse API returns HTTP 503 during a deployment; connection timeout; Cloud Connector restart</td><td>Yes</td><td>Retry from a JMS queue with backoff; alert only if it keeps failing</td></tr>
+        <tr><td>Permanent technical</td><td>Wrong URL, expired certificate, wrong password, mapping bug</td><td>No (it fails every time until someone fixes it)</td><td>Alert immediately; keep the message so it can be reprocessed after the fix</td></tr>
+        <tr><td>Business / data</td><td>Unknown material <code>FG999</code>, missing customer, quantity 0</td><td>No</td><td>Reject to the sender with a clear message (HTTP 400 or a business error reply); Escalation End so operations can filter it</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Exception Subprocess</td><td>A special sub-area placed inside an Integration Process or Local Integration Process. It starts with an <strong>Error Start</strong> event and runs automatically when any step in that process throws an exception.</td></tr>
+        <tr><td>Error Start event</td><td>The start event of an Exception Subprocess. It catches all exceptions of the surrounding process (there is no per-exception-type filter in the event itself; you classify inside with a Router or script).</td></tr>
+        <tr><td>End (End event)</td><td>Normal end of a path. Inside an exception subprocess it means "the error is handled".</td></tr>
+        <tr><td>End Message event</td><td>Ends the process and returns the current message as the response to the sender (synchronous callers get this body).</td></tr>
+        <tr><td>Error End event</td><td>Ends processing and re-throws the error: the message status becomes <strong>Failed</strong>; for a JMS sender the message is rolled back to the queue for retry.</td></tr>
+        <tr><td>Escalation End event</td><td>Ends processing with status <strong>Escalated</strong>: a known, deliberate stop for a business condition that a human should look at.</td></tr>
+        <tr><td><code>${exception.message}</code></td><td>Camel Simple expression returning the message text of the caught exception.</td></tr>
+        <tr><td><code>${exception.stacktrace}</code></td><td>Camel Simple expression returning the full Java stack trace (long; good for an MPL attachment, never for a partner response).</td></tr>
+        <tr><td><code>CamelExceptionCaught</code></td><td>Exchange property holding the caught exception object. Groovy scripts read it with <code>message.getProperty("CamelExceptionCaught")</code> to get the class, the status code of an HTTP failure or the response body.</td></tr>
+        <tr><td><code>CamelHttpResponseCode</code></td><td>Message header that sets the HTTP status code returned to an HTTPS sender (for example 400 or 503).</td></tr>
+        <tr><td>JMS</td><td>Java Message Service. In CPI it means the tenant's built-in persistent message queues, used through the JMS adapter.</td></tr>
+        <tr><td>JMS receiver adapter</td><td>Writes a message into a queue (the iFlow "sends to" the queue).</td></tr>
+        <tr><td>JMS sender adapter</td><td>Consumes messages from a queue and starts an iFlow for each one, with automatic retry on failure.</td></tr>
+        <tr><td>Retry interval / exponential backoff</td><td>Wait time before the next attempt; with backoff the wait doubles after each failed attempt up to a maximum.</td></tr>
+        <tr><td><code>SAPJMSRetries</code></td><td>Header set by the JMS sender adapter with the number of retries already done for this message. Used to stop retrying after N attempts.</td></tr>
+        <tr><td>Dead-letter queue (JMS sender option)</td><td>Option that takes a message out of processing (status <strong>Blocked</strong>) when it repeatedly crashes the runtime node, so it cannot block everything else.</td></tr>
+        <tr><td>Message Queues monitor</td><td><span class="path">Monitor → Integrations and APIs → Manage Stores → Message Queues</span>: list queues, see entries, retry, move or delete them.</td></tr>
+        <tr><td>Enterprise Messaging (message queues entitlement)</td><td>The licensed capability that provides JMS queues on a tenant. Without it, JMS adapters cannot be deployed.</td></tr>
+        <tr><td>Idempotent receiver</td><td>A receiver (or an iFlow step) that ignores a message it already processed. Retries make this essential (<a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>).</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC's partner portal posts new sales orders (<code>4500000101</code> to <code>4500000110</code>) to CPI. CPI must forward each order to the warehouse partner's REST API. The warehouse API is unreliable in the evenings (nightly maintenance from 22:00 to 22:30 IST). The business rule: "no order may ever be lost; the partner portal must get an immediate answer; if an order still cannot be delivered after 3 attempts, the integration support team must get a mail with the order number and the error; orders with unknown materials must be rejected immediately with HTTP 400".</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Inbound iFlow</div><div class="v">ABC_Partner_to_JMS_OrderInbound</div></div>
+      <div class="data-card"><div class="k">Address</div><div class="v">/abc/orders/inbound</div></div>
+      <div class="data-card"><div class="k">Queue</div><div class="v">ABC_ORDERS_IN</div></div>
+      <div class="data-card"><div class="k">Processing iFlow</div><div class="v">ABC_JMS_to_WMS_OrderDispatch</div></div>
+      <div class="data-card"><div class="k">Error queue</div><div class="v">ABC_ORDERS_ERR</div></div>
+      <div class="data-card"><div class="k">Alert mailbox</div><div class="v">integration-support@abc-manufacturing.example.com</div></div>
+      <div class="data-card"><div class="k">Max attempts</div><div class="v">3</div></div>
+      <div class="data-card"><div class="k">Retry</div><div class="v">1 min, exponential, max 60 min</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Exception subprocess, End events, alert mail, error response labs</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite via booster (<a href="05-integration-suite-setup.html">Topic 5</a>). JMS queues may not be available on trial (see below)</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>JMS queues (message queues entitlement)</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Check that your Integration Suite plan includes message queues</td></tr>
+        <tr><td>SAP Help Portal</td><td>Reference for JMS adapter, exception subprocess, Message Queues monitor</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Configure JMS Sender Adapter", "Define Exception Subprocess", "Manage Message Queues"</td></tr>
+        <tr><td>Postman</td><td>Send orders and read error responses</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a></td><td>Reuse the Topic 7 collection and credentials</td></tr>
+        <tr><td>curl</td><td>Every call on this page</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td><code>curl.exe</code> in Windows PowerShell; use <code>-i</code> to see the status line</td></tr>
+        <tr><td>WireMock</td><td>Mock warehouse API that fails on demand (503) or succeeds</td><td><a href="https://wiremock.org" target="_blank" rel="noopener">wiremock.org</a></td><td>Open source</td><td>Itself open source; <a href="https://github.com/typicode/json-server" target="_blank" rel="noopener">json-server</a> for simple success responses</td><td>Reach it from CPI only through Cloud Connector (<a href="31-cloud-connector.html">Topic 31</a>); without it use the built-in failure trick in Chapter 4</td></tr>
+        <tr><td>Apache ActiveMQ Artemis</td><td>Practise queues, redelivery, backoff and dead-letter addresses locally</td><td><a href="https://activemq.apache.org/components/artemis/" target="_blank" rel="noopener">activemq.apache.org</a></td><td>Open source</td><td>Itself open source; <a href="https://www.rabbitmq.com" target="_blank" rel="noopener">RabbitMQ</a> also has dead-lettering</td><td>Needs a JDK: <a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a> (open source)</td></tr>
+        <tr><td>Apache Camel (optional)</td><td>See the same retry/backoff concepts in the engine CPI is built on</td><td><a href="https://camel.apache.org" target="_blank" rel="noopener">camel.apache.org</a></td><td>Open source</td><td>Itself open source</td><td>Camel JBang runs a route file without a project</td></tr>
+        <tr><td>Mail account for alerts</td><td>Receive alert mails</td><td><a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">Gmail app passwords</a></td><td>Free account</td><td><a href="https://mailpit.axllent.org" target="_blank" rel="noopener">Mailpit</a> (local SMTP catcher, via Cloud Connector)</td><td>Credential <code>ABC_GMAIL_SMTP</code> from <a href="14-process-call-local-process.html">Topic 14</a></td></tr>
+        <tr><td>Code editor</td><td>Edit Groovy and payloads</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>Groovy extension optional</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">JMS on trial and on small plans</span>JMS queues are a licensed capability (often referred to as Enterprise Messaging or message queues). Many BTP trial tenants do not offer JMS queues, or offer them with very small limits; in that case deploying an iFlow with a JMS adapter fails with a deployment error that mentions missing messaging resources (exact text varies). If that happens to you: build Chapter 4 Part A (exception subprocess, alert, error response) on the trial, practise the queue part locally with ActiveMQ Artemis (Chapter 5), and use a project or free-tier tenant for the JMS part when you have one. Check SAP Help and your plan's service description for the exact availability.</div>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Build and deploy iFlows</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>As in Topic 7</td></tr>
+        <tr><td>View, retry, move and delete queue entries</td><td><code>PI_Administrator</code> (or a collection with the message queue authorizations)</td><td>Exact authorization names depend on setup; newer Integration Suite booster setups may use different collection names</td></tr>
+        <tr><td>See payloads in trace</td><td><code>PI_Business_Expert</code> or <code>PI_Administrator</code></td><td>Trace is essential to watch <code>SAPJMSRetries</code></td></tr>
+        <tr><td>Call the endpoint</td><td>Service key of <code>abc-iflow-client</code> with <code>ESBMessaging.send</code></td><td>From Topic 7</td></tr>
+        <tr><td>Message queues capability</td><td>Entitlement / license, activated by the BTP administrator</td><td>Not a role; without it the Message Queues tile is empty or JMS deployment fails</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="07-first-iflow.html">Topic 7</a>: HTTPS sender, deploy, call with curl.</li>
+      <li><a href="08-monitoring-debugging.html">Topic 8</a>: MPL statuses, trace, attachments.</li>
+      <li><a href="11-router-filter.html">Topic 11</a>: Router with non-XML conditions (used to decide retry vs give up).</li>
+      <li><a href="14-process-call-local-process.html">Topic 14</a>: Exception Subprocess basics, End vs Error End vs Escalation End, <code>ABC_Common_Alert_Mail</code>.</li>
+      <li><a href="21-groovy-basics.html">Topic 21</a>: Groovy Message API (for reading <code>CamelExceptionCaught</code>).</li>
+      <li><a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>: idempotency, because retries can deliver twice.</li>
+    </ul>
+
+    <h3>4. Sample files</h3>
+    <p>You use <code>order-4500000107.xml</code> (good order), <code>order-4500000108-badmaterial.xml</code> (unknown material) and the Groovy script <code>ClassifyError.groovy</code>, all shown in Chapters 4 and 5.</p>
+
+    <h3>5. Readiness checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Package <code>ABC_Order_Integration</code> exists</td><td>Design → Integrations and APIs</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Working credentials from Topic 7</td><td>curl to <code>/abc/order/ack</code> returns 200</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Message queues available</td><td>Monitor → Manage Stores shows a Message Queues tile; a test deploy with a JMS receiver succeeds</td><td><span class="badge mandatory">Mandatory</span> for Part B</td></tr>
+        <tr><td>Mail credential <code>ABC_GMAIL_SMTP</code> deployed</td><td>Monitor → Manage Security → Security Material</td><td><span class="badge optional">Optional</span> (or reuse <code>ABC_Common_Alert_Mail</code>)</td></tr>
+        <tr><td>Trace allowed</td><td>Log Configuration offers Trace</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Artemis or Docker installed locally</td><td><code>artemis version</code> or <code>docker --version</code></td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 What happens at runtime when a step fails</h3>
+    <ol>
+      <li><strong>A step throws an exception.</strong> For example the HTTP receiver gets HTTP 503, a mapping hits a null value, or a script calls <code>throw new Exception("...")</code>. Camel stores the exception on the exchange.</li>
+      <li><strong>Camel looks for a handler in the same process.</strong> If the process (main Integration Process or the Local Integration Process the step lives in) has an Exception Subprocess, Camel jumps to its Error Start event. The exception object is available as exchange property <code>CamelExceptionCaught</code> and through <code>${exception.message}</code> / <code>${exception.stacktrace}</code>.</li>
+      <li><strong>The message as it was at the failing step enters the subprocess.</strong> Headers and properties set before the failure are still there. The body is whatever it was when the step failed (for an HTTP receiver failure this may be the request body or, in some versions, the error response body). This is why projects save the original payload in a property early.</li>
+      <li><strong>The subprocess runs its steps</strong> (Content Modifier, Send to mail, Groovy, Request Reply) and finishes with one End event. The type of that End event decides the final MPL status and what the caller or the queue sees.</li>
+      <li><strong>No subprocess?</strong> The default handler marks the MPL <strong>Failed</strong>, the synchronous caller gets an error response (HTTP 500 for HTTPS), and a JMS sender rolls the message back for retry.</li>
+      <li><strong>An error inside the subprocess itself</strong> (for example the mail server is down) is not caught again by the same subprocess; the message fails. Keep subprocess logic simple and robust.</li>
+    </ol>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  F["Step fails and throws"] --> H{"Exception Subprocess in this process?"}
+  H -->|"No"| D["Default handling: MPL Failed"]
+  H -->|"Yes"| ES["Error Start event"]
+  ES --> L["Log, classify, build response or alert"]
+  L --> E{"Which End event?"}
+  E -->|"End"| C1["Handled: usually Completed"]
+  E -->|"End Message"| C2["Response body returned to sender"]
+  E -->|"Error End"| C3["Failed: error rethrown, JMS retry"]
+  E -->|"Escalation End"| C4["Escalated"]
+</pre>
+      <div class="diagram-caption">Figure: The decision chain after a failure. The End event you place is a design decision, not a detail.</div>
+    </div>
+
+    <h3>3.2 End events: MPL status and what the caller sees</h3>
+    <p>The table shows the behaviour you can rely on in current Cloud Foundry tenants. Exact status codes and texts returned to callers have changed between releases and depend on the sender adapter and its settings, so <strong>test each combination on your own tenant</strong> (Chapter 7 has the test table).</p>
+    <table>
+      <thead><tr><th>End event (in exception subprocess)</th><th>Typical MPL status</th><th>HTTPS sender (synchronous caller)</th><th>JMS sender (queue consumer)</th><th>Use it for</th></tr></thead>
+      <tbody>
+        <tr><td><strong>End</strong></td><td>Completed (the error counts as handled; in some releases or step versions the status may show differently, check)</td><td>The current body is returned, normally with HTTP 200 unless you set <code>CamelHttpResponseCode</code></td><td>Message is committed and removed from the queue (no retry)</td><td>"I handled it": alert sent and message parked elsewhere</td></tr>
+        <tr><td><strong>End Message</strong></td><td>Commonly Completed; some releases have shown Failed for an exception subprocess ending with End Message (verify)</td><td>The current body is returned as the response; status from <code>CamelHttpResponseCode</code> if set</td><td>Committed, removed from queue</td><td>Explicit "return this error document to the caller"</td></tr>
+        <tr><td><strong>Error End</strong></td><td>Failed</td><td>Error response, typically HTTP 500 with an error text (content depends on release and settings)</td><td>Rolled back, message stays in queue and is retried after the retry interval</td><td>"Retry me" in JMS flows; "this is a real failure" everywhere else</td></tr>
+        <tr><td><strong>Escalation End</strong></td><td>Escalated</td><td>Error response (typically HTTP 500; test on your tenant)</td><td>Behaviour for JMS is release-dependent; do not use it to control retries, use End or Error End</td><td>Known business condition that needs a human</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout interview"><span class="c-title">Interview point: "handled" vs "failed" is a contract</span>Error End means the platform considers the message failed: monitors count it, JMS retries it, the caller gets an error. End means you took responsibility. If you end with End after only writing a log line, you have silently swallowed an error: the MPL is green and the order is gone. Every End in an exception subprocess must be justified by an alert, a persisted copy or a meaningful response.</div>
+
+    <h3>3.3 Exception Subprocess: settings</h3>
+    <table>
+      <thead><tr><th>Element</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Exception Subprocess</td><td><strong>Name</strong></td><td>Free text</td><td>Label on canvas and in MPL</td><td>Handle Dispatch Error</td><td>Name it; "Exception Subprocess 1" is useless in MPL</td></tr>
+        <tr><td>Error Start event</td><td>Name</td><td>Free text</td><td>Entry point</td><td>Error Start</td><td>Exactly one per subprocess; no exception-type filter</td></tr>
+        <tr><td>Placement</td><td>(canvas)</td><td>Inside an Integration Process or Local Integration Process</td><td>Catches errors of steps in that same process only</td><td>Main process and each LIP may have their own</td><td>An error in a LIP with no subprocess bubbles up to the caller process's subprocess</td></tr>
+        <tr><td>End events</td><td>(palette: Events)</td><td>End, End Message, Error End, Escalation End</td><td>Finishes the subprocess</td><td>Error End</td><td>Available end events may differ by release and by process type</td></tr>
+        <tr><td>Steps inside</td><td>(any)</td><td>Most processing steps, Send, Request Reply, Process Call</td><td>Logging, classification, alerting</td><td>Content Modifier, Router, Send</td><td>An error here is not caught again; keep it minimal</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 Exception information you can read</h3>
+    <table>
+      <thead><tr><th>Source</th><th>How to read it</th><th>Returns</th><th>Typical use</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>${exception.message}</code></td><td>Content Modifier Expression, Router condition, Mail body</td><td>Exception message text</td><td>Alert subject/body, error response</td><td>May include the Java class name and long technical text; may contain characters you must escape in XML (Chapter 5)</td></tr>
+        <tr><td><code>${exception.stacktrace}</code></td><td>Content Modifier Expression</td><td>Full stack trace</td><td>MPL attachment for support</td><td>Very long, internal class names: never send to a partner</td></tr>
+        <tr><td>Property <code>CamelExceptionCaught</code></td><td>Groovy <code>message.getProperty("CamelExceptionCaught")</code></td><td>The Throwable object</td><td>Class name, cause chain, HTTP status code and response body for HTTP receiver failures</td><td>Class names of adapter exceptions are internal and can change between releases; code defensively</td></tr>
+        <tr><td><code>${property.SAP_MessageProcessingLogID}</code></td><td>Expression</td><td>MPL ID</td><td>Put into alert mails and error responses so support can find the message</td><td>Same ID across retries? No: each JMS retry is a new MPL; correlate with <code>SAP_ApplicationID</code></td></tr>
+        <tr><td><code>${header.SAPJMSRetries}</code></td><td>Expression, Router</td><td>Retry count for messages from a JMS sender</td><td>Stop after N attempts</td><td>Only set by the JMS sender adapter; may be absent on the first delivery</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 JMS: how the queues work underneath</h3>
+    <p>The tenant contains a message broker managed by SAP. A <strong>JMS receiver</strong> channel writes the message (body, headers and, if you choose, exchange properties) into a named queue in a transaction: the HTTPS caller of iFlow 1 is answered only after the message is persisted. A <strong>JMS sender</strong> channel in iFlow 2 consumes from the queue. If iFlow 2 completes, the message is removed. If iFlow 2 fails (Error End or no handler), the transaction is rolled back, the message stays in the queue with its retry counter increased, and the adapter redelivers it after the retry interval. Queues are created automatically the first time an iFlow using the queue name is deployed.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant P as Partner portal
+  participant I1 as iFlow 1 inbound
+  participant Q as Queue ABC_ORDERS_IN
+  participant I2 as iFlow 2 dispatch
+  participant W as Warehouse API
+  P->>I1: POST order
+  I1->>Q: store message
+  I1-->>P: HTTP 200 accepted
+  Q->>I2: deliver attempt 1
+  I2->>W: POST order
+  W-->>I2: HTTP 503
+  I2-->>Q: Error End, rollback
+  Q->>I2: deliver attempt 2 after interval
+  I2->>W: POST order
+  W-->>I2: HTTP 201
+  I2-->>Q: commit, message removed
+</pre>
+      <div class="diagram-caption">Figure: Store and forward with JMS. The partner never waits for the warehouse; retries happen in the background.</div>
+    </div>
+
+    <h3>3.6 JMS receiver adapter: every field</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Channel name</td><td>To_ABC_ORDERS_IN</td><td>Shows in MPL</td></tr>
+        <tr><td>Processing</td><td><strong>Queue Name</strong></td><td>Letters, digits and some special characters; length limited (check SAP Help)</td><td>Target queue</td><td><code>ABC_ORDERS_IN</code></td><td>Must match the JMS sender queue name exactly; supports externalization <code>{{QUEUE_IN}}</code> and, in many versions, dynamic values such as <code>${header.x}</code> (check)</td></tr>
+        <tr><td>Processing</td><td><strong>Retention Threshold for Alerting (in d)</strong></td><td>Days</td><td>After this many days unprocessed, the queue is flagged in the monitor</td><td>2</td><td>Only flags; does not delete. Label may differ by release</td></tr>
+        <tr><td>Processing</td><td><strong>Expiration Period (in d)</strong></td><td>Days</td><td>Messages older than this are deleted from the queue</td><td>90</td><td>Expired messages are gone for good: align with your reprocessing SLA</td></tr>
+        <tr><td>Processing</td><td><strong>Encrypt Stored Message</strong></td><td>On / off</td><td>Encrypts the persisted message</td><td>On</td><td>Keep on for personal or financial data; small CPU cost</td></tr>
+        <tr><td>Processing</td><td><strong>Transfer Exchange Properties</strong></td><td>On / off</td><td>Stores exchange properties with the message so iFlow 2 gets them</td><td>Off</td><td>Properties can be large (saved payloads) and count against storage; prefer headers for small values</td></tr>
+        <tr><td>Processing</td><td>Compress Stored Message</td><td>On / off</td><td>Compresses before storing</td><td>On for big XML</td><td>Present in some versions only (label may differ by release; check SAP Help)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.7 JMS sender adapter: every field</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Channel name</td><td>From_ABC_ORDERS_IN</td><td></td></tr>
+        <tr><td>Processing</td><td><strong>Queue Name</strong></td><td>Same rules as receiver</td><td>Queue to consume</td><td><code>ABC_ORDERS_IN</code></td><td>Only one iFlow should consume a queue; two consumers compete for messages</td></tr>
+        <tr><td>Processing</td><td><strong>Number of Concurrent Processes</strong></td><td>Integer, small range (check SAP Help for the maximum)</td><td>Parallel consumers per runtime node</td><td>1 for ordered processing, 2 to 5 for throughput</td><td>Each process uses a broker connection; the tenant has a limited number of consumers in total. More is not always faster</td></tr>
+        <tr><td>Retry</td><td><strong>Retry Interval (in min)</strong></td><td>Minutes</td><td>Wait before the first retry</td><td>1</td><td>Too short hammers a sick back end</td></tr>
+        <tr><td>Retry</td><td><strong>Exponential Backoff</strong></td><td>On / off</td><td>Doubles the wait after each failed retry</td><td>On</td><td>Without it every retry uses the same interval forever</td></tr>
+        <tr><td>Retry</td><td><strong>Maximum Retry Interval (in min)</strong></td><td>Minutes</td><td>Upper limit for the doubled interval</td><td>60</td><td>After reaching it, retries continue at this interval until expiry unless you stop them with <code>SAPJMSRetries</code></td></tr>
+        <tr><td>Retry</td><td><strong>Dead-Letter Queue</strong></td><td>On / off</td><td>If a message keeps crashing the runtime (for example out-of-memory) it is taken out of processing and shown as Blocked</td><td>On</td><td>This is NOT "move to error queue after N business failures": it protects the node. Normal failures are still retried; you stop them yourself</td></tr>
+      </tbody>
+    </table>
+    <p>Tab names above follow recent adapter versions (Connection / Processing; older versions put retry fields on the same tab). Labels may differ by release; check SAP Help "Configure JMS Sender Adapter".</p>
+
+    <h3>3.8 Retry timeline with backoff</h3>
+    <table>
+      <thead><tr><th>Delivery</th><th>SAPJMSRetries seen in iFlow 2</th><th>Wait before this delivery (interval 1, backoff on, max 60)</th><th>Cumulative time</th></tr></thead>
+      <tbody>
+        <tr><td>1 (original)</td><td>0 or absent</td><td>0</td><td>0 min</td></tr>
+        <tr><td>2</td><td>1</td><td>1 min</td><td>1 min</td></tr>
+        <tr><td>3</td><td>2</td><td>2 min</td><td>3 min</td></tr>
+        <tr><td>4</td><td>3</td><td>4 min</td><td>7 min</td></tr>
+        <tr><td>5</td><td>4</td><td>8 min</td><td>15 min</td></tr>
+        <tr><td>8</td><td>7</td><td>60 min (capped; 64 would exceed max)</td><td>about 2 h</td></tr>
+      </tbody>
+    </table>
+    <p>The exact doubling sequence is an implementation detail; observe the timestamps of consecutive MPLs in your tenant. What matters for design: the first retries are fast (good for short blips), later ones are slow (gentle on a back end that is down for hours).</p>
+
+    <h3>3.9 Integration Process transaction setting</h3>
+    <table>
+      <thead><tr><th>Element</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Integration Process</td><td><strong>Transaction Handling</strong></td><td>Not Required, Required for JDBC, Required for JMS (labels may differ by release)</td><td>Defines whether the steps of the process run in one transaction with the JMS (or JDBC) resource</td><td>With a JMS sender and several JMS receivers in one process, "Required for JMS" makes all queue writes commit or roll back together. Long-running transactions hold broker resources: keep JMS-transactional processes short</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.10 Capacity and entitlement</h3>
+    <p>The broker is shared by all iFlows on the tenant and has hard limits: a maximum number of queues, a total storage size, a limited number of consumers/transactions, and a maximum size per message. Commonly quoted defaults for a standard license are around <strong>30 queues</strong> and about <strong>9.5 GB</strong> of storage, but these values depend on your license and have changed over time: <strong>check SAP Help ("JMS Resource Limits" or similar) and your service description</strong>. The Message Queues monitor shows current usage. When storage runs full, JMS receivers start failing and every flow that writes to a queue stops: this is a tenant-wide outage, so monitor usage.</p>
+    <div class="callout s4"><span class="c-title">Neo vs Cloud Foundry, and release notes</span>On the legacy Neo environment, message queues were activated by provisioning "Enterprise Messaging" for the tenant. On Cloud Foundry, the capability comes with the Integration Suite license and is activated by the administrator (the exact cockpit steps and service plan names have changed; follow SAP Help for your plan). Newer adapter versions added fields (for example compression and properties transfer); older iFlows keep their adapter version until you migrate. The UI moved the Message Queues monitor under Manage Stores in recent releases.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>You build two iFlows in package <code>ABC_Order_Integration</code>. <strong>Part A</strong> (works on trial): <code>ABC_Partner_to_JMS_OrderInbound</code> validates the order, rejects unknown materials with HTTP 400, writes good orders to the queue, and returns a clean HTTP 503 JSON error if the queue write fails. <strong>Part B</strong> (needs message queues): <code>ABC_JMS_to_WMS_OrderDispatch</code> consumes the queue, calls the warehouse API, retries with backoff, and after 3 attempts parks the order in <code>ABC_ORDERS_ERR</code> and mails integration support.</p>
+
+    <h3>4.1 Design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  subgraph IF1["iFlow 1: ABC_Partner_to_JMS_OrderInbound"]
+    A1["HTTPS /abc/orders/inbound"] --> A2["Set IDs and save payload"]
+    A2 --> A3{"Materials valid?"}
+    A3 -->|"Yes"| A4["JMS receiver ABC_ORDERS_IN"]
+    A3 -->|"No"| A5["HTTP 400 JSON reply"]
+  end
+  subgraph IF2["iFlow 2: ABC_JMS_to_WMS_OrderDispatch"]
+    B1["JMS sender ABC_ORDERS_IN"] --> B2["Request Reply to WMS"]
+    B2 -. "error" .-> B3{"RetryCount at least 2?"}
+    B3 -->|"No"| B4["Error End: retry"]
+    B3 -->|"Yes"| B5["Park in ABC_ORDERS_ERR and mail support"]
+  end
+  A4 --> B1
+</pre>
+      <div class="diagram-caption">Figure: Lab design. Three deliveries in total (original plus two retries), then give up.</div>
+    </div>
+
+    <h3>4.2 Input payloads</h3>
+    <div class="code"><div class="code-head"><span>XML · order-4500000107.xml (good order)</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000107&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;10&lt;/Quantity&gt;&lt;Price&gt;45&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · order-4500000108-badmaterial.xml (business error)</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000108&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;DE&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;FG999&lt;/Material&gt;&lt;Quantity&gt;1&lt;/Quantity&gt;&lt;Price&gt;9999&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+
+    <h3>4.3 Part A: inbound iFlow with validation and error response</h3>
+    <ol class="steps">
+      <li><strong>Create the iFlow</strong> <span class="path">Integration Suite → Design → Integrations and APIs → ABC_Order_Integration → Edit → Add → Integration Flow</span>. Name <code>ABC_Partner_to_JMS_OrderInbound</code>, ID the same. Click <strong>Add and Open in Editor</strong>, then <strong>Edit</strong>.</li>
+      <li><strong>HTTPS sender</strong> Rename the left participant to <code>PARTNER_PORTAL</code>. Drag a connection from it to <strong>Start</strong>, choose <strong>HTTPS</strong>. Connection tab: <strong>Address</strong> <code>/abc/orders/inbound</code>, <strong>Authorization</strong> User Role, <strong>User Role</strong> <code>ESBMessaging.send</code>, untick <strong>CSRF Protected</strong> (lab only).</li>
+      <li><strong>Content Modifier "Set IDs"</strong> After Start add <span class="path">Transformation → Content Modifier</span>, name <code>Set IDs</code>. Message Header tab: <code>SAP_ApplicationID</code> = XPath <code>/Orders/Order/OrderID</code>, type <code>java.lang.String</code>. Exchange Property tab: <code>OrderID</code> = XPath <code>/Orders/Order/OrderID</code> (String); <code>OriginalPayload</code> = Expression <code>${in.body}</code>.</li>
+      <li><strong>Router "Materials valid?"</strong> Add <span class="path">Routing → Router</span>, name <code>Materials valid?</code>. You will create two routes in the next steps.</li>
+      <li><strong>Route Valid</strong> Select the route towards the JMS branch. Name <code>Valid</code>, <strong>Expression Type</strong> XML, <strong>Condition</strong> <code>count(/Orders/Order/Item/Material[not(. = 'RAW001' or . = 'PACK01' or . = 'FG100')]) = 0</code>.</li>
+      <li><strong>Route Invalid</strong> Second route: name <code>Invalid material</code>, tick <strong>Default Route</strong>.</li>
+      <li><strong>Invalid branch</strong> On the default route add a Content Modifier <code>Build 400 reply</code>. Message Header: <code>CamelHttpResponseCode</code> = Constant <code>400</code>; <code>Content-Type</code> = Constant <code>application/json</code>. Message Body (Expression) as shown in 4.4. Connect it to a new <strong>End</strong> event (palette Events → End).</li>
+      <li><strong>Valid branch: JMS receiver</strong> On the <code>Valid</code> route connect to the existing <strong>End</strong> event. Add a Receiver participant <code>ABC_QUEUE</code>. You need a step that sends: insert <span class="path">Call → External Call → Send</span> named <code>Store in queue</code> before End and connect Send to <code>ABC_QUEUE</code>. Adapter <strong>JMS</strong>. Processing tab: <strong>Queue Name</strong> <code>ABC_ORDERS_IN</code>, <strong>Retention Threshold for Alerting</strong> 2, <strong>Expiration Period</strong> 30, <strong>Encrypt Stored Message</strong> on, <strong>Transfer Exchange Properties</strong> off.</li>
+      <li><strong>Accepted reply</strong> Between Send and End add Content Modifier <code>Build 202 reply</code>: header <code>CamelHttpResponseCode</code> = Constant <code>202</code>, <code>Content-Type</code> = <code>application/json</code>, body from 4.4.</li>
+      <li><strong>Exception Subprocess</strong> From the palette choose <span class="path">Process → Exception Subprocess</span> and drop it inside the Integration Process (it must sit within the process frame). Rename it <code>Handle Inbound Error</code>. It contains an Error Start and an End event.</li>
+      <li><strong>Error response</strong> Inside the subprocess add Content Modifier <code>Build 503 reply</code>: header <code>CamelHttpResponseCode</code> = Constant <code>503</code>, <code>Content-Type</code> = <code>application/json</code>, <code>Retry-After</code> = Constant <code>120</code>; body from 4.4. Leave the subprocess End as <strong>End</strong> (or replace with <strong>End Message</strong>, see Chapter 7 test T7).</li>
+      <li><strong>Log the stack trace</strong> Insert before <code>Build 503 reply</code> a Groovy Script step <code>Attach error</code> with <code>AttachError.groovy</code> from Chapter 5.</li>
+      <li><strong>Save and deploy</strong> Click <strong>Save</strong>, then <strong>Deploy</strong>. Watch <span class="path">Monitor → Integrations and APIs → Manage Integration Content</span> until status is <strong>Started</strong>.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>Status Started, and on the Endpoints tab a URL ending in <code>/http/abc/orders/inbound</code>. If deployment fails with an error about messaging or queues, your tenant has no message queues: replace the JMS Send with a Content Modifier that only logs, to continue practising the error response part, and do Part B on another tenant or locally with Artemis.</div>
+
+    <h3>4.4 Bodies used in Part A</h3>
+    <div class="code"><div class="code-head"><span>JSON + Camel Simple · Build 202 reply</span></div><pre><code>{
+  "status": "ACCEPTED",
+  "orderId": "${property.OrderID}",
+  "messageId": "${property.SAP_MessageProcessingLogID}",
+  "info": "Order stored for delivery to the warehouse"
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON + Camel Simple · Build 400 reply</span></div><pre><code>{
+  "status": "REJECTED",
+  "orderId": "${property.OrderID}",
+  "errorCode": "ABC-VAL-001",
+  "error": "Order contains a material that is not released for the warehouse. Allowed: RAW001, PACK01, FG100",
+  "messageId": "${property.SAP_MessageProcessingLogID}"
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON + Camel Simple · Build 503 reply (exception subprocess)</span></div><pre><code>{
+  "status": "ERROR",
+  "orderId": "${property.OrderID}",
+  "errorCode": "ABC-TEC-001",
+  "error": "Order could not be stored. Please resend later.",
+  "messageId": "${property.SAP_MessageProcessingLogID}"
+}</code></pre></div>
+    <p>Notice that the 503 reply does <strong>not</strong> contain <code>${exception.message}</code>: the partner does not need internal details, and exception texts can break JSON (quotes, line breaks). Support finds the detail through the <code>messageId</code>.</p>
+
+    <h3>4.5 Test Part A</h3>
+    <div class="code"><div class="code-head"><span>Bash · good order (expect 202)</span></div><pre><code>RT='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com'
+curl -i -X POST "$RT/http/abc/orders/inbound" \
+  -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -H "Content-Type: application/xml" \
+  --data-binary @order-4500000107.xml</code></pre></div>
+    <div class="code"><div class="code-head"><span>Text · expected response</span></div><pre><code>HTTP/1.1 202 Accepted
+Content-Type: application/json
+
+{
+  "status": "ACCEPTED",
+  "orderId": "4500000107",
+  "messageId": "AGc8...",
+  "info": "Order stored for delivery to the warehouse"
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · bad material (expect 400)</span></div><pre><code>curl -i -X POST "$RT/http/abc/orders/inbound" \
+  -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -H "Content-Type: application/xml" \
+  --data-binary @order-4500000108-badmaterial.xml</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>Good order: HTTP 202 and the JSON above; in <span class="path">Monitor → Manage Stores → Message Queues</span> the queue <code>ABC_ORDERS_IN</code> now exists with 1 entry (status Waiting, because nobody consumes it yet). Bad order: HTTP 400 with <code>ABC-VAL-001</code>, MPL status <strong>Completed</strong> (a business rejection is a successful technical processing), and nothing new in the queue.</div>
+
+    <h3>4.6 Part B: dispatch iFlow with retry and give-up</h3>
+    <ol class="steps">
+      <li><strong>Create the iFlow</strong> In the same package <span class="path">Add → Integration Flow</span>, name <code>ABC_JMS_to_WMS_OrderDispatch</code>. Open and <strong>Edit</strong>.</li>
+      <li><strong>JMS sender</strong> Rename the sender participant to <code>ABC_QUEUE</code>, connect it to Start, adapter <strong>JMS</strong>. Processing: <strong>Queue Name</strong> <code>ABC_ORDERS_IN</code>, <strong>Number of Concurrent Processes</strong> 1. Retry: <strong>Retry Interval (in min)</strong> 1, <strong>Exponential Backoff</strong> on, <strong>Maximum Retry Interval (in min)</strong> 60, <strong>Dead-Letter Queue</strong> on.</li>
+      <li><strong>Transaction handling</strong> Click an empty area of the Integration Process. Processing tab: <strong>Transaction Handling</strong> <code>Required for JMS</code> (label may differ by release).</li>
+      <li><strong>Content Modifier "Prepare"</strong> Header <code>SAP_ApplicationID</code> = XPath <code>/Orders/Order/OrderID</code> (String); header <code>Content-Type</code> = Constant <code>application/xml</code>. Property <code>OrderID</code> = XPath <code>/Orders/Order/OrderID</code>; property <code>OriginalPayload</code> = Expression <code>${in.body}</code>.</li>
+      <li><strong>Request Reply to the warehouse</strong> Add <span class="path">Call → External Call → Request Reply</span> named <code>Post to WMS</code>. Add receiver participant <code>WMS</code>, connect with adapter <strong>HTTP</strong>. Connection: <strong>Address</strong> <code>{{WMS_URL}}</code> (externalized), <strong>Proxy Type</strong> Internet, <strong>Method</strong> POST, <strong>Authentication</strong> None (lab), <strong>Timeout (in ms)</strong> 30000, <strong>Throw Exception on Failure</strong> on.</li>
+      <li><strong>Exception Subprocess</strong> Drop <span class="path">Process → Exception Subprocess</span> into the main process, name <code>Handle Dispatch Error</code>.</li>
+      <li><strong>Script "Classify"</strong> After Error Start add a Groovy Script <code>Classify error</code> with <code>ClassifyError.groovy</code> (Chapter 5). It sets properties <code>RetryCount</code> (integer), <code>ErrorText</code>, <code>HttpStatus</code> and attaches the stack trace.</li>
+      <li><strong>Router "Give up?"</strong> Add a Router. Route <code>Give up</code>: Expression Type Non-XML, Condition <code>${property.RetryCount} &gt;= 2</code>. Route <code>Retry</code>: Default Route.</li>
+      <li><strong>Retry route</strong> Connect <code>Retry</code> to an <strong>Error End</strong> event (Events → Error End). Delete the default End if it is now unconnected.</li>
+      <li><strong>Give up: restore payload</strong> On <code>Give up</code> add Content Modifier <code>Restore order</code>: header <code>AbcErrorText</code> = Expression <code>${property.ErrorText}</code>; body Expression <code>${property.OriginalPayload}</code>.</li>
+      <li><strong>Give up: park in error queue</strong> Add a Send step <code>Park in error queue</code>, receiver <code>ABC_ERROR_QUEUE</code>, adapter <strong>JMS</strong>, Queue Name <code>ABC_ORDERS_ERR</code>, Expiration Period 90, Encrypt on.</li>
+      <li><strong>Give up: build alert</strong> Add Content Modifier <code>Build alert mail</code> with body from 4.7 and header <code>AlertSubject</code> = Expression <code>[CPI][PROD] Order ${property.OrderID} not delivered after 3 attempts</code>.</li>
+      <li><strong>Give up: send mail</strong> Add a Send step <code>Mail support</code>, receiver <code>SUPPORT_MAIL</code>, adapter <strong>Mail</strong>: Address <code>smtp.gmail.com:587</code>, Proxy Type Internet, Protection <code>STARTTLS Mandatory</code>, Authentication <code>Plain User/Password</code>, Credential Name <code>ABC_GMAIL_SMTP</code>, From your Gmail address, To <code>integration-support@abc-manufacturing.example.com</code>, Subject <code>${header.AlertSubject}</code>, Mail Body <code>${in.body}</code>, Body MIME-Type <code>text/plain</code>. (Alternative: a ProcessDirect Send to <code>/abc/common/alert</code> from Topic 14.)</li>
+      <li><strong>Give up: End</strong> Connect to an <strong>End</strong> event. This commits: the original message is removed from <code>ABC_ORDERS_IN</code> because you now hold a copy in <code>ABC_ORDERS_ERR</code> and support was told.</li>
+      <li><strong>Externalize and configure</strong> Save. Click <strong>Configure</strong> (or the deploy configuration dialog), set <code>WMS_URL</code> to <code>https://wms.abc-warehouse.example.com/api/orders</code>. This host does not exist, so every call fails: perfect to test retries.</li>
+      <li><strong>Switch on trace</strong> Deploy. In <span class="path">Monitor → Manage Integration Content</span> select the iFlow, <strong>Log Configuration</strong> → Trace.</li>
+      <li><strong>Watch the first attempt</strong> The message stored in Part A is consumed immediately. In <span class="path">Monitor → Monitor Message Processing</span> filter by the iFlow.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>Delivery 1: an MPL with status <strong>Failed</strong> (Error End), error "unknown host" style text. About 1 minute later a second Failed MPL, about 2 minutes after that a third MPL with status <strong>Completed</strong> (give-up path ended with End). In the trace of the third MPL the header <code>SAPJMSRetries</code> is 2. The queue <code>ABC_ORDERS_IN</code> is empty, <code>ABC_ORDERS_ERR</code> has 1 entry, and integration support has a mail. If the counter on your tenant behaves differently (for example starts at 1), adjust the Router threshold so that exactly 3 deliveries happen.</div>
+
+    <h3>4.7 Alert mail body</h3>
+    <div class="code"><div class="code-head"><span>Text + Camel Simple · Build alert mail</span></div><pre><code>Integration support team,
+
+order ${property.OrderID} could not be delivered to the warehouse after 3 attempts.
+
+Interface      : ABC_JMS_to_WMS_OrderDispatch
+Tenant         : abc-prod
+Last MPL ID    : ${property.SAP_MessageProcessingLogID}
+Retries done   : ${property.RetryCount}
+HTTP status    : ${property.HttpStatus}
+Error          : ${property.ErrorText}
+Time (UTC)     : ${date:now:yyyy-MM-dd HH:mm:ss}
+
+The order was moved to queue ABC_ORDERS_ERR.
+To reprocess after the warehouse API is fixed:
+Monitor &gt; Manage Stores &gt; Message Queues &gt; ABC_ORDERS_ERR &gt; select entry &gt; Move to ABC_ORDERS_IN
+
+Payload snippet:
+${property.PayloadSnippet}
+
+This mail was generated automatically by SAP Cloud Integration.</code></pre></div>
+    <p><code>PayloadSnippet</code> is set by the script to the first 500 characters of the order, enough for support to recognise it without mailing a full document with customer data.</p>
+
+    <h3>4.8 Reprocess after the fix</h3>
+    <ol class="steps">
+      <li><strong>Fix the endpoint</strong> Configure the iFlow, set <code>WMS_URL</code> to a working endpoint: your WireMock via Cloud Connector, or the public echo service <code>https://postman-echo.com/post</code> for a quick success. Deploy.</li>
+      <li><strong>Move the parked message</strong> <span class="path">Monitor → Integrations and APIs → Manage Stores → Message Queues</span>, select <code>ABC_ORDERS_ERR</code>, select the entry, choose <strong>Move</strong> and enter target queue <code>ABC_ORDERS_IN</code> (button label may differ by release).</li>
+      <li><strong>Verify</strong> A new MPL for <code>ABC_JMS_to_WMS_OrderDispatch</code> with status <strong>Completed</strong>; both queues empty.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>The reprocessed message succeeds at the first delivery. Whether its retry counter restarts after a move is release-dependent; if your give-up threshold triggers too early on moved messages, reset the logic by keying on a header you control (Variation 5.6).</div>
+
+    <h3>4.9 Part C: compare the four End events yourself (trial-friendly)</h3>
+    <p>Reading a table about End events is not the same as seeing them. This short experiment builds one throwaway iFlow and records what your own tenant returns, so your monitoring rules are based on facts, not on blog posts from older releases.</p>
+    <ol class="steps">
+      <li><strong>Create</strong> iFlow <code>ABC_Lab_EndEvent_Compare</code>, HTTPS sender, Address <code>/abc/lab/endevents</code>, CSRF off.</li>
+      <li><strong>Force an error</strong> Add a Groovy step <code>Fail on purpose</code> with the script below.</li>
+      <li><strong>Exception Subprocess</strong> Add one, with a Content Modifier <code>Build reply</code>: header <code>CamelHttpResponseCode</code> = Constant <code>422</code>, body Expression <code>{"handledBy":"subprocess","error":"${exception.message}"}</code>.</li>
+      <li><strong>Run 1: End</strong> Keep the End event. Deploy, call with curl, write down status code, body and MPL status.</li>
+      <li><strong>Run 2: End Message</strong> Replace End with End Message. Deploy, call, record.</li>
+      <li><strong>Run 3: Error End</strong> Replace with Error End. Deploy, call, record.</li>
+      <li><strong>Run 4: Escalation End</strong> Replace with Escalation End. Deploy, call, record.</li>
+      <li><strong>Run 5: no subprocess</strong> Delete the subprocess. Deploy, call, record.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Groovy · FailOnPurpose.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    throw new IllegalStateException("Simulated failure for order 4500000110")
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · call and show status line and body</span></div><pre><code>curl -i -X POST "$RT/http/abc/lab/endevents" \
+  -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -H "Content-Type: application/xml" \
+  -d "&lt;Orders&gt;&lt;Order&gt;&lt;OrderID&gt;4500000110&lt;/OrderID&gt;&lt;/Order&gt;&lt;/Orders&gt;"</code></pre></div>
+    <table>
+      <thead><tr><th>Run</th><th>What to expect (verify)</th><th>Your status code</th><th>Your MPL status</th></tr></thead>
+      <tbody>
+        <tr><td>1 End</td><td>422 with your JSON; MPL usually Completed</td><td></td><td></td></tr>
+        <tr><td>2 End Message</td><td>422 with your JSON; MPL status release-dependent</td><td></td><td></td></tr>
+        <tr><td>3 Error End</td><td>500 with a platform error text; your 422 and JSON are ignored; MPL Failed</td><td></td><td></td></tr>
+        <tr><td>4 Escalation End</td><td>Error status (often 500); MPL Escalated</td><td></td><td></td></tr>
+        <tr><td>5 No subprocess</td><td>500; MPL Failed; error text shows the exception</td><td></td><td></td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">What you should see</span>The JSON in runs 1 and 2 contains <code>java.lang.IllegalStateException: Simulated failure for order 4500000110</code> or just the text after the colon, depending on release. This is exactly why the production replies in 4.4 do not echo <code>${exception.message}</code>. Keep the completed table in your project wiki: it is the most-asked question in CPI design reviews.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 ClassifyError.groovy (exception subprocess of iFlow 2)</h3>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/ClassifyError.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    // 1. Retry counter set by the JMS sender adapter (absent on first delivery in some releases)
+    def raw = message.getHeader("SAPJMSRetries", String)
+    int retries = (raw != null &amp;&amp; raw.isInteger()) ? raw.toInteger() : 0
+    message.setProperty("RetryCount", retries)
+
+    // 2. The caught exception
+    def ex = message.getProperty("CamelExceptionCaught")
+    String text = ex != null ? ex.getMessage() : "Unknown error"
+    if (text == null) { text = ex.getClass().getName() }
+    message.setProperty("ErrorText", text.take(300))
+
+    // 3. HTTP status code, if the exception carries one (adapter classes differ by release)
+    String status = "n/a"
+    if (ex != null &amp;&amp; ex.metaClass.respondsTo(ex, "getStatusCode")) {
+        status = String.valueOf(ex.getStatusCode())
+    }
+    message.setProperty("HttpStatus", status)
+
+    // 4. Short payload snippet for the alert mail
+    def original = message.getProperty("OriginalPayload")
+    String snippet = original != null ? original.toString() : ""
+    message.setProperty("PayloadSnippet", snippet.take(500))
+
+    // 5. Full stack trace as MPL attachment for support
+    def log = messageLogFactory.getMessageLog(message)
+    if (log != null &amp;&amp; ex != null) {
+        def sw = new StringWriter()
+        ex.printStackTrace(new PrintWriter(sw))
+        log.addAttachmentAsString("ErrorDetails_retry_" + retries, sw.toString(), "text/plain")
+        log.setStringProperty("RetryCount", String.valueOf(retries))
+    }
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line(s)</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td>4 to 6</td><td>Reads <code>SAPJMSRetries</code> as String, converts safely. A missing or non-numeric header becomes 0, so the Router never fails on null.</td></tr>
+        <tr><td>9 to 12</td><td><code>CamelExceptionCaught</code> is the Java exception. <code>take(300)</code> (Groovy String method) trims huge messages so the mail stays readable.</td></tr>
+        <tr><td>15 to 19</td><td>HTTP adapter failures usually carry a status code, but the exception class is internal and has changed across releases. <code>respondsTo</code> checks the method exists instead of hard-coding a class name.</td></tr>
+        <tr><td>22 to 24</td><td>Snippet for the mail; full payload stays in the error queue.</td></tr>
+        <tr><td>27 to 33</td><td>Stack trace as attachment, one per retry; <code>setStringProperty</code> adds a custom value visible in the MPL (Topic 8). Attachments count against MPL storage: keep this to failing messages only, which is exactly where this script runs.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 AttachError.groovy (iFlow 1)</h3>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/AttachError.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    def ex = message.getProperty("CamelExceptionCaught")
+    def log = messageLogFactory.getMessageLog(message)
+    if (log != null) {
+        String text = ex != null ? String.valueOf(ex.getMessage()) : "no exception object"
+        log.addAttachmentAsString("InboundError", text, "text/plain")
+    }
+    return message
+}</code></pre></div>
+
+    <h3>5.3 The same with no script: Simple expressions only</h3>
+    <div class="code"><div class="code-head"><span>Content Modifier · Exception Subprocess, Exchange Property tab</span></div><pre><code>ErrorText      Expression  ${exception.message}
+ErrorTrace     Expression  ${exception.stacktrace}
+RetryCount     Header      SAPJMSRetries
+FailedAt       Expression  ${date:now:yyyy-MM-dd'T'HH:mm:ss}</code></pre></div>
+    <p>Router condition: <code>${property.RetryCount} &gt;= 2</code>. Weakness: on the first delivery <code>RetryCount</code> may be empty; Simple then evaluates the comparison as false (route Retry), which is what you want, but test it. The script version is explicit and safer.</p>
+
+    <h3>5.4 Escaping the exception text in an XML error response</h3>
+    <p>If you must put the error text into XML, characters such as <code>&lt;</code> and <code>&amp;</code> from the exception break the document. Wrap it in CDATA, or escape it in Groovy:</p>
+    <div class="code"><div class="code-head"><span>XML + Camel Simple · SOAP-style error body</span></div><pre><code>&lt;OrderError&gt;
+  &lt;OrderID&gt;${property.OrderID}&lt;/OrderID&gt;
+  &lt;Code&gt;ABC-TEC-002&lt;/Code&gt;
+  &lt;Detail&gt;&lt;![CDATA[${exception.message}]]&gt;&lt;/Detail&gt;
+  &lt;MessageId&gt;${property.SAP_MessageProcessingLogID}&lt;/MessageId&gt;
+&lt;/OrderError&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · EscapeErrorText.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.xml.XmlUtil
+
+def Message processData(Message message) {
+    def ex = message.getProperty("CamelExceptionCaught")
+    String text = ex != null ? String.valueOf(ex.getMessage()) : ""
+    message.setProperty("ErrorTextXml", XmlUtil.escapeXml(text))
+    return message
+}</code></pre></div>
+
+    <h3>5.5 Variation: synchronous retry without JMS (Looping Process Call)</h3>
+    <p>When the caller waits (synchronous) and you have no queues, you can retry a short number of times inside the flow: a Local Integration Process <code>Call WMS once</code> contains the Request Reply and its own exception subprocess that sets property <code>callOk</code> = <code>false</code> and ends with End; a Looping Process Call repeats it while <code>${property.callOk} != 'true' and ${property.attempt} &lt; 3</code>. There is no built-in wait between loops, so this only suits short blips (a script with <code>Thread.sleep</code> blocks a worker thread: avoid it or keep it to a second or two). See <a href="14-process-call-local-process.html">Topic 14</a> for the loop mechanics.</p>
+    <div class="code"><div class="code-head"><span>Camel Simple · loop condition and counters</span></div><pre><code>Before the loop (Content Modifier, properties):
+  attempt = Constant 0
+  callOk  = Constant false
+
+Inside the LIP, first step (Content Modifier):
+  attempt = Expression ${property.attempt}++    (not valid Simple: use a script instead)
+
+Looping Process Call, Condition Expression:
+  ${property.callOk} != 'true' and ${property.attempt} &lt; 3</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · IncrementAttempt.groovy (replaces the invalid line above)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    int n = (message.getProperty("attempt") ?: "0").toString().toInteger()
+    message.setProperty("attempt", n + 1)
+    message.setProperty("callOk", "true")   // the LIP exception subprocess sets it back to false
+    return message
+}</code></pre></div>
+
+    <h3>5.6 Variation: your own attempt counter</h3>
+    <p>If you need a counter that survives a move between queues or must count only certain errors, keep it in a header that you write before the Error End and that the JMS receiver stores with the message. With JMS sender and Error End the message is rolled back unchanged, so headers changed in the failed run are <strong>not</strong> persisted. The robust pattern is therefore: on failure, write a new copy to the same queue with an incremented header <code>AbcAttempt</code> via a JMS receiver, then end with <strong>End</strong> (commit) so the old copy is removed. The trade-off: you lose the adapter's backoff timing (the copy is picked up immediately) unless you combine it with a delay strategy. Most projects therefore stay with <code>SAPJMSRetries</code>.</p>
+
+    <h3>5.7 Variation: the async decoupling pattern with a returned ticket</h3>
+    <p>The inbound iFlow from Part A is the standard "HTTPS in, JMS, process" decoupling: the caller gets 202 within milliseconds and a <code>messageId</code>. Extensions used in projects:</p>
+    <ul>
+      <li>Return an ABC ticket number from a number range (Topic 9) instead of the MPL ID, and store a status per ticket in a data store (Topic 24) that the partner can query.</li>
+      <li>Put several iFlows behind one queue per target system (one dispatcher per back end) so a down warehouse does not block mails or S/4HANA postings.</li>
+      <li>Set <code>Number of Concurrent Processes</code> to 1 when order matters (EOIO-like), higher when it does not.</li>
+    </ul>
+
+    <h3>5.8 Local open-source practice: ActiveMQ Artemis</h3>
+    <p>You cannot connect the CPI JMS adapter to an external broker (it uses the tenant's own queues), but Artemis teaches exactly the same concepts on your laptop: queues, redelivery delay, backoff multiplier, maximum delay, maximum attempts and a dead-letter address. (Connecting CPI to an external broker is done with the AMQP adapter, see <a href="28-adapters-overview.html">Topic 28</a> and <a href="35-event-mesh.html">Topic 35</a>.)</p>
+    <ol class="steps">
+      <li><strong>Install</strong> Download the binary distribution from <a href="https://activemq.apache.org/components/artemis/download/" target="_blank" rel="noopener">activemq.apache.org</a> and unzip it, or use the official container image <code>apache/activemq-artemis</code>. A JDK is needed for the zip (SapMachine works).</li>
+      <li><strong>Create a broker</strong> <code>bin/artemis create abcbroker --user admin --password admin --allow-anonymous</code> (on Windows <code>bin\artemis.cmd</code>).</li>
+      <li><strong>Configure retry</strong> Edit <code>abcbroker/etc/broker.xml</code> and add the address settings below, then start with <code>abcbroker/bin/artemis run</code>.</li>
+      <li><strong>Produce and consume</strong> Use the CLI commands below; watch redelivery in the console at <code>http://localhost:8161/console</code>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · broker.xml (inside &lt;address-settings&gt;)</span></div><pre><code>&lt;address-setting match="ABC_ORDERS_IN"&gt;
+   &lt;dead-letter-address&gt;ABC_ORDERS_ERR&lt;/dead-letter-address&gt;
+   &lt;auto-create-dead-letter-resources&gt;true&lt;/auto-create-dead-letter-resources&gt;
+   &lt;max-delivery-attempts&gt;3&lt;/max-delivery-attempts&gt;
+   &lt;redelivery-delay&gt;60000&lt;/redelivery-delay&gt;
+   &lt;redelivery-delay-multiplier&gt;2.0&lt;/redelivery-delay-multiplier&gt;
+   &lt;max-redelivery-delay&gt;3600000&lt;/max-redelivery-delay&gt;
+&lt;/address-setting&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · Artemis CLI</span></div><pre><code># send one order
+abcbroker/bin/artemis producer --url tcp://localhost:61616 --user admin --password admin \
+  --destination queue://ABC_ORDERS_IN --message-count 1 \
+  --message "&lt;Orders&gt;&lt;Order&gt;&lt;OrderID&gt;4500000107&lt;/OrderID&gt;&lt;/Order&gt;&lt;/Orders&gt;"
+
+# queue statistics (message count, consumers)
+abcbroker/bin/artemis queue stat --url tcp://localhost:61616 --user admin --password admin
+
+# browse without consuming
+abcbroker/bin/artemis browser --url tcp://localhost:61616 --user admin --password admin \
+  --destination queue://ABC_ORDERS_IN</code></pre></div>
+    <table>
+      <thead><tr><th>Artemis setting</th><th>CPI equivalent</th><th>Difference</th></tr></thead>
+      <tbody>
+        <tr><td><code>redelivery-delay</code></td><td>Retry Interval</td><td>Artemis in ms, CPI in minutes</td></tr>
+        <tr><td><code>redelivery-delay-multiplier</code></td><td>Exponential Backoff</td><td>CPI is on/off (doubling), Artemis any factor</td></tr>
+        <tr><td><code>max-redelivery-delay</code></td><td>Maximum Retry Interval</td><td>Same idea</td></tr>
+        <tr><td><code>max-delivery-attempts</code> + <code>dead-letter-address</code></td><td>Your Router on <code>SAPJMSRetries</code> + JMS receiver to an error queue</td><td>CPI has no built-in "move after N"; you build it</td></tr>
+        <tr><td>Expiry (<code>expiry-address</code>, message TTL)</td><td>Expiration Period</td><td>CPI deletes expired messages</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.9 Local practice with Apache Camel (the engine under CPI)</h3>
+    <div class="code"><div class="code-head"><span>Java · RetryRoute.java (run with Camel JBang: camel run RetryRoute.java)</span></div><pre><code>import org.apache.camel.builder.RouteBuilder;
+
+public class RetryRoute extends RouteBuilder {
+    @Override
+    public void configure() {
+        onException(Exception.class)
+            .maximumRedeliveries(2)          // 1 original + 2 retries = 3 attempts
+            .redeliveryDelay(1000)
+            .useExponentialBackOff()
+            .backOffMultiplier(2)
+            .handled(true)
+            .log("Giving up on ${header.OrderID}: ${exception.message}");
+
+        from("timer:orders?repeatCount=1")
+            .setHeader("OrderID", constant("4500000107"))
+            .log("Attempting delivery of ${header.OrderID}")
+            .to("http://localhost:9999/wms/orders");   // nothing listens here, so it fails
+    }
+}</code></pre></div>
+    <p>Run it and watch three "connection refused" attempts with growing gaps, then the give-up log line. CPI's Exception Subprocess is the graphical form of Camel's <code>onException</code> / error handler; <code>${exception.message}</code> is the very same Simple expression.</p>
+
+    <h3>5.10 Catalogue of error-handling patterns</h3>
+    <table>
+      <thead><tr><th>Pattern</th><th>When</th><th>Building blocks</th><th>Pros</th><th>Cons</th></tr></thead>
+      <tbody>
+        <tr><td>Fail fast</td><td>Synchronous caller can retry itself</td><td>No subprocess or Error End; clear error response</td><td>Simple; caller is in control</td><td>Caller must implement retry and alerting</td></tr>
+        <tr><td>Clean error contract</td><td>Synchronous partner API</td><td>Subprocess, <code>CamelHttpResponseCode</code>, JSON/XML error body, End</td><td>Predictable for partners</td><td>Must remember to alert separately if needed</td></tr>
+        <tr><td>Store and forward (JMS)</td><td>Caller cannot resend; target unreliable</td><td>HTTPS to JMS receiver, JMS sender with backoff, give-up route</td><td>No lost messages; automatic recovery</td><td>Queue capacity; duplicates possible; eventual consistency</td></tr>
+        <tr><td>Error queue plus manual reprocessing</td><td>Permanent errors needing a fix</td><td>JMS receiver to <code>..._ERR</code>, Move in Message Queues</td><td>Operations can reprocess without a developer</td><td>Someone must own the queue</td></tr>
+        <tr><td>Inline retry loop</td><td>Short blips, synchronous, no queues</td><td>Looping Process Call plus LIP subprocess</td><td>Works on trial</td><td>No waiting between attempts; ties up caller</td></tr>
+        <tr><td>Central alert service</td><td>Many interfaces</td><td>ProcessDirect to <code>ABC_Common_Alert_Mail</code></td><td>One place for SMTP, format, recipients</td><td>Dependency: deploy it first</td></tr>
+        <tr><td>Escalation for business errors</td><td>Data problems for business users</td><td>Router, Escalation End</td><td>Filterable status in monitoring</td><td>Not a retry mechanism</td></tr>
+        <tr><td>Data store parking</td><td>No queues available</td><td>Write to a data store with entry ID = order ID, reprocess via a timer iFlow</td><td>Works without JMS</td><td>You build retry timing yourself; data store limits apply (Topic 24)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.11 Variation: data store parking when you have no JMS</h3>
+    <p>On a trial tenant without queues you can still avoid losing orders: in the exception subprocess of a synchronous flow, add a <strong>Data Store Operations → Write</strong> step with Data Store Name <code>ABC_ORDERS_PARKED</code>, Entry ID <code>${property.OrderID}</code>, then return 202 to the caller with a note that delivery is delayed. A second iFlow with a Timer start every 15 minutes uses <strong>Select</strong> on the store, splits the entries, tries delivery and deletes successful entries. Mechanics of the steps are in <a href="24-data-stores-variables.html">Topic 24</a>. This is more work than JMS and has no backoff, which is why JMS remains the standard when licensed.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>ABC's order integration to the warehouse partner went live last quarter as a synchronous flow. During the warehouse's nightly maintenance, 14 orders failed, the partner portal showed "error 500" to sales staff, and 3 orders were never resent. The IT head now demands: zero lost orders, an immediate response to the portal, automatic recovery after maintenance windows, an alert only when human action is needed, and clear rejection of bad master data.</p>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant PP as Partner portal
+  participant IN as ABC_Partner_to_JMS_OrderInbound
+  participant Q as ABC_ORDERS_IN
+  participant DS as ABC_JMS_to_WMS_OrderDispatch
+  participant WMS as Warehouse API
+  participant ERR as ABC_ORDERS_ERR
+  participant SUP as Integration support mail
+  PP->>IN: POST order 4500000105
+  IN->>Q: store
+  IN-->>PP: 202 ACCEPTED
+  Q->>DS: delivery 1 at 22.05
+  DS->>WMS: POST
+  WMS-->>DS: 503 maintenance
+  Q->>DS: delivery 2 at 22.06
+  DS->>WMS: POST
+  WMS-->>DS: 503 maintenance
+  Q->>DS: delivery 3 at 22.08
+  DS->>WMS: POST
+  WMS-->>DS: 503 maintenance
+  DS->>ERR: park order
+  DS->>SUP: alert mail
+</pre>
+      <div class="diagram-caption">Figure: Worst case during maintenance with the lab's settings (3 attempts within minutes). The production decision below changes the threshold.</div>
+    </div>
+
+    <h3>Configuration decisions with reasons</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Value</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Pattern</td><td>HTTPS in, JMS, separate dispatcher</td><td>Portal is answered in milliseconds; warehouse downtime never reaches sales staff</td></tr>
+        <tr><td>Retry interval / backoff / max</td><td>1 min, on, 60 min</td><td>Short blips heal in minutes; long outages are not hammered</td></tr>
+        <tr><td>Give-up threshold in production</td><td><code>RetryCount &gt;= 6</code> (about 1 hour of retries)</td><td>Covers the 30-minute maintenance window without waking support; the lab uses 2 so you can see it quickly</td></tr>
+        <tr><td>Business errors</td><td>HTTP 400 at inbound, MPL Completed, no queue</td><td>Bad master data must be fixed at source; retrying is pointless</td></tr>
+        <tr><td>Error queue</td><td><code>ABC_ORDERS_ERR</code>, expiry 90 days</td><td>Nothing is lost; support moves messages back after a fix</td></tr>
+        <tr><td>Alert content</td><td>Order ID, MPL ID, error, snippet; no full payload</td><td>Enough to act, minimal personal data in mailboxes</td></tr>
+        <tr><td>Concurrency</td><td>2 concurrent processes</td><td>Order sequence does not matter for the warehouse; doubles throughput</td></tr>
+        <tr><td>Idempotency</td><td>Warehouse API rejects duplicate order IDs with 409; dispatcher treats 409 as success</td><td>A timeout after the warehouse already saved the order leads to a retry that would otherwise duplicate</td></tr>
+        <tr><td>Monitoring</td><td>Queue usage checked daily; alert rule on Failed count in Cloud ALM or similar</td><td>A full broker is a tenant-wide outage</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Treating 409 as success (idempotency)</h3>
+    <p>Add, at the start of <code>ClassifyError.groovy</code>, a check: if <code>HttpStatus</code> is 409, set property <code>Duplicate</code> = <code>true</code>; add a first Router route <code>Already delivered</code> with condition <code>${property.Duplicate} = 'true'</code> that ends with End (commit, no alert).</p>
+
+    <h3>Test data in, result out</h3>
+    <table>
+      <thead><tr><th>Order</th><th>Situation</th><th>Portal response</th><th>Final state</th></tr></thead>
+      <tbody>
+        <tr><td>4500000101</td><td>Warehouse up</td><td>202</td><td>Delivered on attempt 1, MPL Completed</td></tr>
+        <tr><td>4500000105</td><td>Maintenance 22:00 to 22:30</td><td>202</td><td>Delivered on a later retry, no alert</td></tr>
+        <tr><td>4500000106</td><td>Warehouse password changed</td><td>202</td><td>Fails every attempt, parked in ABC_ORDERS_ERR, mail sent</td></tr>
+        <tr><td>4500000108</td><td>Material FG999</td><td>400 ABC-VAL-001</td><td>Never queued</td></tr>
+        <tr><td>4500000109</td><td>Broker storage full</td><td>503 ABC-TEC-001</td><td>Portal retries later</td></tr>
+      </tbody>
+    </table>
+
+    <h3>How it is monitored in production</h3>
+    <ul>
+      <li><strong>Daily:</strong> Message Queues monitor, check usage and that <code>ABC_ORDERS_IN</code> has no old entries (retention threshold flag).</li>
+      <li><strong>On alert mail:</strong> open MPL by ID, read the <code>ErrorDetails_retry_N</code> attachment, fix cause, move messages from <code>ABC_ORDERS_ERR</code>.</li>
+      <li><strong>Weekly:</strong> count of Escalated and Failed messages per interface; a rising number of retries that eventually succeed is an early warning about the warehouse.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>7.1 Request setup</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Method</td><td>POST</td></tr>
+        <tr><td>URL pattern</td><td><code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/orders/inbound</code> (exact host on the Endpoints tab)</td></tr>
+        <tr><td>Auth</td><td>Basic with <code>clientid</code>/<code>clientsecret</code> of <code>abc-iflow-client</code>, or OAuth bearer token (Topic 7)</td></tr>
+        <tr><td>Headers</td><td><code>Content-Type: application/xml</code></td></tr>
+        <tr><td>Body</td><td><code>order-4500000107.xml</code> or <code>order-4500000108-badmaterial.xml</code></td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.2 Forcing each error on purpose</h3>
+    <table>
+      <thead><tr><th>To simulate</th><th>How</th></tr></thead>
+      <tbody>
+        <tr><td>Unreachable back end</td><td><code>WMS_URL</code> = <code>https://wms.abc-warehouse.example.com/api/orders</code></td></tr>
+        <tr><td>HTTP 503 from back end</td><td>WireMock stub (below) via Cloud Connector, <code>WMS_URL</code> = <code>http://wiremock-virtual:8080/api/orders</code>, Proxy Type On-Premise, Location ID <code>ABC_PUNE</code></td></tr>
+        <tr><td>Error inside iFlow 1</td><td>Temporarily add a Groovy step with <code>throw new IllegalStateException("Simulated store failure")</code> before the JMS Send</td></tr>
+        <tr><td>Mail failure inside subprocess</td><td>Use a wrong credential name in the Mail channel</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>JSON · WireMock stub mappings/wms-503.json</span></div><pre><code>{
+  "request": { "method": "POST", "urlPath": "/api/orders" },
+  "response": {
+    "status": 503,
+    "headers": { "Content-Type": "application/json", "Retry-After": "120" },
+    "jsonBody": { "error": "Warehouse system under maintenance" }
+  }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · run WireMock locally and test the stub</span></div><pre><code>java -jar wiremock-standalone.jar --port 8080 --root-dir ./wms-mock
+curl -i -X POST http://localhost:8080/api/orders -H "Content-Type: application/xml" -d "&lt;Orders/&gt;"</code></pre></div>
+
+    <h3>7.3 What to check in Monitor</h3>
+    <ul>
+      <li><strong>Monitor Message Processing:</strong> one MPL per delivery for iFlow 2. Status Failed for Error End runs, Completed for the give-up run. Custom property <code>RetryCount</code> visible in the MPL.</li>
+      <li><strong>Attachments:</strong> <code>ErrorDetails_retry_0</code>, <code>_1</code>, <code>_2</code>.</li>
+      <li><strong>Trace (if on):</strong> header <code>SAPJMSRetries</code> at the Start step, properties after <code>Classify error</code>.</li>
+      <li><strong>Manage Stores → Message Queues:</strong> entry counts, status (Waiting, Blocked, Failed), next retry time, retry count per entry (columns may differ by release).</li>
+      <li><strong>Mailbox:</strong> exactly one alert per given-up order.</li>
+    </ul>
+
+    <h3>7.4 Message Queues monitor actions</h3>
+    <table>
+      <thead><tr><th>Action</th><th>Where</th><th>Effect</th><th>When to use</th></tr></thead>
+      <tbody>
+        <tr><td>Retry</td><td>Select entries in a queue</td><td>Triggers an immediate new delivery instead of waiting for the next interval</td><td>After a fix, to avoid waiting up to 60 minutes</td></tr>
+        <tr><td>Move</td><td>Select entries or the queue</td><td>Moves messages to another queue (target name entered in a dialog)</td><td>Reprocess parked messages; drain a queue of a retired iFlow</td></tr>
+        <tr><td>Delete</td><td>Select entries</td><td>Removes messages permanently</td><td>Only after business agreement; deleted orders are gone</td></tr>
+        <tr><td>Download</td><td>Entry details</td><td>Downloads the stored payload (if available in your release)</td><td>Analysis of a bad message</td></tr>
+        <tr><td>Delete queue</td><td>Queue list</td><td>Removes an empty, unused queue and frees one of the limited queue slots</td><td>Clean-up after refactoring</td></tr>
+      </tbody>
+    </table>
+    <p>Exact button names and availability differ by release; check SAP Help "Managing Message Queues".</p>
+
+    <h3>7.5 Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>T1 Good order, back end up</td><td>4500000107, WMS_URL working</td><td>202 to caller; iFlow 2 Completed on delivery 1</td><td>Two Completed MPLs; queues empty</td></tr>
+        <tr><td>T2 Bad material</td><td>4500000108</td><td>400 with ABC-VAL-001; nothing queued</td><td>curl -i; queue count unchanged</td></tr>
+        <tr><td>T3 Back end down</td><td>4500000107, WMS_URL unreachable</td><td>3 deliveries, 2 Failed + 1 Completed, order in ABC_ORDERS_ERR, 1 mail</td><td>MPL list; Message Queues; mailbox</td></tr>
+        <tr><td>T4 Back end recovers during retries</td><td>Start with 503 stub, switch to 201 stub after first failure</td><td>Delivery 2 Completed; no mail</td><td>MPL list; WireMock request journal</td></tr>
+        <tr><td>T5 Store failure in iFlow 1</td><td>Simulated throw</td><td>503 with ABC-TEC-001 and Retry-After header</td><td>curl -i shows 503</td></tr>
+        <tr><td>T6 Error End instead of End in iFlow 1 subprocess</td><td>Change End to Error End</td><td>Caller gets 500 (error text from platform), MPL Failed</td><td>Compare with T5: your JSON is lost, status code no longer yours</td></tr>
+        <tr><td>T7 End Message in iFlow 1 subprocess</td><td>Change End to End Message</td><td>503 with your JSON; note the MPL status your tenant shows</td><td>Record the status in your notes; it decides your monitoring rules</td></tr>
+        <tr><td>T8 Mail channel broken</td><td>Wrong credential name</td><td>Give-up run fails (error in subprocess), message stays in ABC_ORDERS_IN and retries</td><td>Failed MPL with mail error; no entry in ABC_ORDERS_ERR thanks to the JMS transaction</td></tr>
+        <tr><td>T9 Reprocess</td><td>Move from ABC_ORDERS_ERR after fixing WMS_URL</td><td>Completed</td><td>MPL; both queues empty</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h3>Problem 1: JMS iFlow does not deploy</h3>
+    <table><thead><tr><th>Aspect</th><th>Details</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Deployment status Error; message mentions queues, messaging or missing resources (text varies)</td></tr>
+      <tr><td>Where</td><td>Monitor → Manage Integration Content → iFlow → error details</td></tr>
+      <tr><td>Root cause</td><td>Message queues not activated or not licensed (typical on trial), or queue limit reached</td></tr>
+      <tr><td>Fix</td><td>Ask the BTP admin to activate the capability per SAP Help; delete unused queues in Message Queues</td></tr>
+      <tr><td>Prevention</td><td>Track queue count per tenant in your design documentation</td></tr>
+    </tbody></table>
+
+    <h3>Problem 2: Message retries forever</h3>
+    <table><thead><tr><th>Aspect</th><th>Details</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Hundreds of Failed MPLs for one order over days</td></tr>
+      <tr><td>Where</td><td>Monitor Message Processing, filter by <code>SAP_ApplicationID</code></td></tr>
+      <tr><td>Root cause</td><td>No exception subprocess or no <code>SAPJMSRetries</code> check: every failure ends with Error End</td></tr>
+      <tr><td>Fix</td><td>Add the give-up route; meanwhile Move the entry to an error queue</td></tr>
+      <tr><td>Prevention</td><td>Design review rule: every JMS sender iFlow has a retry limit</td></tr>
+    </tbody></table>
+
+    <h3>Problem 3: Message disappears without retry</h3>
+    <table><thead><tr><th>Aspect</th><th>Details</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>One Completed MPL with an error attachment, order never arrived at the warehouse, queue empty</td></tr>
+      <tr><td>Where</td><td>MPL of iFlow 2</td></tr>
+      <tr><td>Root cause</td><td>Exception subprocess ends with End on every path (error swallowed)</td></tr>
+      <tr><td>Fix</td><td>Use Error End on the retry route; End only after parking and alerting</td></tr>
+      <tr><td>Prevention</td><td>Test case T3 in every regression test</td></tr>
+    </tbody></table>
+
+    <h3>Problem 4: Caller gets 200 for a failure</h3>
+    <table><thead><tr><th>Aspect</th><th>Details</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Partner sees HTTP 200 with an error text in the body; their system marks the order as sent</td></tr>
+      <tr><td>Where</td><td>curl -i output</td></tr>
+      <tr><td>Root cause</td><td>Subprocess builds an error body but does not set <code>CamelHttpResponseCode</code></td></tr>
+      <tr><td>Fix</td><td>Header <code>CamelHttpResponseCode</code> = 400/503 in the subprocess Content Modifier</td></tr>
+      <tr><td>Prevention</td><td>Agree an error contract (codes, JSON shape) with partners</td></tr>
+    </tbody></table>
+
+    <h3>Problem 5: Router in subprocess fails on first delivery</h3>
+    <table><thead><tr><th>Aspect</th><th>Details</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Error inside the exception subprocess about evaluating the condition; message Failed</td></tr>
+      <tr><td>Where</td><td>MPL error details, step "Give up?"</td></tr>
+      <tr><td>Root cause</td><td>Condition reads <code>SAPJMSRetries</code> directly and it is absent or not numeric</td></tr>
+      <tr><td>Fix</td><td>Normalise the counter with <code>ClassifyError.groovy</code></td></tr>
+      <tr><td>Prevention</td><td>Never let subprocess logic depend on optional values without defaults</td></tr>
+    </tbody></table>
+
+    <h3>Problem 6: Broker storage full</h3>
+    <table><thead><tr><th>Aspect</th><th>Details</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>All iFlows writing to JMS fail at the same time; Message Queues shows usage near 100 percent</td></tr>
+      <tr><td>Where</td><td>Message Queues monitor; Failed MPLs across interfaces</td></tr>
+      <tr><td>Root cause</td><td>Error queue filling for weeks, large payloads with properties transferred, long expiry</td></tr>
+      <tr><td>Fix</td><td>Reprocess or delete old entries (with business approval); turn off Transfer Exchange Properties</td></tr>
+      <tr><td>Prevention</td><td>Daily queue check; size-aware design; shorter expiry for non-critical flows</td></tr>
+    </tbody></table>
+
+    <h3>Problem 7: Message Blocked</h3>
+    <table><thead><tr><th>Aspect</th><th>Details</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Queue entry status Blocked, no new MPLs for it</td></tr>
+      <tr><td>Where</td><td>Message Queues entry details</td></tr>
+      <tr><td>Root cause</td><td>Dead-Letter Queue option took it out after it repeatedly crashed processing (for example out of memory with a huge payload)</td></tr>
+      <tr><td>Fix</td><td>Download and analyse; fix streaming/splitting; then Retry the entry</td></tr>
+      <tr><td>Prevention</td><td>Size limits at inbound; streaming steps (Topic 12)</td></tr>
+    </tbody></table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  P["Order not delivered"] --> A{"MPL exists for dispatch iFlow?"}
+  A -->|"No"| B{"Entry in ABC_ORDERS_IN?"}
+  B -->|"No"| B1["Check inbound MPL and caller response"]
+  B -->|"Yes, Blocked"| B2["Dead-letter protection: analyse size"]
+  B -->|"Yes, Waiting"| B3["Check dispatch iFlow started and queue name"]
+  A -->|"Yes"| C{"Last status?"}
+  C -->|"Failed, many"| C1["Missing retry limit"]
+  C -->|"Completed, no delivery"| C2["Error swallowed by End"]
+  C -->|"Completed, give-up"| C3["Read alert, fix, Move from ABC_ORDERS_ERR"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshooting tree for "the warehouse never got the order".</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>Retries create duplicates.</strong> A timeout does not mean the back end did not process. Every retried target needs idempotency (business key check, 409 handling, or Idempotent Process Call, Topic 26).</li>
+      <li><strong>Each retry is a new MPL.</strong> Monitoring dashboards that count Failed MPLs overstate problems in JMS flows. Count distinct <code>SAP_ApplicationID</code> or count only give-ups.</li>
+      <li><strong>Queues are a scarce tenant resource.</strong> Do not create one queue per iFlow by habit. Share a queue per target system or per business process, and delete queues of retired flows.</li>
+      <li><strong>Transfer Exchange Properties is a storage trap.</strong> A property holding the original payload doubles the stored size of every message.</li>
+      <li><strong>Exception subprocess cannot catch everything.</strong> Errors in the sender adapter before the process starts (authentication, CSRF, message size) never reach it. Errors in the subprocess are not caught again.</li>
+      <li><strong>Escalation End is for humans, not machines.</strong> Use it for business conditions so operations can filter, but do not build retry logic on it.</li>
+      <li><strong>Alert storms.</strong> One alert per message during a 4-hour outage means hundreds of mails and a team that learns to ignore them. Alert on give-up only, or aggregate (one mail per interface per hour via a data store flag, Topic 24).</li>
+      <li><strong>Order of messages.</strong> With retries, message 2 can overtake message 1 that is waiting for its next retry. If sequence matters, use 1 concurrent process and accept that one stuck message blocks the queue (and alert fast), or redesign so the receiver tolerates out-of-order data.</li>
+      <li><strong>Long JMS transactions.</strong> A JMS-transactional process that calls a slow back end holds broker resources; very long processing can hit transaction timeouts. Keep the dispatcher lean: heavy mapping before the queue, delivery after.</li>
+    </ul>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Save the original payload in a property at the start</td><td>Rely on the body inside the subprocess being the original</td></tr>
+        <tr><td>Set <code>CamelHttpResponseCode</code> and a JSON/XML error contract</td><td>Return <code>${exception.stacktrace}</code> to partners</td></tr>
+        <tr><td>Limit retries with <code>SAPJMSRetries</code> and park in an error queue</td><td>Let messages retry until expiry deletes them silently</td></tr>
+        <tr><td>Use Error End for "retry", End only after alert plus parking</td><td>End every subprocess path with End</td></tr>
+        <tr><td>Put MPL ID and business key in every alert</td><td>Send the whole payload with customer data by mail</td></tr>
+        <tr><td>Externalize thresholds, queue names, mail recipients</td><td>Hard-code <code>integration-support@...</code> in 30 iFlows</td></tr>
+        <tr><td>Monitor queue usage daily</td><td>Discover the broker is full when everything stops</td></tr>
+        <tr><td>Centralise alerting in one ProcessDirect iFlow</td><td>Configure SMTP in every iFlow</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story: the green dashboard</span>A retailer's CPI dashboard was green for weeks while store replenishment orders were missing. A developer had added an exception subprocess with a single Content Modifier that wrote <code>${exception.message}</code> into a header and ended with End, "to stop the noise". Every failure became Completed. The fix took ten minutes (Error End plus give-up route); the clean-up of three weeks of missing orders took two people a fortnight. Lesson: a code review checklist item "every End in an exception subprocess has an alert or a parked copy".</div>
+    <div class="callout warn"><span class="c-title">War story: 4,000 mails in one night</span>A logistics provider's API went down for six hours. The dispatcher sent an alert on every failed attempt, with a 1-minute fixed retry interval and 2,000 orders in the queue. The support mailbox was throttled by the mail provider, so the one important alert the next morning (an expired certificate on another interface) never arrived. After the incident: exponential backoff, alert only on give-up, and an hourly aggregated "queue backlog" mail.</div>
+    <div class="callout warn"><span class="c-title">War story: the duplicate invoices</span>A billing interface retried a POST after a 60-second timeout. The receiver had actually created the invoice after 70 seconds, so each retry created another one; some customers received three invoices. The receiver had no duplicate check and the iFlow sent no stable key. Fix: send the CPI business key as an idempotency header the receiver checks, raise the timeout above the receiver's worst case, and treat "already exists" as success.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is an Exception Subprocess and when does it run?</summary><div class="answer"><p>A sub-area inside an Integration Process or Local Integration Process, starting with an Error Start event. It runs automatically when a step of that same process throws an exception. It can log, alert, build a response and finish with End, End Message, Error End or Escalation End.</p></div></details>
+    <details class="qa"><summary>Q2. How do you get the error text inside it?</summary><div class="answer"><p><code>${exception.message}</code> in Camel Simple (Content Modifier, Router, Mail), <code>${exception.stacktrace}</code> for the full trace, or in Groovy <code>message.getProperty("CamelExceptionCaught")</code> to get the exception object.</p></div></details>
+    <details class="qa"><summary>Q3. Difference between Error End and Escalation End?</summary><div class="answer"><p>Error End re-throws: status Failed, JMS rolls back and retries, caller gets an error. Escalation End: status Escalated, a deliberate stop for a known business condition that a person must handle.</p></div></details>
+    <details class="qa"><summary>Q4. How do you return HTTP 400 to an HTTPS caller?</summary><div class="answer"><p>Set message header <code>CamelHttpResponseCode</code> to 400 (Content Modifier) and set the body to your error document, then end the process normally (End or End Message), so your code and body are returned.</p></div></details>
+    <details class="qa"><summary>Q5. What does the JMS sender adapter do on failure?</summary><div class="answer"><p>The transaction is rolled back, the message stays in the queue and is delivered again after the Retry Interval; with Exponential Backoff the interval doubles up to the Maximum Retry Interval. Retries continue until the message is processed, the iFlow stops them, or the message expires.</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. A partner cannot resend failed messages. How do you design the flow?</summary><div class="answer"><p>Decouple: HTTPS sender iFlow stores the message in a JMS queue and answers 202; a second iFlow with a JMS sender processes with retry and backoff, stops after N attempts using <code>SAPJMSRetries</code>, parks the message in an error queue and alerts. Add idempotency at the target.</p></div></details>
+    <details class="qa"><summary>Q7. How do you stop retrying after 3 attempts?</summary><div class="answer"><p>In the exception subprocess read <code>SAPJMSRetries</code> (normalised by script), Router: if at least 2 (third delivery) then write a copy to an error queue, send an alert, and end with End (commit); otherwise Error End (rollback, retry). Verify the counter semantics in trace on your tenant.</p></div></details>
+    <details class="qa"><summary>Q8. Business wants no alert during a known 30-minute maintenance window. What do you change?</summary><div class="answer"><p>Raise the give-up threshold so that retries span more than the window (with 1 minute start, backoff and 60 minute max, about 6 retries cover an hour), alert only on give-up. Optionally a timer-based check that suppresses alerts during a configured window (externalized).</p></div></details>
+    <details class="qa"><summary>Q9. A synchronous SOAP caller must get a business fault for unknown materials. How?</summary><div class="answer"><p>Validate early (Router or XML Validator), on failure build a SOAP fault or business error body, set the appropriate status (SOAP faults conventionally HTTP 500) and end with End Message or End. Do not retry. Use Escalation End only if operations must see it as Escalated and you accept the platform's error response.</p></div></details>
+    <details class="qa"><summary>Q10. Three interfaces need the same alert mail. Design?</summary><div class="answer"><p>One iFlow <code>ABC_Common_Alert_Mail</code> with a ProcessDirect sender; callers pass headers (subject, text, MPL ID, interface) and use Send with a ProcessDirect receiver. SMTP credentials, recipients and formatting live in one place.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. An order shows one Completed MPL with an error attachment but never arrived. Why?</summary><div class="answer"><p>The exception subprocess ended with End without parking or alerting: the error was swallowed and the JMS message committed. Use Error End for the retry path.</p></div></details>
+    <details class="qa"><summary>Q12. All JMS flows fail at once. First check?</summary><div class="answer"><p>Message Queues monitor: storage usage and queue count. A full broker blocks all writers. Then look for a queue with a large backlog (an error queue never drained, or a stopped consumer).</p></div></details>
+    <details class="qa"><summary>Q13. Your mail step in the subprocess fails. What happens to the message?</summary><div class="answer"><p>The error in the subprocess is not caught again; the message fails. With a JMS sender and transaction handling, the whole run rolls back (including the write to the error queue) and the message is retried. On a synchronous flow the caller gets an error response.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. JMS queues vs an external broker (Event Mesh) for decoupling?</summary><div class="answer"><p>JMS: tenant-internal, no extra service, tight integration with retry and transactions, but limited capacity and only usable by CPI iFlows on that tenant. Event Mesh / Advanced Event Mesh via AMQP: shared across systems and tenants, publish-subscribe, larger scale, separate licence and operations. Use JMS for internal reliability of a CPI flow, a broker for enterprise eventing.</p></div></details>
+    <details class="qa"><summary>Q15. How do you keep JMS capacity healthy across 50 interfaces?</summary><div class="answer"><p>Shared queues by target system, shortest acceptable expiry, no property transfer, compression and size limits, daily usage checks, retry limits with error queues that are actively drained, and a naming convention (<code>ABC_&lt;Target&gt;_&lt;Object&gt;_IN/ERR</code>).</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw the error strategy for "S/4HANA sends invoices to a bank via SFTP, bank SFTP is sometimes down".</summary><div class="answer"><p>IDoc or SOAP inbound iFlow validates and maps, writes to queue <code>ABC_BANK_PAY_IN</code>, returns success to S/4HANA. Dispatcher with JMS sender (1 concurrent process to keep sequence, retry 5 min, backoff, max 60), SFTP receiver with a unique file name per invoice (idempotent overwrite rather than duplicates). Exception subprocess: classify (auth error: alert immediately and give up; connection error: retry), give up after about 8 retries into <code>ABC_BANK_PAY_ERR</code> plus mail to support and treasury. Business validation errors return to S/4HANA as an application error (ALEAUD or status). Daily queue check and a runbook for Move-based reprocessing.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">C-C-C-P: Catch, Classify, Communicate, Park</div>
+      <p><strong>One-line trick:</strong> "Error End means try again, End means I took care of it."</p>
+      <p><strong>Analogy:</strong> the courier with three delivery attempts, a depot shelf (queue), a longer gap each day (backoff) and a call to customer service after the third try (alert).</p>
+      <div class="flow-line"><span>HTTPS in</span><i>→</i><span>JMS queue</span><i>→</i><span>Dispatcher</span><i>→</i><span>Error?</span><i>→</i><span>Retries left: Error End</span><i>→</i><span>None left: park, alert, End</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Item</th><th>Remember</th></tr></thead>
+      <tbody>
+        <tr><td><code>${exception.message}</code></td><td>Error text in Simple</td></tr>
+        <tr><td><code>${exception.stacktrace}</code></td><td>Full trace, attachment only</td></tr>
+        <tr><td><code>CamelExceptionCaught</code></td><td>Exception object property for Groovy</td></tr>
+        <tr><td><code>CamelHttpResponseCode</code></td><td>Status code to the HTTPS caller</td></tr>
+        <tr><td><code>SAPJMSRetries</code></td><td>Retry counter from JMS sender</td></tr>
+        <tr><td>Retry 1 / backoff / max 60</td><td>The usual JMS sender starting values</td></tr>
+        <tr><td>Dead-Letter Queue option</td><td>Protects against node crashes, not a business error queue</td></tr>
+        <tr><td>Message Queues</td><td>Monitor → Manage Stores: Retry, Move, Delete</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Exception Handling, JMS &amp; Retry: 3-minute revision</span><span>Topic 27</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Catch errors in Exception Subprocesses, classify, communicate, and protect messages in JMS queues with limited retries</td></tr>
+          <tr><td>Why it exists</td><td>Failures are normal; lost orders and silent errors are not acceptable</td></tr>
+          <tr><td>Key settings</td><td>End event type; JMS Queue Name, Retry Interval, Exponential Backoff, Maximum Retry Interval, Dead-Letter Queue, Expiration Period, Transaction Handling</td></tr>
+          <tr><td>Expressions/code</td><td><code>${exception.message}</code>, <code>${exception.stacktrace}</code>, <code>CamelExceptionCaught</code>, <code>CamelHttpResponseCode</code>, <code>SAPJMSRetries</code></td></tr>
+          <tr><td>Typical errors</td><td>Infinite retries, swallowed errors (End), 200 with error body, broker full, JMS not activated</td></tr>
+          <tr><td>Performance tip</td><td>Keep JMS-transactional processes short; do not transfer large properties</td></tr>
+          <tr><td>Security tip</td><td>No stack traces to partners; encrypt stored messages; minimal personal data in alerts</td></tr>
+          <tr><td>Interview one-liner</td><td>"HTTPS in, JMS, dispatcher with backoff, give up after N via SAPJMSRetries into an error queue plus alert."</td></tr>
+          <tr><td>Memory trick</td><td>Catch, Classify, Communicate, Park</td></tr>
+          <tr><td>Senior tip</td><td>Retries require idempotency; alert on give-up, not on every attempt</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>Q1. Which End event makes a JMS message retry?</summary><div class="answer"><p>Error End (or no exception subprocess at all): the message fails and the transaction rolls back.</p></div></details>
+    <details class="qa"><summary>Q2. Why save the original payload in a property?</summary><div class="answer"><p>The body inside the exception subprocess is whatever it was at the failing step, often not the original; you need the original to park it or include it in an alert.</p></div></details>
+    <details class="qa"><summary>Q3. What does the Dead-Letter Queue checkbox protect against?</summary><div class="answer"><p>Messages that repeatedly crash processing (for example out-of-memory); they are taken out and shown as Blocked so they cannot take down the runtime again.</p></div></details>
+    <details class="qa"><summary>Q4. How do you make the HTTPS caller see 503 and your JSON?</summary><div class="answer"><p>In the subprocess set <code>CamelHttpResponseCode</code> = 503, <code>Content-Type</code>, build the body, end with End or End Message (not Error End).</p></div></details>
+    <details class="qa"><summary>Q5. Where do you reprocess parked messages?</summary><div class="answer"><p>Monitor → Integrations and APIs → Manage Stores → Message Queues: select the error queue entries and Move them to the processing queue (or Retry entries waiting in a queue).</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Mini-project: material master replication with error queue</span>
+      <p><strong>Goal:</strong> build <code>ABC_S4_to_JMS_MaterialInbound</code> and <code>ABC_JMS_to_CRM_MaterialDispatch</code> that replicate materials to the CRM mock with full error strategy.</p>
+      <p><strong>Input file:</strong> <code>&lt;Materials&gt;&lt;Material&gt;&lt;ID&gt;RAW001&lt;/ID&gt;&lt;Text&gt;Steel Sheet&lt;/Text&gt;&lt;/Material&gt;&lt;/Materials&gt;</code></p>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>Inbound returns 202 with a ticket, 400 if <code>ID</code> is empty, 503 JSON if the store fails.</li>
+        <li>Dispatcher uses queue <code>ABC_CRM_MAT_IN</code>, retry 1 min, backoff, max 30 min.</li>
+        <li>Give up after 4 deliveries; park in <code>ABC_CRM_MAT_ERR</code>; one mail to integration support with ID, MPL ID and error.</li>
+        <li>HTTP 409 from CRM counts as success.</li>
+        <li>Threshold, queue names and mail recipient externalized.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> T1 to T9 from Chapter 7 adapted and passed; no Completed MPL without either delivery, a 409 or a parked copy plus mail.</p>
+      <p><strong>Stretch goal:</strong> one aggregated backlog mail per hour if <code>ABC_CRM_MAT_ERR</code> is not empty (Timer iFlow plus data store flag).</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Copy both lab iFlows, rename, change XPaths to <code>/Materials/Material/ID</code>.</li>
+          <li>Router in inbound: <code>string-length(/Materials/Material/ID) &gt; 0</code>.</li>
+          <li>Externalize <code>{{GIVE_UP_AT}}</code> (3) and compare in script: <code>retries &gt;= GIVE_UP_AT</code> (pass it via a property set from the parameter).</li>
+          <li>In <code>ClassifyError.groovy</code> set <code>Duplicate</code> when status is 409; first Router route ends with End.</li>
+          <li>Use the CRM mock in WireMock with stubs for 201, 409 and 503 (scenario-based stubs to switch).</li>
+          <li>Stretch: Timer start every hour, a Groovy or Request Reply check is not possible against queues directly, so instead have the give-up route write a data store entry; the timer iFlow selects entries and sends one summary mail, then deletes them.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

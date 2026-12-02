@@ -1,0 +1,1054 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JDBC: SAP HANA On-Premise &amp; HANA Cloud · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="34-jdbc-hana.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 34 · Phase 3 · Mastery &amp; Architecture</div>
+    <h1>JDBC: SAP HANA On-Premise &amp; HANA Cloud</h1>
+    <p>Read and write relational databases from an iFlow: create JDBC data sources, send native SQL or the XML SQL format through the JDBC receiver adapter, handle result sets, transactions and SQL injection, and practise against a free SAP HANA Cloud trial instance and a local PostgreSQL database.</p>
+    <div class="hero-chips"><span>JDBC Material</span><span>JDBC Data Source Alias</span><span>jdbc:sap://</span><span>XML SQL format</span><span>SELECT / INSERT / UPDATE_INSERT</span><span>HANA Cloud</span><span>DBeaver</span><span>PostgreSQL</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p><strong>JDBC</strong> (Java Database Connectivity) is the standard Java API for talking to relational databases. CPI runs on Java, so its <strong>JDBC receiver adapter</strong> can open a connection to a database, execute SQL statements and return the results as XML in the message body. You configure the connection once, in a tenant-wide artifact called a <strong>JDBC data source</strong>, and the iFlow only refers to it by its <strong>alias</strong> (name), just like credentials in Security Material.</p>
+    <h3>Why it exists</h3>
+    <ul>
+      <li><strong>Staging and reporting tables:</strong> a partner wants order data in a table in its database, or ABC's analytics team wants every order in SAP HANA Cloud.</li>
+      <li><strong>Legacy systems without APIs:</strong> many plant systems, MES and warehouse tools only offer a database interface.</li>
+      <li><strong>Lookups:</strong> read a mapping table or a status from a database during processing.</li>
+      <li><strong>Custom persistence:</strong> keep audit or reconciliation data longer and more queryable than Data Stores allow (<a href="24-data-stores-variables.html">Topic 24</a>).</li>
+    </ul>
+    <div class="callout info"><span class="c-title">In simple words</span>The JDBC data source is a saved phone number plus password for a database. The JDBC adapter is the phone. Your message body is what you say: either a plain SQL sentence ("SELECT ... FROM ABC_ORDERS") or a fill-in form (XML SQL format) where the adapter builds the sentence for you. What comes back is always written down as XML.</div>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  C["Caller or Timer"] --> IF["iFlow"]
+  IF --> RR["Request Reply"]
+  RR -->|"JDBC receiver, alias ABC_HANA_CLOUD"| DS["JDBC data source"]
+  DS -->|"TLS on port 443"| HC["SAP HANA Cloud"]
+  DS -->|"Cloud Connector ABC_PUNE, TCP"| HOP["HANA or PostgreSQL on-premise"]
+  RR --> M["Map XML result"]
+</pre>
+      <div class="diagram-caption">Figure: The iFlow references the data source by alias; the data source decides where and how to connect.</div>
+    </div>
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>JDBC</td><td>Java API for databases; each database vendor provides a JDBC driver.</td></tr>
+        <tr><td>JDBC driver</td><td>Vendor library (JAR) that implements JDBC for one database. SAP HANA's driver is <code>ngdbc.jar</code>.</td></tr>
+        <tr><td>JDBC URL</td><td>Connection string, for example <code>jdbc:sap://host:443/?encrypt=true</code>.</td></tr>
+        <tr><td>JDBC Material</td><td>Monitor area where data sources and third-party drivers are managed.</td></tr>
+        <tr><td>Data source / alias</td><td>Tenant artifact with database type, URL, user and password; referenced by name in the adapter.</td></tr>
+        <tr><td>Native SQL</td><td>Body contains a SQL statement as plain text.</td></tr>
+        <tr><td>XML SQL format</td><td>Body contains an XML document describing statements (action, table, columns, keys); originates from SAP PI's JDBC adapter.</td></tr>
+        <tr><td>Result set</td><td>Rows returned by a SELECT; CPI returns them as XML rows.</td></tr>
+        <tr><td>Transaction / commit</td><td>A group of statements that succeed or fail together.</td></tr>
+        <tr><td>Batch mode</td><td>Sending many INSERT/UPDATE statements in one database round trip.</td></tr>
+        <tr><td>Stored procedure</td><td>Program stored in the database, called with <code>CALL</code> or the XML action EXECUTE.</td></tr>
+        <tr><td>SQL injection</td><td>Attack where input data changes the meaning of a SQL statement.</td></tr>
+        <tr><td>SAP HANA Cloud</td><td>SAP's managed in-memory database on BTP, reachable over the internet on port 443 with TLS.</td></tr>
+        <tr><td>Allowed connections</td><td>HANA Cloud's IP allowlist: which source addresses may connect.</td></tr>
+        <tr><td>Schema</td><td>Namespace for tables; in HANA each user has a schema with its own name.</td></tr>
+        <tr><td>DBeaver / hdbsql</td><td>Open-source SQL GUI / SAP HANA command-line SQL client.</td></tr>
+      </tbody>
+    </table>
+    <h3>ABC Manufacturing example</h3>
+    <p>The analytics team builds dashboards on SAP HANA Cloud. They need every incoming order (from the warehouse feed and the web shop) in table <code>ABC_ORDERS</code>, and the support team needs an API to read the stored orders of customer <code>500000</code>. Later the plant's on-premise MES database (PostgreSQL) must receive production orders.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Insert iFlow</div><div class="v">ABC_HTTP_to_HANA_OrderInsert</div></div>
+      <div class="data-card"><div class="k">Query iFlow</div><div class="v">ABC_HANA_to_HTTP_OrderQuery</div></div>
+      <div class="data-card"><div class="k">Data source (cloud)</div><div class="v">ABC_HANA_CLOUD</div></div>
+      <div class="data-card"><div class="k">Data source (on-prem)</div><div class="v">ABC_MES_POSTGRES</div></div>
+      <div class="data-card"><div class="k">DB user / schema</div><div class="v">ABC_CPI</div></div>
+      <div class="data-card"><div class="k">Table</div><div class="v">ABC_CPI.ABC_ORDERS</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>CPI tenant and SAP HANA Cloud trial</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>HANA Cloud trial availability depends on the trial region; check the trial's service list</td></tr>
+        <tr><td>SAP HANA Cloud (trial or free tier)</td><td>Main lab database</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing / free tier</a></td><td>Free tier or trial / paid</td><td><a href="https://www.postgresql.org" target="_blank" rel="noopener">PostgreSQL</a> for SQL practice</td><td>Trial instances stop automatically (typically nightly); restart in HANA Cloud Central</td></tr>
+        <tr><td>DBeaver Community</td><td>GUI SQL client for HANA Cloud and PostgreSQL</td><td><a href="https://dbeaver.io" target="_blank" rel="noopener">dbeaver.io</a></td><td>Open source (Apache 2.0)</td><td>Itself open source</td><td>Downloads the HANA driver on first connection</td></tr>
+        <tr><td>SAP HANA Client (hdbsql)</td><td>Command-line SQL, scripts</td><td><a href="https://tools.hana.ondemand.com/#hanatools" target="_blank" rel="noopener">tools.hana.ondemand.com</a></td><td>Free download (SAP software)</td><td>DBeaver; <code>psql</code> for PostgreSQL</td><td>Also contains <code>ngdbc.jar</code></td></tr>
+        <tr><td>SAP HANA Database Explorer</td><td>Browser SQL console for HANA Cloud</td><td>Opened from HANA Cloud Central</td><td>Included</td><td>DBeaver</td><td>No install needed</td></tr>
+        <tr><td>PostgreSQL</td><td>Local open-source practice database; on-premise variation</td><td><a href="https://www.postgresql.org/download/" target="_blank" rel="noopener">postgresql.org/download</a></td><td>Open source</td><td>Itself open source</td><td>Run in a container (below) or install natively</td></tr>
+        <tr><td>Container runtime</td><td>Start PostgreSQL in one command</td><td><a href="https://podman.io" target="_blank" rel="noopener">Podman</a> or <a href="https://www.docker.com/products/docker-desktop/" target="_blank" rel="noopener">Docker Desktop</a></td><td>Podman open source; Docker Desktop free for personal use, paid for larger companies</td><td>Podman</td><td>Commands below use <code>docker</code>; replace with <code>podman</code></td></tr>
+        <tr><td>Cloud Connector</td><td>On-premise databases only</td><td><a href="https://tools.hana.ondemand.com/#cloud" target="_blank" rel="noopener">tools.hana.ondemand.com</a></td><td>Free download</td><td>None</td><td><a href="31-cloud-connector.html">Topic 31</a></td></tr>
+        <tr><td>curl / Bruno</td><td>Call the lab iFlows</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a>, <a href="https://www.usebruno.com" target="_blank" rel="noopener">usebruno.com</a></td><td>Open source</td><td>Postman (freemium) as commercial option</td><td>-</td></tr>
+        <tr><td>Groovy, Saxon-HE</td><td>Local test of the SQL-building script and XSLT</td><td><a href="https://groovy-lang.org/download.html" target="_blank" rel="noopener">groovy-lang.org</a>, <a href="https://www.saxonica.com/download/java.xml" target="_blank" rel="noopener">saxonica.com</a></td><td>Open source</td><td>Itself open source</td><td>Optional</td></tr>
+        <tr><td>SAP Help Portal</td><td>JDBC adapter reference and supported databases</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>-</td><td>Search "JDBC Receiver Adapter", "Managing JDBC Material"</td></tr>
+      </tbody>
+    </table>
+    <h3>2. Roles and capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role (typical)</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Create and deploy JDBC data sources and drivers</td><td><code>PI_Administrator</code></td><td>Like Security Material; developers may only see names</td></tr>
+        <tr><td>Build iFlows with the JDBC adapter</td><td><code>PI_Integration_Developer</code></td><td>-</td></tr>
+        <tr><td>Create HANA Cloud instance</td><td>Subaccount admin plus the HANA Cloud subscription roles (assigned by the trial booster)</td><td>Space Developer in the Cloud Foundry space</td></tr>
+        <tr><td>Database user for CPI</td><td>A technical DB user with privileges only on its tables</td><td>Never use DBADMIN in an iFlow</td></tr>
+      </tbody>
+    </table>
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="15-request-reply-enrichers.html">Topic 15</a> Request Reply; <a href="10-converters.html">Topic 10</a> XML to JSON; <a href="22-groovy-advanced.html">Topic 22</a> building XML in Groovy; <a href="30-security-essentials.html">Topic 30</a> security artifacts; <a href="31-cloud-connector.html">Topic 31</a> Cloud Connector.</li>
+      <li>Basic SQL: SELECT, INSERT, UPDATE, DELETE, WHERE, primary key.</li>
+    </ul>
+    <h3>4. Sample files</h3>
+    <table>
+      <thead><tr><th>File</th><th>Content</th></tr></thead>
+      <tbody>
+        <tr><td><code>create_abc_orders.sql</code></td><td>User, table and procedure (Chapter 4)</td></tr>
+        <tr><td><code>orders_in.xml</code></td><td>Orders to insert (ABC sample payload)</td></tr>
+        <tr><td><code>xmlsql_insert.xml</code>, <code>xmlsql_select.xml</code></td><td>Generated XML SQL documents</td></tr>
+        <tr><td><code>select_response.xml</code></td><td>Result set XML</td></tr>
+      </tbody>
+    </table>
+    <h3>5. Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>CPI tenant with admin access to JDBC Material</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>HANA Cloud instance running with allowed connections set</td><td><span class="badge mandatory">Mandatory</span> for the main lab</td></tr>
+        <tr><td>DBeaver or Database Explorer</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>PostgreSQL in a container</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Cloud Connector for on-premise variation</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+    <h3>3.1 Runtime behaviour</h3>
+    <p>At deployment of a data source, CPI creates a <strong>connection pool</strong> for it. When a message reaches the JDBC receiver, the adapter takes a connection from the pool, reads the body, decides from its content whether it is native SQL or XML SQL format, executes the statement(s), and replaces the body with an XML result. The JDBC receiver is synchronous: use it with Request Reply (or as the End receiver when you do not need the result). The complete result set is built in memory, so <strong>Maximum Records</strong> is a safety limit, not a paging mechanism.</p>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant IF as iFlow Request Reply
+  participant AD as JDBC adapter
+  participant PL as Connection pool ABC_HANA_CLOUD
+  participant DB as HANA Cloud
+  IF->>AD: body with SQL or XML SQL
+  AD->>PL: borrow connection
+  PL->>DB: TLS connection, user ABC_CPI
+  AD->>DB: execute statements in one transaction
+  DB-->>AD: rows or update counts
+  AD->>AD: commit or rollback
+  AD-->>IF: XML result body
+</pre>
+      <div class="diagram-caption">Figure: One message, one connection, one transaction (for XML SQL documents with several statements, check the transaction behaviour for your release in SAP Help).</div>
+    </div>
+
+    <h3>3.2 JDBC data source (Manage JDBC Material)</h3>
+    <p><span class="path">Monitor → Integrations and APIs → Manage Security → JDBC Material → JDBC Data Source → Add</span> (tile and tab names may differ by release).</p>
+    <table>
+      <thead><tr><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Name</td><td>Text, unique per tenant</td><td>Alias used in the adapter</td><td><code>ABC_HANA_CLOUD</code></td><td>Same name in every tenant (DEV/QA/PROD), different URL and user</td></tr>
+        <tr><td>Description</td><td>Text</td><td>Documentation</td><td>Analytics HANA Cloud, schema ABC_CPI</td><td>Include owner and purpose</td></tr>
+        <tr><td>Database Type</td><td>List, for example SAP HANA Cloud, SAP HANA Platform (On-Premise), SAP ASE, PostgreSQL, Oracle, Microsoft SQL Server, IBM DB2 (list depends on release; check SAP Help)</td><td>Selects driver and dialect</td><td>SAP HANA Cloud</td><td>Third-party types need an uploaded driver first</td></tr>
+        <tr><td>User</td><td>DB user</td><td>Logon user</td><td><code>ABC_CPI</code></td><td>Technical user with least privilege</td></tr>
+        <tr><td>Password / Repeat Password</td><td>Text</td><td>Logon password</td><td>***</td><td>Not readable after save; HANA may force password change on first logon (disable for technical users)</td></tr>
+        <tr><td>JDBC URL</td><td>Driver-specific URL</td><td>Where to connect</td><td><code>jdbc:sap://&lt;id&gt;.hana.trial-us10.hanacloud.ondemand.com:443/?encrypt=true</code></td><td>See 3.3</td></tr>
+        <tr><td>Cloud Connector / Location ID</td><td>Checkbox (or proxy option) and text</td><td>Routes the connection through Cloud Connector</td><td>checked, <code>ABC_PUNE</code></td><td>Only for on-premise database types; label may differ by release</td></tr>
+      </tbody>
+    </table>
+    <p><strong>JDBC Driver tab:</strong> for third-party databases you upload the vendor's JDBC driver JAR (for example the PostgreSQL driver from <a href="https://jdbc.postgresql.org" target="_blank" rel="noopener">jdbc.postgresql.org</a>, Microsoft's driver for SQL Server, Oracle's <code>ojdbc</code>). SAP HANA drivers are built in. Check SAP Help for the supported driver versions; licences of commercial drivers are your responsibility.</p>
+
+    <h3>3.3 JDBC URL formats</h3>
+    <table>
+      <thead><tr><th>Database</th><th>URL pattern</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP HANA Cloud</td><td><code>jdbc:sap://&lt;instance-host&gt;:443/?encrypt=true&amp;validateCertificate=true</code></td><td>Host = SQL endpoint shown in HANA Cloud Central; TLS mandatory</td></tr>
+        <tr><td>SAP HANA on-premise (tenant DB) via Cloud Connector</td><td><code>jdbc:sap://hana-virtual:30015/?databaseName=HDB</code></td><td>Virtual host and port from the Cloud Connector TCP mapping; SQL port of the tenant DB depends on instance number and installation (3NN15, 3NN41...), ask Basis</td></tr>
+        <tr><td>PostgreSQL via Cloud Connector</td><td><code>jdbc:postgresql://pg-virtual:5432/abc</code></td><td>Database <code>abc</code>; enable TLS on the server for production (<code>?sslmode=require</code>)</td></tr>
+        <tr><td>Microsoft SQL Server</td><td><code>jdbc:sqlserver://mssql-virtual:1433;databaseName=ABC;encrypt=true</code></td><td>Semicolons are part of this driver's syntax</td></tr>
+        <tr><td>Oracle</td><td><code>jdbc:oracle:thin:@//ora-virtual:1521/ABCPDB</code></td><td>Service name after the slash</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">On-premise databases need TCP in Cloud Connector</span>In Cloud Connector, add a system mapping with Back-end Type matching the database (for example SAP HANA or Non-SAP System) and protocol <strong>TCP</strong> (or TCP SSL), internal host and port, virtual host and port. TCP mappings have no resource paths: the whole port is exposed, so protect the database with its own user privileges.</div>
+
+    <h3>3.4 JDBC receiver adapter: configuration reference</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td>Name</td><td>Text</td><td>Channel name</td><td><code>HANA_CLOUD</code></td><td>-</td></tr>
+        <tr><td>Connection</td><td>JDBC Data Source Alias</td><td>Name of a deployed data source, or <code>${header.x}</code> / <code>${property.x}</code></td><td>Selects the database</td><td><code>ABC_HANA_CLOUD</code></td><td>Typo = error at runtime, not at deployment</td></tr>
+        <tr><td>Connection</td><td>Connection Timeout (in s)</td><td>Seconds</td><td>Maximum wait to get a connection</td><td><code>10</code></td><td>Trial instance stopped = timeout</td></tr>
+        <tr><td>Connection</td><td>Query/Response Timeout (in s)</td><td>Seconds</td><td>Maximum execution time of the statement</td><td><code>60</code></td><td>Defaults differ by release; long reports belong in the database, not in CPI</td></tr>
+        <tr><td>Connection</td><td>Maximum Records</td><td>Number</td><td>Maximum rows returned by a SELECT</td><td><code>1000</code></td><td>Behaviour when exceeded (error vs cut-off) depends on release; check SAP Help and always filter in SQL</td></tr>
+        <tr><td>Connection</td><td>Batch Mode</td><td>Checkbox</td><td>Executes many INSERT/UPDATE/DELETE rows of an XML SQL document as a JDBC batch</td><td>checked for bulk insert</td><td>Payload must follow the batch rules in SAP Help (same statement structure); result is update counts</td></tr>
+        <tr><td>Connection</td><td>Further options (release dependent)</td><td>-</td><td>Newer versions may add options (for example parameter or commit handling)</td><td>-</td><td>Read the field help in your tenant; label may differ by release</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">Release and Neo notes</span>The JDBC adapter on Cloud Foundry evolved quickly: supported database types, batch mode and driver upload were added over time, and HANA Cloud is the most common target. On Neo (legacy) data sources were configured differently. A dedicated JDBC <em>sender</em> (polling) adapter is not something to assume: check the adapter list for your release; the portable pattern is a Timer start plus JDBC receiver (Chapter 5, Variation 4).</div>
+
+    <h3>3.5 Payload format 1: native SQL</h3>
+    <p>The body is one SQL statement as plain text. Simple and readable, ideal for fixed queries.</p>
+    <div class="code"><div class="code-head"><span>SQL · native SQL bodies</span></div><pre><code>SELECT ORDER_ID, ITEM_NO, MATERIAL, QUANTITY, PRICE, STATUS
+  FROM ABC_CPI.ABC_ORDERS
+ WHERE CUSTOMER = '500000'
+ ORDER BY ORDER_ID, ITEM_NO
+
+INSERT INTO ABC_CPI.ABC_ORDERS (ORDER_ID, ITEM_NO, CUSTOMER, COUNTRY, MATERIAL, QUANTITY, PRICE)
+VALUES ('4500000101', 10, '500000', 'IN', 'FG100', 2, 15000)
+
+CALL ABC_CPI.SET_ORDER_STATUS('4500000101', 'SHIPPED')</code></pre></div>
+    <p>Send exactly one statement per message (no trailing semicolon is safest). The result of a SELECT is a <code>select_response</code>-style XML with one <code>row</code> per record; DML returns an update count. The exact wrapper element names vary by release, so take them from a trace of your own call before you write a mapping.</p>
+    <div class="code"><div class="code-head"><span>XML · select_response.xml (typical shape; verify element names in your trace)</span></div><pre><code>&lt;root&gt;
+  &lt;select_response&gt;
+    &lt;row&gt;
+      &lt;ORDER_ID&gt;4500000101&lt;/ORDER_ID&gt;
+      &lt;ITEM_NO&gt;10&lt;/ITEM_NO&gt;
+      &lt;MATERIAL&gt;FG100&lt;/MATERIAL&gt;
+      &lt;QUANTITY&gt;2.000&lt;/QUANTITY&gt;
+      &lt;PRICE&gt;15000.00&lt;/PRICE&gt;
+      &lt;STATUS&gt;NEW&lt;/STATUS&gt;
+    &lt;/row&gt;
+    &lt;row&gt;
+      &lt;ORDER_ID&gt;4500000102&lt;/ORDER_ID&gt;
+      &lt;ITEM_NO&gt;10&lt;/ITEM_NO&gt;
+      &lt;MATERIAL&gt;RAW001&lt;/MATERIAL&gt;
+      &lt;QUANTITY&gt;50.000&lt;/QUANTITY&gt;
+      &lt;PRICE&gt;1200.00&lt;/PRICE&gt;
+      &lt;STATUS&gt;NEW&lt;/STATUS&gt;
+    &lt;/row&gt;
+  &lt;/select_response&gt;
+&lt;/root&gt;</code></pre></div>
+
+    <h3>3.6 Payload format 2: XML SQL format</h3>
+    <p>The XML SQL format describes <em>what</em> to do and the adapter generates the SQL. Root element (any name, commonly <code>root</code>) → one element per statement (any name, becomes the response name) → one element with attribute <code>action</code> → <code>table</code>, <code>access</code> (columns and values) and <code>key</code> (WHERE condition, several <code>key</code> elements are OR-combined, fields within one key are AND-combined).</p>
+    <table>
+      <thead><tr><th>action</th><th>Uses</th><th>Generated SQL (idea)</th></tr></thead>
+      <tbody>
+        <tr><td><code>SELECT</code></td><td><code>access</code> = columns to return (empty elements), <code>key</code> = filter</td><td><code>SELECT cols FROM table WHERE key</code></td></tr>
+        <tr><td><code>INSERT</code></td><td><code>access</code> = one row; repeat <code>access</code> for several rows</td><td><code>INSERT INTO table (cols) VALUES (...)</code></td></tr>
+        <tr><td><code>UPDATE</code></td><td><code>access</code> = new values, <code>key</code> = rows to change</td><td><code>UPDATE table SET ... WHERE key</code></td></tr>
+        <tr><td><code>UPDATE_INSERT</code></td><td>Update by key; insert if no row matched</td><td>Upsert</td></tr>
+        <tr><td><code>DELETE</code></td><td><code>key</code></td><td><code>DELETE FROM table WHERE key</code></td></tr>
+        <tr><td><code>EXECUTE</code></td><td><code>table</code> = procedure name, child elements = parameters with <code>type</code></td><td><code>CALL procedure(...)</code></td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>XML · xmlsql_insert.xml (two rows)</span></div><pre><code>&lt;root&gt;
+  &lt;InsertOrders&gt;
+    &lt;dbTableName action="INSERT"&gt;
+      &lt;table&gt;ABC_CPI.ABC_ORDERS&lt;/table&gt;
+      &lt;access&gt;
+        &lt;ORDER_ID&gt;4500000101&lt;/ORDER_ID&gt;
+        &lt;ITEM_NO&gt;10&lt;/ITEM_NO&gt;
+        &lt;CUSTOMER&gt;500000&lt;/CUSTOMER&gt;
+        &lt;COUNTRY&gt;IN&lt;/COUNTRY&gt;
+        &lt;MATERIAL&gt;FG100&lt;/MATERIAL&gt;
+        &lt;QUANTITY&gt;2&lt;/QUANTITY&gt;
+        &lt;PRICE&gt;15000&lt;/PRICE&gt;
+      &lt;/access&gt;
+      &lt;access&gt;
+        &lt;ORDER_ID&gt;4500000102&lt;/ORDER_ID&gt;
+        &lt;ITEM_NO&gt;10&lt;/ITEM_NO&gt;
+        &lt;CUSTOMER&gt;500000&lt;/CUSTOMER&gt;
+        &lt;COUNTRY&gt;IN&lt;/COUNTRY&gt;
+        &lt;MATERIAL&gt;RAW001&lt;/MATERIAL&gt;
+        &lt;QUANTITY&gt;50&lt;/QUANTITY&gt;
+        &lt;PRICE&gt;1200&lt;/PRICE&gt;
+      &lt;/access&gt;
+    &lt;/dbTableName&gt;
+  &lt;/InsertOrders&gt;
+&lt;/root&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · xmlsql_select.xml</span></div><pre><code>&lt;root&gt;
+  &lt;SelectOrders&gt;
+    &lt;dbTableName action="SELECT"&gt;
+      &lt;table&gt;ABC_CPI.ABC_ORDERS&lt;/table&gt;
+      &lt;access&gt;
+        &lt;ORDER_ID/&gt;
+        &lt;ITEM_NO/&gt;
+        &lt;MATERIAL/&gt;
+        &lt;QUANTITY/&gt;
+        &lt;STATUS/&gt;
+      &lt;/access&gt;
+      &lt;key&gt;
+        &lt;CUSTOMER&gt;500000&lt;/CUSTOMER&gt;
+        &lt;STATUS&gt;NEW&lt;/STATUS&gt;
+      &lt;/key&gt;
+    &lt;/dbTableName&gt;
+  &lt;/SelectOrders&gt;
+&lt;/root&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · UPDATE, UPDATE_INSERT and DELETE in one document</span></div><pre><code>&lt;root&gt;
+  &lt;ShipOrder&gt;
+    &lt;dbTableName action="UPDATE"&gt;
+      &lt;table&gt;ABC_CPI.ABC_ORDERS&lt;/table&gt;
+      &lt;access&gt;
+        &lt;STATUS&gt;SHIPPED&lt;/STATUS&gt;
+      &lt;/access&gt;
+      &lt;key&gt;
+        &lt;ORDER_ID&gt;4500000101&lt;/ORDER_ID&gt;
+      &lt;/key&gt;
+    &lt;/dbTableName&gt;
+  &lt;/ShipOrder&gt;
+  &lt;UpsertOrder&gt;
+    &lt;dbTableName action="UPDATE_INSERT"&gt;
+      &lt;table&gt;ABC_CPI.ABC_ORDERS&lt;/table&gt;
+      &lt;access&gt;
+        &lt;ORDER_ID&gt;4500000103&lt;/ORDER_ID&gt;
+        &lt;ITEM_NO&gt;10&lt;/ITEM_NO&gt;
+        &lt;CUSTOMER&gt;500000&lt;/CUSTOMER&gt;
+        &lt;COUNTRY&gt;IN&lt;/COUNTRY&gt;
+        &lt;MATERIAL&gt;PACK01&lt;/MATERIAL&gt;
+        &lt;QUANTITY&gt;500&lt;/QUANTITY&gt;
+        &lt;PRICE&gt;35&lt;/PRICE&gt;
+      &lt;/access&gt;
+      &lt;key&gt;
+        &lt;ORDER_ID&gt;4500000103&lt;/ORDER_ID&gt;
+        &lt;ITEM_NO&gt;10&lt;/ITEM_NO&gt;
+      &lt;/key&gt;
+    &lt;/dbTableName&gt;
+  &lt;/UpsertOrder&gt;
+  &lt;RemoveCancelled&gt;
+    &lt;dbTableName action="DELETE"&gt;
+      &lt;table&gt;ABC_CPI.ABC_ORDERS&lt;/table&gt;
+      &lt;key&gt;
+        &lt;STATUS&gt;CANCELLED&lt;/STATUS&gt;
+      &lt;/key&gt;
+    &lt;/dbTableName&gt;
+  &lt;/RemoveCancelled&gt;
+&lt;/root&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · EXECUTE a stored procedure</span></div><pre><code>&lt;root&gt;
+  &lt;SetStatus&gt;
+    &lt;proc action="EXECUTE"&gt;
+      &lt;table&gt;ABC_CPI.SET_ORDER_STATUS&lt;/table&gt;
+      &lt;IV_ORDER_ID type="VARCHAR"&gt;4500000101&lt;/IV_ORDER_ID&gt;
+      &lt;IV_STATUS type="VARCHAR"&gt;SHIPPED&lt;/IV_STATUS&gt;
+    &lt;/proc&gt;
+  &lt;/SetStatus&gt;
+&lt;/root&gt;</code></pre></div>
+    <p>Parameter <code>type</code> values follow JDBC type names (VARCHAR, INTEGER, DECIMAL, DATE, TIMESTAMP...); output parameters are marked with an additional attribute in the PI-derived format. Exact support (OUT parameters, table types) depends on release and database; test with your procedure and check SAP Help "XML SQL Format".</p>
+    <div class="code"><div class="code-head"><span>XML · typical responses (one element per statement, name + _response; verify in trace)</span></div><pre><code>&lt;root&gt;
+  &lt;InsertOrders_response&gt;
+    &lt;insert_count&gt;2&lt;/insert_count&gt;
+  &lt;/InsertOrders_response&gt;
+&lt;/root&gt;
+
+&lt;root&gt;
+  &lt;SelectOrders_response&gt;
+    &lt;row&gt;
+      &lt;ORDER_ID&gt;4500000101&lt;/ORDER_ID&gt;
+      &lt;ITEM_NO&gt;10&lt;/ITEM_NO&gt;
+      &lt;MATERIAL&gt;FG100&lt;/MATERIAL&gt;
+      &lt;QUANTITY&gt;2.000&lt;/QUANTITY&gt;
+      &lt;STATUS&gt;NEW&lt;/STATUS&gt;
+    &lt;/row&gt;
+  &lt;/SelectOrders_response&gt;
+&lt;/root&gt;</code></pre></div>
+
+    <h3>3.7 Transactions</h3>
+    <ul>
+      <li>Native SQL: one statement per message, committed when it succeeds.</li>
+      <li>XML SQL format with several statements: the PI-derived behaviour is that all statements of one document run in one transaction and are rolled back together on error. Confirm this for your release with a negative test (second statement fails, check whether the first was rolled back) before you rely on it.</li>
+      <li>Never spread one business transaction across two Request Reply steps and hope: there is no distributed transaction between CPI steps. Use a stored procedure for multi-step logic that must be atomic.</li>
+    </ul>
+
+    <h3>3.8 Parameters and SQL injection</h3>
+    <p>The tempting way to make SQL dynamic is a Content Modifier body such as <code>SELECT * FROM ABC_CPI.ABC_ORDERS WHERE CUSTOMER = '${header.customer}'</code>. This is <strong>string concatenation</strong>: a caller sending <code>customer=500000' OR '1'='1</code> reads every row, and worse statements are possible. Defences, strongest first:</p>
+    <ol>
+      <li><strong>Do not build SQL from input text.</strong> Use the XML SQL format: values go into elements, the adapter builds the statement (generate the XML with a builder that escapes, Chapter 5.1).</li>
+      <li><strong>Validate every input with a whitelist</strong> (regex such as <code>^[0-9]{6,10}$</code> for a customer) before it is used, and reject anything else with HTTP 400.</li>
+      <li><strong>Stored procedures with typed parameters</strong> keep logic in the database.</li>
+      <li><strong>Least privilege:</strong> the CPI database user may only SELECT/INSERT/UPDATE its own tables; no DROP, no other schemas.</li>
+      <li>If your release offers prepared-statement parameters in the adapter, prefer them; check SAP Help for the exact syntax.</li>
+    </ol>
+    <h3>3.9 HANA Cloud vs HANA on-premise from CPI</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>SAP HANA Cloud</th><th>SAP HANA on-premise (Platform)</th></tr></thead>
+      <tbody>
+        <tr><td>Network path</td><td>Internet, TLS on port 443 directly from CPI</td><td>CPI → Cloud Connector tunnel → TCP to the SQL port</td></tr>
+        <tr><td>Database Type in data source</td><td>SAP HANA Cloud</td><td>SAP HANA Platform (on-premise); label may differ by release</td></tr>
+        <tr><td>URL host</td><td>SQL endpoint from HANA Cloud Central</td><td>Virtual host and port from the Cloud Connector mapping</td></tr>
+        <tr><td>Firewall control</td><td>Allowed connections (IP allowlist) on the instance</td><td>Cloud Connector access control plus the corporate firewall</td></tr>
+        <tr><td>Encryption</td><td><code>encrypt=true</code> mandatory</td><td>Tunnel is encrypted; TLS to the database is optional (TCP SSL mapping) and recommended</td></tr>
+        <tr><td>Tenant database</td><td>One database per instance</td><td>Multi-tenant: choose the tenant with <code>databaseName=</code> or its own SQL port</td></tr>
+        <tr><td>Operations</td><td>SAP operates; trial stops nightly</td><td>Customer Basis operates; maintenance windows apply</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.10 Native SQL or XML SQL: how to choose</h3>
+    <table>
+      <thead><tr><th>Criterion</th><th>Native SQL</th><th>XML SQL format</th></tr></thead>
+      <tbody>
+        <tr><td>Readability</td><td>Best: what you see is what runs</td><td>Verbose, but structured</td></tr>
+        <tr><td>Dynamic values from messages</td><td>Risky (string building); only with strict validation</td><td>Natural: values are element content</td></tr>
+        <tr><td>Several rows / statements per message</td><td>One statement per message</td><td>Many rows and statements in one document</td></tr>
+        <tr><td>Database-specific features (window functions, CTEs, hints)</td><td>Yes</td><td>No: only the generic actions</td></tr>
+        <tr><td>Generate from a mapping</td><td>Awkward</td><td>Yes: Message Mapping or XSLT can produce the XML with an XSD</td></tr>
+        <tr><td>Typical use</td><td>Fixed lookups, reports, CALL</td><td>Inserts and updates from message content</td></tr>
+      </tbody>
+    </table>
+    <div class="callout interview"><span class="c-title">Interview point</span>"Why XML SQL instead of building an INSERT string in Groovy?" Because values never become SQL syntax, several rows fit in one transaction, and the document can be produced by a normal mapping. String SQL is only acceptable for fixed statements or strictly validated values.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>Lab goal: insert ABC orders from an iFlow into SAP HANA Cloud and read them back through a second iFlow as JSON.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["curl orders_in.xml"] --> I1(["HTTPS /abc/jdbc/orders"])
+  I1 --> G1["Groovy: build XML SQL INSERT"]
+  G1 --> R1["Request Reply JDBC ABC_HANA_CLOUD"]
+  R1 --> E1(["Reply: insert count"])
+  B["curl GET customer 500000"] --> I2(["HTTPS /abc/jdbc/orders/query"])
+  I2 --> G2["Groovy: validate and build SELECT"]
+  G2 --> R2["Request Reply JDBC ABC_HANA_CLOUD"]
+  R2 --> J["XML to JSON"]
+  J --> E2(["Reply: orders JSON"])
+</pre>
+      <div class="diagram-caption">Figure: Lab iFlows ABC_HTTP_to_HANA_OrderInsert (top) and ABC_HANA_to_HTTP_OrderQuery (bottom).</div>
+    </div>
+
+    <h3>Part A: SAP HANA Cloud trial instance (20 minutes)</h3>
+    <ol class="steps">
+      <li><strong>Prepare the trial for HANA Cloud</strong> BTP trial cockpit → <strong>Boosters</strong> → search "SAP HANA Cloud" → start the booster that prepares the account (name may differ by release). It assigns entitlements, subscribes to SAP HANA Cloud tools and assigns role collections.
+        <div class="callout tip"><span class="c-title">What you should see</span>Booster finished; under Instances and Subscriptions a subscription "SAP HANA Cloud" (tools). If no booster exists, add the entitlement "SAP HANA Cloud" (plans <code>hana</code> and <code>tools</code>) in Entitlements, subscribe to tools, and assign the HANA Cloud administrator role collection to your user.</div>
+      </li>
+      <li><strong>Open HANA Cloud Central</strong> Instances and Subscriptions → SAP HANA Cloud → Go to Application.</li>
+      <li><strong>Create the instance</strong> <strong>Create Instance</strong> → Type <strong>SAP HANA Database</strong> → Instance name <code>abc-hana-trial</code>, Administrator (DBADMIN) password, follow the wizard with defaults for sizing (trial sizes are fixed).</li>
+      <li><strong>Allowed connections</strong> In the connections step choose <strong>Allow specific IP addresses and IP ranges</strong> and enter the egress IP ranges of your CPI region (listed in SAP Help for Cloud Integration, search "IP addresses" or "Regions") plus your own public IP for DBeaver. For a short lab only, "Allow all IP addresses" is acceptable; never in production.</li>
+      <li><strong>Create and wait</strong> Status changes from Creating to Running (several minutes). Copy the <strong>SQL Endpoint</strong> (host:443) from the instance details.
+        <div class="callout warn"><span class="c-title">Trial behaviour</span>Trial instances are stopped automatically (typically every night). Before each lab session open HANA Cloud Central and <strong>Start</strong> the instance. Instances that stay stopped for a long time can be deleted; check the current trial rules.</div>
+      </li>
+      <li><strong>Open the SQL console</strong> Actions → Open in SAP HANA Database Explorer (or connect with DBeaver, step 7). Log on as DBADMIN.</li>
+      <li><strong>Optional: DBeaver</strong> DBeaver → New Database Connection → SAP HANA → Host = SQL endpoint host, Port 443, user DBADMIN; in driver properties set <code>encrypt=true</code>. Download the driver when prompted. Test Connection.</li>
+      <li><strong>Create user, table and procedure</strong> Run the first block (CREATE USER, ALTER USER) as DBADMIN, the rest as ABC_CPI.
+        <div class="code"><div class="code-head"><span>SQL · create_abc_orders.sql (SAP HANA)</span></div><pre><code>-- technical user for CPI; own schema ABC_CPI is created automatically
+CREATE USER ABC_CPI PASSWORD "Abc-Cpi-Lab-2026" NO FORCE_FIRST_PASSWORD_CHANGE;
+ALTER USER ABC_CPI DISABLE PASSWORD LIFETIME;
+
+-- ===== log on as ABC_CPI for everything below =====
+CREATE COLUMN TABLE ABC_CPI.ABC_ORDERS (
+  ORDER_ID    NVARCHAR(10)   NOT NULL,
+  ITEM_NO     INTEGER        NOT NULL,
+  CUSTOMER    NVARCHAR(10)   NOT NULL,
+  COUNTRY     NVARCHAR(2),
+  MATERIAL    NVARCHAR(40)   NOT NULL,
+  QUANTITY    DECIMAL(13,3)  NOT NULL,
+  PRICE       DECIMAL(15,2),
+  CURRENCY    NVARCHAR(3)    DEFAULT 'INR',
+  STATUS      NVARCHAR(10)   DEFAULT 'NEW',
+  CREATED_AT  TIMESTAMP      DEFAULT CURRENT_UTCTIMESTAMP,
+  PRIMARY KEY (ORDER_ID, ITEM_NO)
+);
+
+CREATE PROCEDURE ABC_CPI.SET_ORDER_STATUS (
+  IN IV_ORDER_ID NVARCHAR(10),
+  IN IV_STATUS   NVARCHAR(10))
+LANGUAGE SQLSCRIPT AS
+BEGIN
+  UPDATE ABC_CPI.ABC_ORDERS SET STATUS = :IV_STATUS WHERE ORDER_ID = :IV_ORDER_ID;
+END;
+
+-- smoke test
+INSERT INTO ABC_CPI.ABC_ORDERS (ORDER_ID, ITEM_NO, CUSTOMER, COUNTRY, MATERIAL, QUANTITY, PRICE)
+VALUES ('4500000100', 10, '500000', 'IN', 'FG100', 1, 15000);
+SELECT * FROM ABC_CPI.ABC_ORDERS;</code></pre></div>
+        <div class="callout tip"><span class="c-title">What you should see</span>Statements succeed; the SELECT shows order 4500000100 with STATUS NEW and a CREATED_AT timestamp. If DBADMIN gets an "insufficient privilege" error on the CREATE TABLE, that is expected in many setups: the schema ABC_CPI belongs to user ABC_CPI. Run only the two user statements as DBADMIN, then log on as <code>ABC_CPI</code> (new connection) and run the rest. Objects created by ABC_CPI in its own schema need no extra grants for the iFlow.</div>
+      </li>
+      <li><strong>Command line alternative</strong> With the SAP HANA Client installed:
+        <div class="code"><div class="code-head"><span>Bash · hdbsql</span></div><pre><code>hdbsql -n &lt;instance-host&gt;:443 -u ABC_CPI -p 'Abc-Cpi-Lab-2026' -e \
+  "SELECT COUNT(*) FROM ABC_CPI.ABC_ORDERS"
+# -e enables TLS; if certificate validation fails on your machine see the
+# hdbsql help for the trust store options (hdbsql -h)</code></pre></div>
+      </li>
+    </ol>
+
+    <h3>Part B: the JDBC data source (5 minutes)</h3>
+    <ol class="steps">
+      <li><strong>Open JDBC Material</strong> <span class="path">Monitor → Integrations and APIs → Manage Security → JDBC Material</span>, tab JDBC Data Source → <strong>Add</strong>.</li>
+      <li><strong>Fill the fields</strong> Name <code>ABC_HANA_CLOUD</code>, Description "Analytics HANA Cloud (lab)", Database Type <strong>SAP HANA Cloud</strong>, User <code>ABC_CPI</code>, Password and Repeat Password, JDBC URL <code>jdbc:sap://&lt;instance-host&gt;:443/?encrypt=true&amp;validateCertificate=true</code>. Deploy.
+        <div class="callout tip"><span class="c-title">What you should see</span>The data source with status Deployed (or Started). If the list offers a connection test for data sources in your release, use it; otherwise the first iFlow call is the test. A stopped trial instance or missing IP allowlist entry shows up as a connection timeout.</div>
+      </li>
+    </ol>
+
+    <h3>Part C: insert iFlow (20 minutes)</h3>
+    <ol class="steps">
+      <li><strong>Create the iFlow</strong> Package <code>ABC_Order_Integration</code> → Add → Integration Flow, name <code>ABC_HTTP_to_HANA_OrderInsert</code>.</li>
+      <li><strong>HTTPS sender</strong> Address <code>/abc/jdbc/orders</code>, CSRF Protected unchecked, User Role <code>ESBMessaging.send</code>.</li>
+      <li><strong>Groovy "Build INSERT"</strong> Script → Groovy Script, name <code>OrdersToXmlSqlInsert.groovy</code>, code from Chapter 5.1. It validates every value and builds the XML SQL document.</li>
+      <li><strong>Request Reply</strong> Add Request Reply after the script, a Receiver <code>HANA_Cloud</code>, connect with adapter <strong>JDBC</strong>.</li>
+      <li><strong>JDBC channel</strong> Connection tab: JDBC Data Source Alias <code>ABC_HANA_CLOUD</code>, Connection Timeout <code>10</code>, Query/Response Timeout <code>60</code>, Maximum Records <code>1000</code>, Batch Mode unchecked (for now).</li>
+      <li><strong>Content Modifier "Reply header"</strong> Message Header <code>Content-Type</code> = <code>application/xml</code>. Keep the adapter response as body so you see the insert count.</li>
+      <li><strong>Save, Deploy</strong>, wait for Started, set log level Trace for the first tests.</li>
+      <li><strong>Call it</strong>
+        <div class="code"><div class="code-head"><span>XML · orders_in.xml</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;4&lt;/Quantity&gt;&lt;Price&gt;35&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000102&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Quantity&gt;50&lt;/Quantity&gt;&lt;Price&gt;1200&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+        <div class="code"><div class="code-head"><span>Bash · insert</span></div><pre><code>export CPI='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com'
+curl -s -u "$CLIENT_ID:$CLIENT_SECRET" -X POST "$CPI/http/abc/jdbc/orders" \
+  -H "Content-Type: application/xml" --data-binary @orders_in.xml</code></pre></div>
+        <div class="callout tip"><span class="c-title">What you should see</span>HTTP 200 with a response similar to <code>&lt;root&gt;&lt;InsertOrders_response&gt;&lt;insert_count&gt;3&lt;/insert_count&gt;...</code> (element names may differ by release). In DBeaver, <code>SELECT * FROM ABC_CPI.ABC_ORDERS</code> shows three new rows (items 10 and 20 for 4500000101, item 10 for 4500000102). Posting the same file again fails with a unique constraint violation: the primary key protects you from duplicates.</div>
+      </li>
+    </ol>
+
+    <h3>Part D: query iFlow (20 minutes)</h3>
+    <ol class="steps">
+      <li><strong>Create the iFlow</strong> <code>ABC_HANA_to_HTTP_OrderQuery</code>.</li>
+      <li><strong>HTTPS sender</strong> Address <code>/abc/jdbc/orders/query</code>, User Role <code>ESBMessaging.send</code>. The caller uses GET with query string <code>?customer=500000&amp;status=NEW</code>.</li>
+      <li><strong>Groovy "Build SELECT"</strong> Script <code>BuildOrderSelect.groovy</code> from Chapter 5.2. It reads <code>CamelHttpQuery</code>, validates, and builds the XML SQL SELECT.</li>
+      <li><strong>Request Reply + JDBC receiver</strong> Same channel settings as Part C (alias <code>ABC_HANA_CLOUD</code>), Maximum Records <code>500</code>.</li>
+      <li><strong>XSLT "Result to Orders"</strong> Mapping → XSLT, <code>OrderRowsToOrders.xsl</code> from Chapter 5.3: groups rows by order.</li>
+      <li><strong>XML to JSON Converter</strong> with default settings; Content Modifier header <code>Content-Type</code> = <code>application/json</code>.</li>
+      <li><strong>Deploy and call</strong>
+        <div class="code"><div class="code-head"><span>Bash · query</span></div><pre><code>curl -s -u "$CLIENT_ID:$CLIENT_SECRET" \
+  "$CPI/http/abc/jdbc/orders/query?customer=500000&amp;status=NEW"</code></pre></div>
+        <div class="code"><div class="code-head"><span>JSON · expected reply</span></div><pre><code>{
+  "Orders": {
+    "Customer": "500000",
+    "Order": [
+      {
+        "OrderID": "4500000100",
+        "Item": { "ItemNo": "10", "Material": "FG100", "Quantity": "1.000", "Price": "15000.00", "Status": "NEW" }
+      },
+      {
+        "OrderID": "4500000101",
+        "Item": [
+          { "ItemNo": "10", "Material": "FG100", "Quantity": "2.000", "Price": "15000.00", "Status": "NEW" },
+          { "ItemNo": "20", "Material": "PACK01", "Quantity": "4.000", "Price": "35.00", "Status": "NEW" }
+        ]
+      },
+      {
+        "OrderID": "4500000102",
+        "Item": { "ItemNo": "10", "Material": "RAW001", "Quantity": "50.000", "Price": "1200.00", "Status": "NEW" }
+      }
+    ]
+  }
+}</code></pre></div>
+        <div class="callout tip"><span class="c-title">What you should see</span>The three orders from the table. Notice that a single item becomes an object and several items an array: that is the XML to JSON converter's default behaviour; if consumers need arrays always, check the converter's array options in your release or build the JSON with Groovy JsonOutput (<a href="10-converters.html">Topic 10</a>). <code>?customer=500000'--</code> returns an error from the validation script instead of reaching the database.</div>
+      </li>
+      <li><strong>Update via procedure</strong> Optional: post the EXECUTE document from Chapter 3.6 to a third small iFlow (or reuse Part C with a different script) and see STATUS change to SHIPPED.</li>
+    </ol>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 Groovy: orders XML to XML SQL INSERT (with validation)</h3>
+    <div class="code"><div class="code-head"><span>Groovy · OrdersToXmlSqlInsert.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.xml.MarkupBuilder
+
+def Message processData(Message message) {
+    def orders = new XmlSlurper().parse(message.getBody(java.io.Reader))
+
+    // Whitelist check: returns the trimmed value or throws
+    def check = { String value, String regex, String field -&gt;
+        def v = (value ?: '').trim()
+        if (!(v ==~ regex)) {
+            throw new IllegalArgumentException("Invalid " + field + ": " + v)
+        }
+        return v
+    }
+
+    int rows = 0
+    def sw  = new StringWriter()
+    def xml = new MarkupBuilder(sw)
+    xml.root {
+        InsertOrders {
+            dbTableName(action: 'INSERT') {
+                table('ABC_CPI.ABC_ORDERS')
+                orders.Order.each { o -&gt;
+                    def orderId  = check(o.OrderID.text(),  /\d{10}/,     'OrderID')
+                    def customer = check(o.Customer.text(), /\d{1,10}/,   'Customer')
+                    def country  = check(o.Country.text(),  /[A-Z]{2}/,   'Country')
+                    o.Item.eachWithIndex { item, i -&gt;
+                        rows++
+                        access {
+                            ORDER_ID(orderId)
+                            ITEM_NO((i + 1) * 10)
+                            CUSTOMER(customer)
+                            COUNTRY(country)
+                            MATERIAL(check(item.Material.text(), /[A-Z0-9_\-]{1,40}/, 'Material'))
+                            QUANTITY(check(item.Quantity.text(), /\d{1,10}(\.\d{1,3})?/, 'Quantity'))
+                            PRICE(check(item.Price.text(), /\d{1,13}(\.\d{1,2})?/, 'Price'))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (rows == 0) {
+        throw new IllegalArgumentException("No order items in payload")
+    }
+    message.setProperty('RowCount', rows)
+    message.setBody(sw.toString())
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Part</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>check</code> closure</td><td>Every value must fully match a whitelist pattern; anything else stops the message before SQL exists.</td></tr>
+        <tr><td><code>MarkupBuilder</code></td><td>Escapes <code>&lt;</code>, <code>&amp;</code> and quotes, so values cannot break the XML document.</td></tr>
+        <tr><td>One <code>access</code> per item</td><td>The INSERT action inserts one row per <code>access</code> element.</td></tr>
+        <tr><td><code>ITEM_NO((i + 1) * 10)</code></td><td>SAP-style item numbers 10, 20, 30.</td></tr>
+        <tr><td><code>RowCount</code> property</td><td>Compare with the insert count in the response for reconciliation.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 Groovy: query string to XML SQL SELECT</h3>
+    <div class="code"><div class="code-head"><span>Groovy · BuildOrderSelect.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.xml.MarkupBuilder
+
+def Message processData(Message message) {
+    def query = (message.getHeaders().get('CamelHttpQuery') ?: '').toString()
+    def params = query.split('&amp;').findAll { it.contains('=') }.collectEntries { p -&gt;
+        def kv = p.split('=', 2)
+        [(URLDecoder.decode(kv[0], 'UTF-8')): URLDecoder.decode(kv[1], 'UTF-8')]
+    }
+
+    def customer = (params.customer ?: '').trim()
+    if (!(customer ==~ /\d{1,10}/)) {
+        throw new IllegalArgumentException("Parameter customer must be 1 to 10 digits")
+    }
+    def status = (params.status ?: '').trim().toUpperCase()
+    if (status &amp;&amp; !(status in ['NEW', 'SHIPPED', 'CANCELLED'])) {
+        throw new IllegalArgumentException("Unknown status: " + status)
+    }
+
+    def sw  = new StringWriter()
+    def xml = new MarkupBuilder(sw)
+    xml.root {
+        SelectOrders {
+            dbTableName(action: 'SELECT') {
+                table('ABC_CPI.ABC_ORDERS')
+                access {
+                    ORDER_ID(); ITEM_NO(); MATERIAL(); QUANTITY(); PRICE(); STATUS()
+                }
+                key {
+                    CUSTOMER(customer)
+                    if (status) { STATUS(status) }
+                }
+            }
+        }
+    }
+    message.setProperty('customer', customer)
+    message.setBody(sw.toString())
+    return message
+}</code></pre></div>
+    <ul>
+      <li><code>CamelHttpQuery</code> holds the raw query string of the HTTPS call (<a href="15-request-reply-enrichers.html">Topic 15</a>).</li>
+      <li>Status is checked against a fixed list (enumeration whitelist), the strongest form of validation.</li>
+      <li><code>ORDER_ID()</code> without argument creates an empty element: "return this column".</li>
+      <li>Errors become HTTP 500 by default; an exception subprocess can set <code>CamelHttpResponseCode</code> 400 and a readable message (<a href="27-exception-handling-jms-retry.html">Topic 27</a>).</li>
+    </ul>
+
+    <h3>5.3 XSLT: group result rows into orders</h3>
+    <div class="code"><div class="code-head"><span>XSLT 2.0 · OrderRowsToOrders.xsl</span></div><pre><code>&lt;xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"&gt;
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+  &lt;xsl:param name="customer"/&gt;
+
+  &lt;xsl:template match="/"&gt;
+    &lt;Orders&gt;
+      &lt;Customer&gt;&lt;xsl:value-of select="$customer"/&gt;&lt;/Customer&gt;
+      &lt;!-- //row works whatever the response wrapper is called --&gt;
+      &lt;xsl:for-each-group select="//row" group-by="ORDER_ID"&gt;
+        &lt;xsl:sort select="current-grouping-key()"/&gt;
+        &lt;Order&gt;
+          &lt;OrderID&gt;&lt;xsl:value-of select="current-grouping-key()"/&gt;&lt;/OrderID&gt;
+          &lt;xsl:for-each select="current-group()"&gt;
+            &lt;xsl:sort select="number(ITEM_NO)" data-type="number"/&gt;
+            &lt;Item&gt;
+              &lt;ItemNo&gt;&lt;xsl:value-of select="ITEM_NO"/&gt;&lt;/ItemNo&gt;
+              &lt;Material&gt;&lt;xsl:value-of select="MATERIAL"/&gt;&lt;/Material&gt;
+              &lt;Quantity&gt;&lt;xsl:value-of select="QUANTITY"/&gt;&lt;/Quantity&gt;
+              &lt;Price&gt;&lt;xsl:value-of select="PRICE"/&gt;&lt;/Price&gt;
+              &lt;Status&gt;&lt;xsl:value-of select="STATUS"/&gt;&lt;/Status&gt;
+            &lt;/Item&gt;
+          &lt;/xsl:for-each&gt;
+        &lt;/Order&gt;
+      &lt;/xsl:for-each-group&gt;
+    &lt;/Orders&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <p>Test locally: <code>java -jar saxon-he-12.5.jar -s:select_response.xml -xsl:OrderRowsToOrders.xsl customer=500000</code>.</p>
+
+    <h3>Variation 1: local PostgreSQL as open-source practice database</h3>
+    <p>Practise all SQL and XML SQL ideas on your laptop, then connect it to CPI through Cloud Connector to simulate an on-premise MES database.</p>
+    <div class="code"><div class="code-head"><span>Bash · start PostgreSQL and create the table</span></div><pre><code>docker run -d --name abc-pg -p 5432:5432 \
+  -e POSTGRES_USER=abc_cpi -e POSTGRES_PASSWORD='Abc-Pg-Lab-2026' -e POSTGRES_DB=abc \
+  postgres:16
+
+docker exec -i abc-pg psql -U abc_cpi -d abc &lt;&lt;'SQL'
+CREATE SCHEMA IF NOT EXISTS abc_cpi;
+CREATE TABLE abc_cpi.abc_orders (
+  order_id   varchar(10)    NOT NULL,
+  item_no    integer        NOT NULL,
+  customer   varchar(10)    NOT NULL,
+  country    varchar(2),
+  material   varchar(40)    NOT NULL,
+  quantity   numeric(13,3)  NOT NULL,
+  price      numeric(15,2),
+  currency   varchar(3)     DEFAULT 'INR',
+  status     varchar(10)    DEFAULT 'NEW',
+  created_at timestamptz    DEFAULT now(),
+  PRIMARY KEY (order_id, item_no)
+);
+INSERT INTO abc_cpi.abc_orders (order_id, item_no, customer, country, material, quantity, price)
+VALUES ('4500000105', 10, '500000', 'DE', 'FG100', 3, 15000);
+SELECT * FROM abc_cpi.abc_orders;
+SQL</code></pre></div>
+    <ol class="steps">
+      <li><strong>Cloud Connector TCP mapping</strong> Access Control → Add: Back-end Type Non-SAP System, Protocol TCP, Internal Host <code>localhost</code> port <code>5432</code>, Virtual Host <code>pg-virtual</code> port <code>5432</code>.</li>
+      <li><strong>Driver</strong> If your release requires it for PostgreSQL, upload the driver JAR from <a href="https://jdbc.postgresql.org/download/" target="_blank" rel="noopener">jdbc.postgresql.org</a> in JDBC Material → JDBC Driver.</li>
+      <li><strong>Data source</strong> Name <code>ABC_MES_POSTGRES</code>, Database Type PostgreSQL (if listed for your release), user <code>abc_cpi</code>, URL <code>jdbc:postgresql://pg-virtual:5432/abc</code>, Cloud Connector with Location ID <code>ABC_PUNE</code>. Deploy.</li>
+      <li><strong>Reuse the query iFlow</strong> with alias <code>ABC_MES_POSTGRES</code> and table <code>abc_cpi.abc_orders</code>.</li>
+    </ol>
+    <div class="callout warn"><span class="c-title">Identifier case</span>PostgreSQL folds unquoted names to lowercase, HANA to uppercase. If the adapter quotes identifiers when it builds SQL from XML SQL elements, <code>ORDER_ID</code> will not find <code>order_id</code>. Test once; if it fails, use lowercase element names for PostgreSQL. Native SQL without quotes works with both.</div>
+
+    <h3>Variation 2: bulk insert with Batch Mode</h3>
+    <p>For 5,000 rows per file, check <strong>Batch Mode</strong> in the channel and keep the XML SQL INSERT document from 5.1 (one statement, many <code>access</code> rows). The adapter sends the rows as a JDBC batch: far fewer round trips. Combine with a General Splitter that cuts the input into chunks of 500 to 1,000 orders so one bad row does not roll back everything and memory stays low. Check SAP Help for the exact payload rules of batch mode in your release.</p>
+
+    <h3>Variation 3: native SQL with a validated property</h3>
+    <p>For a fixed query a Content Modifier is fine <em>after</em> validation. Script: validate <code>customer</code> as in 5.2 and set it as property. Content Modifier, Message Body, Type Expression:</p>
+    <div class="code"><div class="code-head"><span>SQL · Content Modifier body (Camel Simple)</span></div><pre><code>SELECT ORDER_ID, ITEM_NO, MATERIAL, QUANTITY, PRICE, STATUS
+  FROM ABC_CPI.ABC_ORDERS
+ WHERE CUSTOMER = '${property.customer}'
+ ORDER BY ORDER_ID, ITEM_NO</code></pre></div>
+    <p>Only safe because the property can contain nothing but digits. Never put <code>${header.x}</code> from a caller directly into SQL.</p>
+
+    <h3>Variation 4: polling pattern (Timer + JDBC)</h3>
+    <p>To pick up new rows that another application writes (for example the MES writes confirmations), use a Timer start event every 5 minutes, SELECT rows with <code>STATUS = 'NEW'</code> (Maximum Records 100), process them, then UPDATE their status to <code>SENT</code> by key. Run the iFlow on a single schedule (do not deploy copies), and in a cluster consider a "claim" update (<code>UPDATE ... SET STATUS = 'IN_PROCESS' WHERE STATUS = 'NEW'</code> in a procedure that returns the claimed rows) so two runs cannot pick the same row. Whether a dedicated JDBC sender adapter is available depends on your release; this pattern works everywhere.</p>
+    <div class="code"><div class="code-head"><span>SQL · claim procedure (SAP HANA SQLScript)</span></div><pre><code>CREATE PROCEDURE ABC_CPI.CLAIM_NEW_ORDERS (
+  IN  IV_MAX INTEGER,
+  OUT ET_ROWS TABLE (ORDER_ID NVARCHAR(10), ITEM_NO INTEGER, MATERIAL NVARCHAR(40), QUANTITY DECIMAL(13,3)))
+LANGUAGE SQLSCRIPT AS
+BEGIN
+  ET_ROWS = SELECT ORDER_ID, ITEM_NO, MATERIAL, QUANTITY
+              FROM ABC_CPI.ABC_ORDERS WHERE STATUS = 'NEW'
+             ORDER BY CREATED_AT LIMIT :IV_MAX;
+  UPDATE ABC_CPI.ABC_ORDERS O SET STATUS = 'IN_PROCESS'
+   WHERE EXISTS (SELECT 1 FROM :ET_ROWS R
+                  WHERE R.ORDER_ID = O.ORDER_ID AND R.ITEM_NO = O.ITEM_NO);
+END;</code></pre></div>
+    <p>Run it once in Database Explorer with <code>CALL ABC_CPI.CLAIM_NEW_ORDERS(10, ?)</code> to confirm it compiles on your HANA version. Whether the adapter returns table-type OUT parameters of a procedure depends on release and database; if not, do the claim with UPDATE and then SELECT by <code>STATUS = 'IN_PROCESS'</code> in two statements.</p>
+
+    <h3>Variation 5: test the SQL builder locally</h3>
+    <p>Copy the body of 5.1 (without the Message parts) into <code>local_test.groovy</code>, parse <code>orders_in.xml</code> from a file and print <code>sw.toString()</code>; run <code>groovy local_test.groovy</code>. You see the exact XML SQL the adapter will receive. Paste it into the trace comparison when something differs.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>Analytics wants every order that reaches CPI (from the warehouse feed, the web shop and S/4HANA IDocs of <a href="33-rfc-idoc-adapters.html">Topic 33</a>) in HANA Cloud within five minutes, without slowing down the main order flows. Customer service wants an API to read stored orders. Duplicates must not appear, and the data must be reconcilable daily.</p>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant SRC as Order iFlows
+  participant Q as JMS queue ABC_ORDERS_ANALYTICS
+  participant L as iFlow ABC_JMS_to_HANA_OrderLoad
+  participant H as HANA Cloud ABC_ORDERS
+  participant API as iFlow ABC_HANA_to_HTTP_OrderQuery
+  participant CS as Customer service tool
+  SRC->>Q: copy of canonical order XML
+  Q->>L: consume, retry on failure
+  L->>H: XML SQL UPDATE_INSERT per item
+  H-->>L: update counts
+  CS->>API: GET customer 500000
+  API->>H: XML SQL SELECT
+  H-->>API: rows
+  API-->>CS: JSON
+</pre>
+      <div class="diagram-caption">Figure: Decoupled load into HANA Cloud and a read API on top.</div>
+    </div>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Decoupling</td><td>Order flows write a copy to JMS; a separate loader writes HANA</td><td>A database outage must not stop order processing</td></tr>
+        <tr><td>Statement</td><td><code>UPDATE_INSERT</code> keyed by ORDER_ID and ITEM_NO</td><td>Idempotent: redelivery from JMS updates instead of failing on duplicate key</td></tr>
+        <tr><td>Format</td><td>XML SQL built by Groovy</td><td>No string-built SQL, values escaped</td></tr>
+        <tr><td>DB user</td><td><code>ABC_CPI</code> with rights only on its schema</td><td>Least privilege; DBADMIN never in CPI</td></tr>
+        <tr><td>Network</td><td>Allowed connections = CPI region egress IPs only</td><td>Database not reachable from the internet at large</td></tr>
+        <tr><td>Reconciliation</td><td>Daily Timer iFlow: count rows per day in HANA vs MPL count, mail difference</td><td>Proves completeness to auditors</td></tr>
+        <tr><td>Read API</td><td>Validated parameters, Maximum Records 500, mandatory customer filter</td><td>No full table scans or unbounded results</td></tr>
+      </tbody>
+    </table>
+    <h3>Test data and result</h3>
+    <table>
+      <thead><tr><th>Input</th><th>Result in HANA</th></tr></thead>
+      <tbody>
+        <tr><td>Orders 4500000101 to 4500000104</td><td>Rows inserted with STATUS NEW</td></tr>
+        <tr><td>Same 4500000101 again (JMS redelivery)</td><td>Same rows updated, no duplicate key error</td></tr>
+        <tr><td>Warehouse ships 4500000101 (procedure call)</td><td>STATUS SHIPPED</td></tr>
+        <tr><td>HANA trial stopped</td><td>Messages wait in JMS; loaded after restart</td></tr>
+      </tbody>
+    </table>
+    <h3>Production monitoring</h3>
+    <ul>
+      <li>JMS queue depth of <code>ABC_ORDERS_ANALYTICS</code> (growing = database problem).</li>
+      <li>MPL search by Application ID (order number) on the loader iFlow.</li>
+      <li>HANA Cloud Central: instance status, memory, alerts; database-side audit of the ABC_CPI user if required.</li>
+      <li>Daily reconciliation mail to <code>integration-support@abc-manufacturing.example.com</code>.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>How to test</h3>
+    <table>
+      <thead><tr><th>What</th><th>Request</th></tr></thead>
+      <tbody>
+        <tr><td>Insert</td><td>POST <code>https://&lt;runtime-host&gt;/http/abc/jdbc/orders</code>, Basic auth (clientid/secret) or OAuth token, <code>Content-Type: application/xml</code>, body <code>orders_in.xml</code></td></tr>
+        <tr><td>Query</td><td>GET <code>https://&lt;runtime-host&gt;/http/abc/jdbc/orders/query?customer=500000&amp;status=NEW</code></td></tr>
+        <tr><td>Database truth</td><td>DBeaver or Database Explorer: <code>SELECT ORDER_ID, ITEM_NO, STATUS, CREATED_AT FROM ABC_CPI.ABC_ORDERS ORDER BY CREATED_AT DESC</code></td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · negative tests</span></div><pre><code># Injection attempt: must be rejected by the script
+curl -s -o /dev/null -w "%{http_code}\n" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  "$CPI/http/abc/jdbc/orders/query?customer=500000%27%20OR%20%271%27%3D%271"
+
+# Unknown status value
+curl -s -o /dev/null -w "%{http_code}\n" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  "$CPI/http/abc/jdbc/orders/query?customer=500000&amp;status=DROPPED"
+
+# Duplicate insert (same file twice): second call fails with a unique constraint error
+curl -s -u "$CLIENT_ID:$CLIENT_SECRET" -X POST "$CPI/http/abc/jdbc/orders" \
+  -H "Content-Type: application/xml" --data-binary @orders_in.xml</code></pre></div>
+    <h3>What to check in Monitor</h3>
+    <ul>
+      <li>MPL Completed; the JDBC step's duration (slow statements show here first).</li>
+      <li>With Trace: the XML SQL document sent and the raw adapter response (use it to confirm response element names).</li>
+      <li>Error details for failed messages contain the database error text (constraint, privilege, syntax).</li>
+      <li><span class="path">Monitor → Manage Security → JDBC Material</span>: data source deployed; after password changes, redeploy.</li>
+    </ul>
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1 Insert</td><td>orders_in.xml</td><td>200, insert count 3</td><td>Response, DBeaver</td></tr>
+        <tr><td>2 Duplicate insert</td><td>same file</td><td>Failed MPL, unique constraint error, no partial rows</td><td>Error details; row count unchanged</td></tr>
+        <tr><td>3 Query by customer</td><td>customer=500000</td><td>JSON with stored orders</td><td>Response</td></tr>
+        <tr><td>4 Injection attempt</td><td>customer with quotes</td><td>Rejected (500 or 400), no SQL executed</td><td>MPL fails in the script step</td></tr>
+        <tr><td>5 Invalid quantity</td><td>Quantity <code>2,5</code></td><td>Rejected by validation</td><td>MPL error "Invalid Quantity"</td></tr>
+        <tr><td>6 Database stopped</td><td>Trial instance stopped</td><td>Connection timeout after Connection Timeout seconds</td><td>MPL error; HANA Cloud Central status Stopped</td></tr>
+        <tr><td>7 Wrong password in data source</td><td>Any</td><td>Authentication error from database</td><td>MPL error details</td></tr>
+        <tr><td>8 Upsert</td><td>UPDATE_INSERT document twice</td><td>Rows updated, no error</td><td>DBeaver</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+    <table>
+      <thead><tr><th>Symptom / error</th><th>Where you see it</th><th>Root cause</th><th>Fix (click path)</th><th>Prevention</th></tr></thead>
+      <tbody>
+        <tr><td>Connection timeout or "cannot connect" style error</td><td>MPL error details</td><td>HANA Cloud instance stopped, or CPI egress IPs not in Allowed Connections</td><td>HANA Cloud Central → Start; instance → Manage Configuration → Connections, add CPI region IP ranges</td><td>Document allowlist per region; monitor instance status</td></tr>
+        <tr><td>Data source alias not found</td><td>MPL error</td><td>Alias typo, data source not deployed in this tenant (not transported)</td><td>Manage JDBC Material → create/deploy with exact name</td><td>Same names in all tenants; checklist for go-live</td></tr>
+        <tr><td>Authentication failed / invalid user or password</td><td>MPL error</td><td>Password changed or expired, or forced first-logon password change in HANA</td><td>Reset password, <code>ALTER USER ... DISABLE PASSWORD LIFETIME</code>, update and redeploy data source</td><td>Technical users without password lifetime; rotation procedure</td></tr>
+        <tr><td>Insufficient privilege</td><td>MPL error with database text</td><td>CPI user lacks grants on table, schema or procedure</td><td>GRANT the specific privilege, or create objects as the owner</td><td>Deploy DB objects with scripts that include grants</td></tr>
+        <tr><td>Unique constraint violated</td><td>MPL error</td><td>Duplicate key (redelivery, retry, resend)</td><td>Use UPDATE_INSERT or idempotency check</td><td>Design every DB load to be idempotent</td></tr>
+        <tr><td>Response is empty or mapping finds nothing</td><td>Trace</td><td>Mapping expects different response wrapper names, or Maximum Records reached</td><td>Compare trace with mapping; select with <code>//row</code>; filter in SQL</td><td>Build mappings from a real trace</td></tr>
+        <tr><td>Query/response timeout</td><td>MPL error</td><td>Slow statement, missing index, table locks</td><td>Explain plan in Database Explorer; add index; reduce result</td><td>Load test with production volumes</td></tr>
+      </tbody>
+    </table>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["JDBC step failed"] --> B{"Error mentions connection or timeout?"}
+  B -->|"Yes"| C{"HANA instance running?"}
+  C -->|"No"| D["Start instance in HANA Cloud Central"]
+  C -->|"Yes"| E["Check allowed IPs or Cloud Connector TCP mapping"]
+  B -->|"No"| F{"Authentication or privilege?"}
+  F -->|"Auth"| G["Fix user and password, redeploy data source"]
+  F -->|"Privilege"| H["GRANT on table or procedure"]
+  F -->|"Neither"| I{"Constraint or syntax?"}
+  I -->|"Constraint"| J["Make load idempotent with UPDATE_INSERT"]
+  I -->|"Syntax"| K["Compare generated SQL or XML SQL in trace"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshooting a failed JDBC call.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>CPI is not an ETL tool.</strong> Moving millions of rows nightly through JDBC in CPI is slow and memory hungry. For bulk replication use database-native tools or SAP's data integration services; use CPI for message-sized, event-driven writes and small lookups.</li>
+      <li><strong>Result sets live in memory.</strong> A careless SELECT without filter on a growing table works in test and kills the worker in production. Always filter, always set Maximum Records, page with keys (<code>WHERE ORDER_ID &gt; last</code>) for large reads.</li>
+      <li><strong>Idempotency is mandatory.</strong> JMS retries, sender resends and manual restarts all replay messages. Primary keys plus UPDATE_INSERT or a pre-check make replays harmless.</li>
+      <li><strong>Connection pools are shared.</strong> All iFlows using the same alias share its pool. One slow report iFlow can starve the order loader. Separate aliases (and DB users) per workload when it matters.</li>
+      <li><strong>Data types.</strong> Decimals come back as text with the database's scale (<code>2.000</code>); timestamps in database format and time zone (store UTC). Normalise in the mapping.</li>
+      <li><strong>Schema changes.</strong> Adding a NOT NULL column breaks every INSERT that does not supply it. Coordinate DB transports with iFlow transports.</li>
+      <li><strong>Security material is not transported.</strong> JDBC data sources must be created in each tenant; document them like credentials (<a href="38-ctms-transport.html">Topic 38</a>).</li>
+      <li><strong>Trial limits.</strong> Nightly stops, sizes and lifetimes of trial HANA Cloud instances make them a learning tool only.</li>
+    </ul>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Use XML SQL format or validated, whitelisted values</td><td>Concatenate <code>${header.x}</code> into SQL</td></tr>
+        <tr><td>Dedicated DB user per integration workload</td><td>Use DBADMIN or a personal user</td></tr>
+        <tr><td>Restrict HANA Cloud allowed connections to CPI egress IPs</td><td>Leave "allow all IP addresses" after the lab</td></tr>
+        <tr><td>Decouple DB writes with JMS</td><td>Make the main order flow fail when analytics DB is down</td></tr>
+        <tr><td>Put multi-step atomic logic in a stored procedure</td><td>Expect two Request Reply steps to share a transaction</td></tr>
+        <tr><td>Build mappings from a real trace of the response</td><td>Guess response element names from a blog</td></tr>
+        <tr><td>Use Batch Mode plus chunking for bulk inserts</td><td>Send one message per row for 100,000 rows</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">War story: the report that stopped orders</span>A team added a "monthly sales" SELECT to the same data source alias the order loader used. At month end the report ran for minutes, held connections, and the loader waited until its query timeout. Orders piled up in JMS for an hour. Fix: separate alias and user for reporting, Maximum Records and a narrow WHERE clause. Lesson: pools are a shared resource.</div>
+    <div class="callout warn"><span class="c-title">War story: the apostrophe customer</span>A customer named "O'Brien Tools" broke an iFlow that built INSERT statements with string concatenation; the night batch failed. Someone "fixed" it by removing quotes from the data. Months later a security test injected SQL through the same field. Fix: XML SQL format built with an escaping builder. Lesson: a quote in data is a security finding, not a data quality issue.</div>
+    <div class="callout warn"><span class="c-title">War story: the trial in the demo</span>A consultant demoed a HANA Cloud integration in the morning; the trial instance had stopped overnight and every call timed out in front of the customer. Lesson: start the instance and run a smoke test before every demo, and never build production expectations on a trial.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. Where do you configure the database connection for the JDBC adapter?</summary><div class="answer"><p>In Monitor → Manage Security → JDBC Material as a JDBC data source (name, database type, user, password, URL); the adapter references its alias.</p></div></details>
+    <details class="qa"><summary>Q2. What is the JDBC URL pattern for SAP HANA Cloud?</summary><div class="answer"><p><code>jdbc:sap://&lt;instance-host&gt;:443/?encrypt=true</code> (often with <code>validateCertificate=true</code>).</p></div></details>
+    <details class="qa"><summary>Q3. Name the two payload formats.</summary><div class="answer"><p>Native SQL (statement as text) and XML SQL format (XML with action, table, access and key).</p></div></details>
+    <details class="qa"><summary>Q4. Which XML SQL actions do you know?</summary><div class="answer"><p>SELECT, INSERT, UPDATE, UPDATE_INSERT, DELETE, EXECUTE (stored procedure).</p></div></details>
+    <details class="qa"><summary>Q5. When do you need to upload a JDBC driver?</summary><div class="answer"><p>For third-party databases (for example Oracle, SQL Server, DB2, depending on release also PostgreSQL); SAP HANA drivers are built in.</p></div></details>
+    <h3>Scenario</h3>
+    <details class="qa"><summary>Q6. Write order data into an on-premise HANA. What do you configure?</summary><div class="answer"><p>Cloud Connector TCP mapping with virtual host/port; data source of type SAP HANA Platform (on-premise) with URL on the virtual host and Location ID; DB user with privileges; iFlow with XML SQL INSERT or UPDATE_INSERT via JDBC receiver.</p></div></details>
+    <details class="qa"><summary>Q7. An API must return orders of a customer from a database. How do you avoid SQL injection?</summary><div class="answer"><p>Validate the parameter with a whitelist regex, build an XML SQL SELECT with an escaping builder (or prepared parameters if offered), least-privilege user, Maximum Records and mandatory filter.</p></div></details>
+    <details class="qa"><summary>Q8. JMS redelivers a message and the INSERT fails with a duplicate key. Fix?</summary><div class="answer"><p>Make the load idempotent: UPDATE_INSERT keyed by the business key, or an existence check, or Idempotent Process Call before the insert.</p></div></details>
+    <details class="qa"><summary>Q9. Load 50,000 rows from a file.</summary><div class="answer"><p>Split into chunks (500 to 1,000 records), XML SQL INSERT with Batch Mode, JMS decoupling with retries, idempotent keys; consider whether a database-native bulk tool is better.</p></div></details>
+    <details class="qa"><summary>Q10. Pick up new rows periodically.</summary><div class="answer"><p>Timer start → SELECT WHERE STATUS='NEW' with Maximum Records → process → UPDATE status by key; or a claim procedure. Single schedule; idempotent downstream.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. Calls to HANA Cloud time out from CPI but work from DBeaver.</summary><div class="answer"><p>Allowed connections include your IP but not the CPI region egress IPs; add them.</p></div></details>
+    <details class="qa"><summary>Q12. It worked yesterday, today authentication fails.</summary><div class="answer"><p>Password lifetime expired or password changed; disable lifetime for the technical user, update and redeploy the data source.</p></div></details>
+    <details class="qa"><summary>Q13. The mapping after the JDBC call returns empty output.</summary><div class="answer"><p>Response wrapper names differ from what the mapping expects, or no rows matched; check trace and select rows with <code>//row</code>.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. When is JDBC from CPI the wrong tool?</summary><div class="answer"><p>Bulk replication, analytics loads of millions of rows, or when an API exists for the target application (go through the application's business logic, not its tables).</p></div></details>
+    <details class="qa"><summary>Q15. How do you keep DB integrations transportable across DEV, QA, PROD?</summary><div class="answer"><p>Same alias names in every tenant, environment-specific URL and user in each tenant's JDBC Material, externalized parameters for table schemas if they differ, DB objects deployed by scripts with the release.</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw "orders to analytics HANA with a read API".</summary><div class="answer"><p>Order iFlows → JMS copy → loader iFlow (Groovy builds UPDATE_INSERT, JDBC alias ABC_HANA_CLOUD, retries) → HANA Cloud (allowlist CPI IPs, user ABC_CPI). Read API iFlow (validation, SELECT with Maximum Records, XSLT grouping, JSON). Daily reconciliation Timer iFlow. Monitoring: queue depth, MPL by order ID, instance status.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">D-U-A-K (Data source, URL, Action, Key)</div>
+      <p><strong>Memory trick:</strong> a JDBC integration needs a <strong>D</strong>ata source (alias), the right <strong>U</strong>RL, an XML SQL <strong>A</strong>ction and a <strong>K</strong>ey that keeps it idempotent and filtered.</p>
+      <p><strong>One-line trick:</strong> "Alias in the iFlow, secrets in JDBC Material, values in elements, never in strings."</p>
+      <p><strong>Real-life analogy:</strong> a saved phone contact (data source), the phone (adapter), and a fill-in form (XML SQL) instead of improvising a sentence (string SQL).</p>
+      <div class="flow-line"><span>HANA instance</span><i>→</i><span>Allowed IPs</span><i>→</i><span>DB user and table</span><i>→</i><span>JDBC data source</span><i>→</i><span>iFlow alias</span><i>→</i><span>XML SQL</span><i>→</i><span>Result XML</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Item</th><th>Remember</th></tr></thead>
+      <tbody>
+        <tr><td>Where</td><td>Monitor → Manage Security → JDBC Material</td></tr>
+        <tr><td>HANA Cloud URL</td><td><code>jdbc:sap://host:443/?encrypt=true</code></td></tr>
+        <tr><td>On-premise</td><td>Cloud Connector TCP mapping + Location ID</td></tr>
+        <tr><td>XML SQL</td><td><code>root / statement / dbTableName action / table, access, key</code></td></tr>
+        <tr><td>Upsert</td><td><code>UPDATE_INSERT</code></td></tr>
+        <tr><td>Procedure</td><td><code>action="EXECUTE"</code> or native <code>CALL</code></td></tr>
+        <tr><td>Safety limits</td><td>Maximum Records, Query/Response Timeout</td></tr>
+        <tr><td>Open-source practice</td><td>PostgreSQL in a container, DBeaver</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>JDBC and HANA: 3-minute revision</span><span>Topic 34</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>JDBC receiver executes SQL against a data source referenced by alias; result returned as XML.</td></tr>
+          <tr><td>Why it exists</td><td>Staging tables, legacy databases without APIs, lookups, custom persistence.</td></tr>
+          <tr><td>Key settings</td><td>Data source: type, user, password, URL, Cloud Connector/Location ID. Adapter: alias, timeouts, Maximum Records, Batch Mode.</td></tr>
+          <tr><td>Expressions/code to remember</td><td>XML SQL actions; Groovy MarkupBuilder to build it; XSLT <code>for-each-group</code> on <code>//row</code>.</td></tr>
+          <tr><td>Typical errors</td><td>Timeout (instance stopped, IP allowlist), alias not found, auth, privilege, unique constraint.</td></tr>
+          <tr><td>Performance tip</td><td>Filter in SQL, Maximum Records, Batch Mode with chunks, separate pools per workload.</td></tr>
+          <tr><td>Security tip</td><td>No string-built SQL from input; least-privilege DB user; restrict allowed IPs; TLS.</td></tr>
+          <tr><td>Interview one-liner</td><td>"Alias in the iFlow, secrets in JDBC Material, values in elements, never in strings."</td></tr>
+          <tr><td>Memory trick</td><td>D-U-A-K: Data source, URL, Action, Key.</td></tr>
+          <tr><td>Senior tip</td><td>Make every database write idempotent and decoupled; replays will happen.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. Which XML SQL element holds the WHERE condition?</summary><div class="answer"><p><code>key</code> (fields AND-combined; several <code>key</code> elements OR-combined).</p></div></details>
+    <details class="qa"><summary>2. Why does DBeaver connect but CPI time out?</summary><div class="answer"><p>HANA Cloud allowed connections include your IP but not the CPI egress IPs.</p></div></details>
+    <details class="qa"><summary>3. How do you make a reload of the same orders harmless?</summary><div class="answer"><p>Primary key on business key plus UPDATE_INSERT (or idempotency check).</p></div></details>
+    <details class="qa"><summary>4. What does Maximum Records protect against?</summary><div class="answer"><p>Huge result sets in memory; it is a safety limit, not paging.</p></div></details>
+    <details class="qa"><summary>5. What is needed for an on-premise PostgreSQL?</summary><div class="answer"><p>Cloud Connector TCP mapping, driver (if required), data source with URL on the virtual host and Location ID.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Shipment status sync</span>
+      <p><strong>Goal:</strong> Build <code>ABC_Warehouse_to_HANA_ShipmentStatus</code> that receives warehouse shipment confirmations as JSON and updates <code>ABC_ORDERS.STATUS</code> through the stored procedure, then returns the updated rows.</p>
+      <p><strong>Input file:</strong></p>
+      <div class="code"><div class="code-head"><span>JSON · shipments.json</span></div><pre><code>{ "shipments": [
+  { "orderId": "4500000101", "status": "SHIPPED" },
+  { "orderId": "4500000102", "status": "SHIPPED" }
+] }</code></pre></div>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>HTTPS sender <code>/abc/jdbc/shipments</code>.</li>
+        <li>Groovy validates orderId (10 digits) and status (whitelist) and builds one XML SQL document with one EXECUTE per shipment.</li>
+        <li>Second JDBC call selects the updated rows; reply as JSON.</li>
+        <li>Unknown order IDs are reported in the reply, not silently ignored.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> both orders show SHIPPED in DBeaver; an invalid status returns an error without any database change; repeating the call changes nothing and still succeeds.</p>
+      <p><strong>Stretch goal:</strong> run the same iFlow against PostgreSQL (Variation 1) by switching the alias via an externalized parameter.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Groovy: JsonSlurper, validate, MarkupBuilder <code>root / SetStatus_n / proc action="EXECUTE" / table ABC_CPI.SET_ORDER_STATUS / IV_ORDER_ID, IV_STATUS type VARCHAR</code>; store the ID list as property.</li>
+          <li>Request Reply JDBC alias <code>ABC_HANA_CLOUD</code>.</li>
+          <li>Groovy builds SELECT with several <code>key</code> elements (one per order ID, OR-combined).</li>
+          <li>Request Reply JDBC; Groovy compares returned IDs with the property list and adds "notFound"; JsonOutput reply.</li>
+          <li>Stretch: externalize the alias as <code>{{JDBC_ALIAS}}</code>; for PostgreSQL create an equivalent function or use UPDATE instead of EXECUTE.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

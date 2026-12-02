@@ -1,0 +1,1312 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Advanced XSLT · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="20-xslt-advanced.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 20 · Phase 2 · Production Readiness</div>
+    <h1>Advanced XSLT</h1>
+    <p>Write production-grade stylesheets: sort, group with xsl:for-each-group (and the classic Muenchian method), decide with choose/if, calculate money safely with decimals, format numbers and dates, structure code with variables, parameters, functions and named templates, read CPI headers and properties, write headers and properties back with the SAP extension, produce CSV and JSON, and keep it fast.</p>
+    <div class="hero-chips"><span>xsl:sort</span><span>xsl:for-each-group</span><span>Muenchian grouping</span><span>xsl:function</span><span>xs:decimal</span><span>format-number</span><span>cpi:setHeader</span><span>xml-to-json</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>In <a href="19-dynamic-mapping-xslt-basics.html">Topic 19</a> you learned to <em>reshape</em> XML: templates, value-of, for-each, the identity transform and namespaces. Real interfaces ask for more: "one line per material and plant with the total quantity", "sorted by value", "only lines above 10,000 INR", "CSV for the warehouse", "set a header so the Router knows the priority". This topic covers the XSLT 2.0/3.0 features that solve these without a single line of Groovy.</p>
+    <p>Why do this in XSLT rather than Groovy (<a href="21-groovy-basics.html">Topic 21</a>)? Grouping and sorting are <em>declarative</em> in XSLT: you say "group by material and plant" and the processor does the bookkeeping. The same in a script means maps, loops and string building, more code to review and test. XSLT also stays testable on a laptop with Saxon-HE. Groovy wins when you need Java libraries, the secure store, or complex non-XML parsing.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Imagine a pile of delivery notes on a desk. <strong>Sorting</strong> puts them in order. <strong>Grouping</strong> makes small stacks (all FG100 from plant 1000 in one stack) and writes a cover sheet with the totals on top of each stack. <strong>Variables</strong> are notes you jot down once and reuse. <strong>Functions</strong> are your own rubber stamps ("compute line value") you can press on any note. <strong>setHeader</strong> is the sticky label you put on the outgoing box so the next person knows it is urgent.</div>
+
+    <h3>Where it sits</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["Orders XML from S/4HANA"] --> B["Content Modifier: properties ABC_RunDate, ABC_Delimiter"]
+  B --> C["XSLT: group, sort, total"]
+  C -- "cpi:setHeader ABC_Priority" --> D{"Router on header"}
+  D -- "HIGH" --> E["Alert and fast lane"]
+  D -- "other" --> F["XSLT: CSV for warehouse"]
+  F --> G["SFTP receiver"]
+</pre>
+      <div class="diagram-caption">Figure: Advanced XSLT in a flow. Parameters come in from headers and properties; a header goes out to drive routing.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Sort key</td><td>The expression in <code>xsl:sort select</code> used to order items. Several <code>xsl:sort</code> = primary, secondary key...</td></tr>
+        <tr><td>Grouping key</td><td>The value(s) that define which items belong together. <code>current-grouping-key()</code> returns it.</td></tr>
+        <tr><td>current-group()</td><td>The sequence of items in the group being processed.</td></tr>
+        <tr><td>group-by</td><td>Group items with the same key anywhere in the input (order does not matter).</td></tr>
+        <tr><td>group-adjacent</td><td>Group consecutive items with the same key (order matters).</td></tr>
+        <tr><td>group-starting-with / group-ending-with</td><td>Start (or close) a new group at every item matching a pattern, for example a header line.</td></tr>
+        <tr><td>Composite key</td><td>A key made of several values (material and plant), with <code>composite="yes"</code> in XSLT 3.0.</td></tr>
+        <tr><td>Muenchian grouping</td><td>The XSLT 1.0 grouping technique (named after Steve Muench) using <code>xsl:key</code> and <code>generate-id()</code>.</td></tr>
+        <tr><td><code>xsl:key</code></td><td>A named index of nodes by a value; <code>key('name', value)</code> looks up nodes fast.</td></tr>
+        <tr><td>Variable</td><td><code>xsl:variable</code>: a named immutable value. You cannot change it after it is bound.</td></tr>
+        <tr><td>Parameter</td><td><code>xsl:param</code>: like a variable but the caller may supply the value. Top-level params are filled by CPI from headers and properties.</td></tr>
+        <tr><td>Named template</td><td><code>xsl:template name="..."</code>, invoked with <code>xsl:call-template</code>; produces nodes or text.</td></tr>
+        <tr><td>Stylesheet function</td><td><code>xsl:function</code> (2.0+): your own XPath function in your own namespace, callable inside any expression.</td></tr>
+        <tr><td><code>as</code> attribute</td><td>Declares the type of a variable, parameter or function result, such as <code>xs:decimal</code> or <code>element(Item)*</code>. Mismatches raise an error early.</td></tr>
+        <tr><td>xs:decimal vs xs:double</td><td>Exact decimal arithmetic vs binary floating point. Money must be decimal.</td></tr>
+        <tr><td>Picture string</td><td>The format pattern in <code>format-number</code> (<code>'#,##0.00'</code>) or <code>format-date</code> (<code>'[D01].[M01].[Y0001]'</code>).</td></tr>
+        <tr><td>SAP XSLT extension</td><td>Functions in the namespace <code>http://sap.com/it/</code> (prefix usually <code>cpi</code>) that write headers and properties from XSLT, using the <code>$exchange</code> parameter.</td></tr>
+        <tr><td>XML representation of JSON</td><td>A W3C-defined XML vocabulary (<code>map</code>, <code>array</code>, <code>string</code>, <code>number</code>, <code>boolean</code>, <code>null</code> in the namespace <code>http://www.w3.org/2005/xpath-functions</code>) that <code>xml-to-json()</code> serializes as JSON.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>Every evening S/4HANA sends the day's released orders (<code>4500000101</code>, <code>4500000103</code>, <code>4500000104</code> ...) for customer <code>500000</code> XYZ Retail Ltd. Production planning wants <strong>one summary line per material and plant</strong> (FG100 Steel Cabinet, RAW001 Steel Sheet, PACK01 Carton Box; plants 1000 and 2000) with total quantity, total value in INR and the orders involved. The warehouse wants the same order lines as <strong>CSV</strong>. Two stylesheets, both tested locally, both reading the run date from a property.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">iFlow</div><div class="v">ABC_S4_to_CPI_MaterialPlantSummary</div></div>
+      <div class="data-card"><div class="k">Address</div><div class="v">/abc/order/summary</div></div>
+      <div class="data-card"><div class="k">Stylesheet 1</div><div class="v">ABC_GroupByMaterialPlant.xsl</div></div>
+      <div class="data-card"><div class="k">Stylesheet 2</div><div class="v">ABC_Orders_to_CSV.xsl</div></div>
+      <div class="data-card"><div class="k">Properties in</div><div class="v">ABC_RunDate, ABC_Delimiter</div></div>
+      <div class="data-card"><div class="k">Header out</div><div class="v">ABC_Priority</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Tenant for the grouping and CSV labs</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite via booster (<a href="05-integration-suite-setup.html">Topic 5</a>)</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Same labs on a project tenant</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Check entitlements</td></tr>
+        <tr><td>Saxon-HE 12</td><td>Run and debug every stylesheet locally (XSLT 3.0 grouping, functions, xml-to-json)</td><td><a href="https://www.saxonica.com/download/java.xml" target="_blank" rel="noopener">saxonica.com/download/java.xml</a></td><td>Open source (MPL 2.0)</td><td>Itself open source; xsltproc (<a href="https://gitlab.gnome.org/GNOME/libxml2" target="_blank" rel="noopener">libxml2</a>) for the XSLT 1.0 Muenchian example only</td><td>Setup in Topic 19, Chapter 2</td></tr>
+        <tr><td>Java runtime</td><td>Saxon-HE runs on Java</td><td><a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td><td>Open source</td><td>Itself open source</td><td>JDK 11 or later</td></tr>
+        <tr><td>Code editor</td><td>Edit stylesheets, run Saxon tasks</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>Reuse <code>.vscode/tasks.json</code> from Topic 19</td></tr>
+        <tr><td>Spreadsheet to open CSV</td><td>Check the CSV output looks right</td><td><a href="https://www.libreoffice.org" target="_blank" rel="noopener">LibreOffice</a></td><td>Open source</td><td>Itself open source</td><td>Use Data import to choose the delimiter</td></tr>
+        <tr><td>jq</td><td>Validate and pretty-print JSON output</td><td><a href="https://jqlang.org" target="_blank" rel="noopener">jqlang.org</a></td><td>Open source</td><td>Itself open source</td><td><code>jq . out.json</code></td></tr>
+        <tr><td>Postman</td><td>Call the lab iFlows</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a></td><td>Reuse the Topic 7 environment</td></tr>
+        <tr><td>curl</td><td>Every HTTP call on this page</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td><code>curl.exe</code> on Windows</td></tr>
+        <tr><td>SAP Help Portal</td><td>XSLT Mapping step and the access to headers and properties in XSLT</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "XSLT mapping headers properties"</td></tr>
+        <tr><td>W3C specifications</td><td>Grouping, functions and <code>xml-to-json</code> reference</td><td><a href="https://www.w3.org/TR/xslt-30/" target="_blank" rel="noopener">XSLT 3.0</a>, <a href="https://www.w3.org/TR/xpath-functions-31/" target="_blank" rel="noopener">XPath functions 3.1</a></td><td>Free</td><td>None needed</td><td>Section "xsl:for-each-group" and "xml-to-json"</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Build, upload stylesheets, deploy</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Names may differ in booster-created setups</td></tr>
+        <tr><td>Trace payloads and headers</td><td><code>PI_Business_Expert</code> or <code>PI_Administrator</code></td><td>Needed to see <code>ABC_Priority</code> after the XSLT step</td></tr>
+        <tr><td>Call the endpoints</td><td>Service key with <code>ESBMessaging.send</code></td><td><code>abc-iflow-client</code> from Topic 7</td></tr>
+      </tbody>
+    </table>
+    <p>All labs work in the BTP trial. No extra capability is needed.</p>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="19-dynamic-mapping-xslt-basics.html">Topic 19</a>: templates, XPath table, namespaces, Saxon command line. <strong>Required.</strong></li>
+      <li><a href="09-content-modifier.html">Topic 9</a>: properties from expressions such as <code>${date:now:yyyy-MM-dd}</code>.</li>
+      <li><a href="10-converters.html">Topic 10</a>: XML to CSV converter and its limits (flat records).</li>
+      <li><a href="11-router-filter.html">Topic 11</a>: Router conditions on headers.</li>
+      <li><a href="18-node-functions-contexts.html">Topic 18</a>: the same grouping problem solved with node functions, for comparison.</li>
+    </ul>
+
+    <h3>4. Sample files you will use</h3>
+    <table>
+      <thead><tr><th>File</th><th>Purpose</th><th>Shown in</th></tr></thead>
+      <tbody>
+        <tr><td><code>test/orders_batch.xml</code></td><td>Three orders, eight items, repeated material/plant pairs</td><td>Chapter 4</td></tr>
+        <tr><td><code>test/order_csv.xml</code></td><td>One order with a comma and quotes in descriptions</td><td>Chapter 4, Part D</td></tr>
+        <tr><td><code>test/lines.xml</code></td><td>Flat header/item lines for group-starting-with</td><td>Chapter 5</td></tr>
+        <tr><td><code>mapping/ABC_GroupByMaterialPlant.xsl</code>, <code>mapping/ABC_Orders_to_CSV.xsl</code></td><td>Lab stylesheets</td><td>Chapter 4</td></tr>
+        <tr><td><code>mapping/ABC_Order_Priority.xsl</code> and <code>test/LOCAL_cpi_stub.xsl</code></td><td>setHeader/setProperty demo and its local test wrapper</td><td>Chapter 5</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5. Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Topic 19 lab completed, Saxon-HE runs</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Tenant access and token call working</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Git repo <code>abc-xslt</code> with <code>mapping/</code> and <code>test/</code></td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>LibreOffice and jq for checking CSV and JSON</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 Runtime behaviour that matters for advanced stylesheets</h3>
+    <ul>
+      <li><strong>Whole tree in memory.</strong> Grouping and sorting need all items at once; the source is parsed fully before the first group is built. A 20 MB order file can take a multiple of that in heap. Split by order first when you only need per-order groups.</li>
+      <li><strong>Parameters are strings unless you cast.</strong> Headers and properties arrive as Java objects converted for XSLT; treat them as strings and cast explicitly (<code>xs:decimal($ABC_PriorityThreshold)</code>). Declare <code>as="xs:string"</code> only if you are sure the value is always present, otherwise give a default with <code>select</code>.</li>
+      <li><strong>Header/property writes are side effects.</strong> <code>cpi:setHeader</code> changes the exchange while the transformation runs. The result is visible to the steps after the XSLT step. The function returns nothing to the output.</li>
+      <li><strong>Output method decides the body.</strong> <code>method="text"</code> gives CSV or fixed length; <code>method="json"</code> (3.0) serializes maps/arrays; <code>xml-to-json()</code> returns a string you output with <code>method="text"</code>.</li>
+      <li><strong>Errors stop the step.</strong> A dynamic error (bad cast, <code>xsl:message terminate="yes"</code>) fails the step and the message goes to your exception handling (<a href="27-exception-handling-jms-retry.html">Topic 27</a>).</li>
+    </ul>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Exchange: body, headers, properties"] --> B["XSLT step"]
+  B --> C["Top-level xsl:param filled by name"]
+  B --> D["Body parsed to tree"]
+  C --> E["Templates, groups, sorts, functions"]
+  D --> E
+  E -- "cpi:setHeader and cpi:setProperty" --> F["Exchange headers and properties updated"]
+  E --> G["Serializer: xml, text or json"]
+  G --> H["New body"]
+  F --> I["Next step: Router reads ABC_Priority"]
+  H --> I
+</pre>
+      <div class="diagram-caption">Figure: Data in and out of an advanced XSLT step.</div>
+    </div>
+
+    <h3>3.2 XSLT Mapping step settings (recap)</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step label in model and MPL</td><td><code>Group by material and plant</code></td><td>Describe the purpose, not "XSLT 1"</td></tr>
+        <tr><td>Processing</td><td><strong>Mapping Source</strong></td><td>Integration Flow, Header (release dependent extras)</td><td>Static or dynamic stylesheet (Topic 19)</td><td><code>Integration Flow</code></td><td>Labels may differ by release; check SAP Help</td></tr>
+        <tr><td>Processing</td><td><strong>Resource</strong></td><td>An <code>.xsl</code> in the iFlow</td><td>The stylesheet to run</td><td><code>ABC_GroupByMaterialPlant.xsl</code></td><td>An <code>xsl:include</code>/<code>xsl:import</code> href must point to another resource in the iFlow; prefer self-contained files</td></tr>
+        <tr><td>Processing</td><td><strong>Header Name</strong></td><td>Header name</td><td>Only with Mapping Source Header</td><td>-</td><td>See Topic 19</td></tr>
+        <tr><td>Processing</td><td><strong>Output Format</strong></td><td>Bytes, String</td><td>Java type of the result body</td><td><code>Bytes</code> for XML, either for CSV</td><td>String is convenient if a Groovy script reads the CSV next; mind memory for big outputs</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 Instruction reference for this topic</h3>
+    <table>
+      <thead><tr><th>Instruction</th><th>Attributes</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>xsl:sort</code></td><td><code>select</code>, <code>order</code>, <code>data-type</code>, <code>lang</code>, <code>case-order</code>, <code>collation</code>, <code>stable</code></td><td>order: ascending / descending; data-type: text / number</td><td>Orders the items of the enclosing for-each, apply-templates or for-each-group</td><td><code>&lt;xsl:sort select="Quantity" data-type="number"/&gt;</code></td><td>Untyped values sort as text by default: "100" before "20". Must be the first children of the parent instruction</td></tr>
+        <tr><td><code>xsl:for-each-group</code></td><td><code>select</code>, one of <code>group-by</code> / <code>group-adjacent</code> / <code>group-starting-with</code> / <code>group-ending-with</code>, <code>composite</code> (3.0), <code>collation</code></td><td>Exactly one grouping attribute</td><td>Iterates once per group</td><td><code>group-by="Material, Plant" composite="yes"</code></td><td>Without <code>composite="yes"</code> a two-value key puts each item in two groups</td></tr>
+        <tr><td><code>xsl:key</code></td><td><code>name</code>, <code>match</code>, <code>use</code></td><td>Top level only</td><td>Index for fast lookups and Muenchian grouping</td><td><code>use="concat(Material,'|',Plant)"</code></td><td>Keys work within one document; build lookups on a variable document with the third argument of <code>key()</code></td></tr>
+        <tr><td><code>xsl:choose</code> / <code>when</code> / <code>otherwise</code></td><td><code>test</code></td><td>Boolean XPath</td><td>Multi-branch if/else</td><td><code>test="$total ge 100000"</code></td><td>First true <code>when</code> wins; order from most specific to least</td></tr>
+        <tr><td><code>xsl:if</code></td><td><code>test</code></td><td>Boolean XPath</td><td>Optional output, no else</td><td><code>test="Country = 'IN'"</code></td><td>An empty node-set is false, a non-empty string is true: <code>test="'false'"</code> is true</td></tr>
+        <tr><td><code>xsl:variable</code></td><td><code>name</code>, <code>select</code>, <code>as</code></td><td>Any expression or content</td><td>Immutable value</td><td><code>as="xs:decimal"</code></td><td>Content form (no select) creates a temporary document node; use <code>select</code> or <code>as</code> for atomic values</td></tr>
+        <tr><td><code>xsl:param</code></td><td><code>name</code>, <code>select</code>, <code>as</code>, <code>required</code>, <code>tunnel</code></td><td>Top level or in templates/functions</td><td>Input value; top-level ones come from CPI</td><td><code>&lt;xsl:param name="ABC_RunDate" select="''"/&gt;</code></td><td>Name is case sensitive and must match the header/property</td></tr>
+        <tr><td><code>xsl:function</code></td><td><code>name</code> (prefixed), <code>as</code></td><td>2.0+</td><td>Your own XPath function</td><td><code>abc:lineValue(.)</code></td><td>No context item inside: pass nodes as parameters</td></tr>
+        <tr><td><code>xsl:call-template</code></td><td><code>name</code>, children <code>xsl:with-param</code></td><td>-</td><td>Calls a named template</td><td><code>name="padLeft"</code></td><td>Keeps the current context node (unlike functions)</td></tr>
+        <tr><td><code>xsl:message</code></td><td><code>select</code>, <code>terminate</code></td><td>yes / no</td><td>Diagnostic output; terminate=yes aborts with an error</td><td><code>terminate="yes"</code> on invalid data</td><td>Where non-terminating messages appear in CPI is not guaranteed; do not rely on them for logging</td></tr>
+        <tr><td><code>xsl:output</code></td><td><code>method</code></td><td>xml, text, html, xhtml, json, adaptive (3.0)</td><td>Serialization</td><td><code>method="text"</code> for CSV</td><td>Text method outputs only text nodes; literal elements vanish</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 Reading and setting headers and properties</h3>
+    <table>
+      <thead><tr><th>Direction</th><th>How</th><th>Example</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td>Read a header</td><td>Top-level <code>xsl:param</code> with the header name</td><td><code>&lt;xsl:param name="SAP_MessageProcessingLogID"/&gt;</code></td><td>Header and property names are looked up by name; avoid using the same name for both</td></tr>
+        <tr><td>Read a property</td><td>Top-level <code>xsl:param</code> with the property name</td><td><code>&lt;xsl:param name="ABC_RunDate" select="''"/&gt;</code></td><td>Set the property in a Content Modifier before the step</td></tr>
+        <tr><td>Set a header</td><td>SAP extension function with the exchange parameter</td><td><code>cpi:setHeader($exchange, 'ABC_Priority', $prio)</code></td><td>Namespace <code>xmlns:cpi="http://sap.com/it/"</code>, param <code>&lt;xsl:param name="exchange"/&gt;</code></td></tr>
+        <tr><td>Set a property</td><td>Same extension</td><td><code>cpi:setProperty($exchange, 'ABC_OrderTotal', string($total))</code></td><td>Pass strings to be safe</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Confirm the extension in your release</span>The pattern above (namespace <code>http://sap.com/it/</code>, a parameter named <code>exchange</code>, and the functions <code>setHeader</code> / <code>setProperty</code> taking exchange, name and value) is the one documented by SAP for Cloud Integration. Check SAP Help for your release before relying on it, and keep the call inside <code>xsl:value-of</code> (or a variable) so the processor actually evaluates it. Saxon-HE on your laptop does not know these functions; Chapter 5 shows a local stub to test such stylesheets.</div>
+
+    <div class="callout s4"><span class="c-title">Release notes</span>XSLT 3.0 features (<code>composite</code> keys, <code>xsl:mode</code>, <code>xml-to-json</code>, maps, the <code>!</code> operator) require the 3.0-capable Saxon that current Cloud Foundry tenants use; very old tenants or step versions may only support 2.0. Streaming (<code>xsl:mode streamable="yes"</code>) is a Saxon-EE feature: do not assume it is active in CPI unless SAP Help says so for your release, and remember that Saxon-HE ignores or rejects it locally.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>Lab 1: group ABC order items by material and plant with totals, sorted, with run date from a property and the MPL ID from a header. Lab 2: build a CSV from the same structure with correct quoting and a configurable delimiter.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  P["Client POST /http/abc/order/summary"] --> CM["CM: properties ABC_RunDate and ABC_Delimiter"]
+  CM --> X1["XSLT: ABC_GroupByMaterialPlant.xsl"]
+  X1 --> E1["Reply: summary XML"]
+  Q["Client POST /http/abc/order/csv"] --> CM2["CM: property ABC_Delimiter"]
+  CM2 --> X2["XSLT: ABC_Orders_to_CSV.xsl"]
+  X2 --> H["CM: Content-Type text/csv"]
+  H --> E2["Reply: CSV"]
+</pre>
+      <div class="diagram-caption">Figure: Two small lab iFlows.</div>
+    </div>
+
+    <h3>Part A: Input and expected result</h3>
+    <ol class="steps">
+      <li><strong>Create the batch input</strong> Save as <code>test/orders_batch.xml</code>. Three orders, eight items. Note FG100 appears in plant 1000 twice and in plant 2000 once; RAW001 in plant 1000 three times with two different prices.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · test/orders_batch.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;OrderDate&gt;2026-11-28&lt;/OrderDate&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Currency&gt;INR&lt;/Currency&gt;
+    &lt;Item lineNo="10"&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Plant&gt;1000&lt;/Plant&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item lineNo="20"&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Plant&gt;1000&lt;/Plant&gt;&lt;Quantity&gt;50&lt;/Quantity&gt;&lt;Price&gt;850&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item lineNo="30"&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Plant&gt;2000&lt;/Plant&gt;&lt;Quantity&gt;100&lt;/Quantity&gt;&lt;Price&gt;12.50&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000103&lt;/OrderID&gt;
+    &lt;OrderDate&gt;2026-11-30&lt;/OrderDate&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Currency&gt;INR&lt;/Currency&gt;
+    &lt;Item lineNo="10"&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Plant&gt;1000&lt;/Plant&gt;&lt;Quantity&gt;25&lt;/Quantity&gt;&lt;Price&gt;850&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item lineNo="20"&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Plant&gt;2000&lt;/Plant&gt;&lt;Quantity&gt;1&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item lineNo="30"&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Plant&gt;2000&lt;/Plant&gt;&lt;Quantity&gt;60&lt;/Quantity&gt;&lt;Price&gt;12.50&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000104&lt;/OrderID&gt;
+    &lt;OrderDate&gt;2026-12-01&lt;/OrderDate&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Currency&gt;INR&lt;/Currency&gt;
+    &lt;Item lineNo="10"&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Plant&gt;1000&lt;/Plant&gt;&lt;Quantity&gt;3&lt;/Quantity&gt;&lt;Price&gt;14500&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item lineNo="20"&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Plant&gt;1000&lt;/Plant&gt;&lt;Quantity&gt;10&lt;/Quantity&gt;&lt;Price&gt;860&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <div class="callout info"><span class="c-title">Work the totals by hand first</span>RAW001 / 1000: 50 x 850 = 42,500 + 25 x 850 = 21,250 + 10 x 860 = 8,600, total quantity 85, value 72,350. FG100 / 1000: 2 x 15,000 + 3 x 14,500 = 73,500. Knowing the answer before you run the code is the fastest way to catch logic errors.</div>
+
+    <h3>Part B: Write and test the grouping stylesheet locally</h3>
+    <ol class="steps" start="2">
+      <li><strong>Create the stylesheet</strong> <code>mapping/ABC_GroupByMaterialPlant.xsl</code>:</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XSLT 3.0 · mapping/ABC_GroupByMaterialPlant.xsl</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="3.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:abc="http://abc-manufacturing.example.com/xslt/functions"
+    exclude-result-prefixes="xs abc"&gt;
+
+  &lt;xsl:output method="xml" indent="yes" encoding="UTF-8"/&gt;
+
+  &lt;!-- Header or property from CPI (empty string when not set) --&gt;
+  &lt;xsl:param name="SAP_MessageProcessingLogID" select="''"/&gt;
+  &lt;xsl:param name="ABC_RunDate" select="string(current-date())"/&gt;
+
+  &lt;!-- Line value rounded to 2 decimals, computed in xs:decimal to avoid floating point noise --&gt;
+  &lt;xsl:function name="abc:lineValue" as="xs:decimal"&gt;
+    &lt;xsl:param name="item" as="element(Item)"/&gt;
+    &lt;xsl:sequence select="round(xs:decimal($item/Quantity) * xs:decimal($item/Price), 2)"/&gt;
+  &lt;/xsl:function&gt;
+
+  &lt;xsl:template match="/Orders"&gt;
+    &lt;MaterialPlantSummary runDate="{$ABC_RunDate}"&gt;
+      &lt;xsl:if test="$SAP_MessageProcessingLogID != ''"&gt;
+        &lt;xsl:attribute name="mplId" select="$SAP_MessageProcessingLogID"/&gt;
+      &lt;/xsl:if&gt;
+      &lt;xsl:for-each-group select="Order/Item" group-by="Material, Plant" composite="yes"&gt;
+        &lt;xsl:sort select="current-grouping-key()[1]"/&gt;
+        &lt;xsl:sort select="current-grouping-key()[2]"/&gt;
+        &lt;xsl:variable name="qty" select="sum(current-group()/xs:decimal(Quantity))"/&gt;
+        &lt;xsl:variable name="value" select="sum(current-group()/abc:lineValue(.))"/&gt;
+        &lt;Group&gt;
+          &lt;Material&gt;&lt;xsl:value-of select="current-grouping-key()[1]"/&gt;&lt;/Material&gt;
+          &lt;Plant&gt;&lt;xsl:value-of select="current-grouping-key()[2]"/&gt;&lt;/Plant&gt;
+          &lt;Lines&gt;&lt;xsl:value-of select="count(current-group())"/&gt;&lt;/Lines&gt;
+          &lt;Orders&gt;&lt;xsl:value-of select="string-join(distinct-values(current-group()/../OrderID), ' ')"/&gt;&lt;/Orders&gt;
+          &lt;TotalQuantity&gt;&lt;xsl:value-of select="$qty"/&gt;&lt;/TotalQuantity&gt;
+          &lt;TotalValue currency="INR"&gt;&lt;xsl:value-of select="format-number($value, '0.00')"/&gt;&lt;/TotalValue&gt;
+          &lt;AvgPrice&gt;&lt;xsl:value-of select="format-number($value div $qty, '0.00')"/&gt;&lt;/AvgPrice&gt;
+        &lt;/Group&gt;
+      &lt;/xsl:for-each-group&gt;
+      &lt;GrandTotal currency="INR"&gt;
+        &lt;xsl:value-of select="format-number(sum(Order/Item/abc:lineValue(.)), '0.00')"/&gt;
+      &lt;/GrandTotal&gt;
+    &lt;/MaterialPlantSummary&gt;
+  &lt;/xsl:template&gt;
+
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>Part</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>xmlns:abc=...</code> and <code>exclude-result-prefixes="xs abc"</code></td><td>Our own function namespace; excluded so it does not appear in the output.</td></tr>
+        <tr><td><code>xsl:param name="SAP_MessageProcessingLogID"</code></td><td>Reads the MPL ID header CPI sets on each message. Default empty string so the stylesheet also runs locally.</td></tr>
+        <tr><td><code>xsl:param name="ABC_RunDate" select="string(current-date())"</code></td><td>Reads the property; if absent, falls back to today's date. Note: <code>current-date()</code> gives a date with timezone, for example <code>2026-12-02Z</code>, another reason to pass the property.</td></tr>
+        <tr><td><code>xsl:function name="abc:lineValue"</code></td><td>One place for the business rule "line value = quantity x price, decimal, 2 places". Used for groups and the grand total.</td></tr>
+        <tr><td><code>group-by="Material, Plant" composite="yes"</code></td><td>One group per distinct pair. <code>current-grouping-key()[1]</code> is the material, <code>[2]</code> the plant.</td></tr>
+        <tr><td>Two <code>xsl:sort</code></td><td>Groups ordered by material, then plant.</td></tr>
+        <tr><td><code>sum(current-group()/xs:decimal(Quantity))</code></td><td>Decimal total quantity of the group.</td></tr>
+        <tr><td><code>distinct-values(current-group()/../OrderID)</code></td><td>Which orders contributed, each once.</td></tr>
+        <tr><td><code>xsl:if test="$SAP_MessageProcessingLogID != ''"</code> plus <code>xsl:attribute</code></td><td>Adds the attribute only when the header is present.</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps" start="3">
+      <li><strong>Run it locally</strong> pass the property and header as parameters:</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>PowerShell · run the grouping stylesheet</span></div><pre><code>$SAXON = 'C:\tools\saxon\saxon-he-12.5.jar;C:\tools\saxon\lib\*'
+java -cp $SAXON net.sf.saxon.Transform `
+  -s:test\orders_batch.xml `
+  -xsl:mapping\ABC_GroupByMaterialPlant.xsl `
+  -o:test\out_summary.xml `
+  ABC_RunDate=2026-12-02 SAP_MessageProcessingLogID=AGlTest123</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · expected test/out_summary.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;MaterialPlantSummary runDate="2026-12-02" mplId="AGlTest123"&gt;
+   &lt;Group&gt;
+      &lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;Plant&gt;1000&lt;/Plant&gt;
+      &lt;Lines&gt;2&lt;/Lines&gt;
+      &lt;Orders&gt;4500000101 4500000104&lt;/Orders&gt;
+      &lt;TotalQuantity&gt;5&lt;/TotalQuantity&gt;
+      &lt;TotalValue currency="INR"&gt;73500.00&lt;/TotalValue&gt;
+      &lt;AvgPrice&gt;14700.00&lt;/AvgPrice&gt;
+   &lt;/Group&gt;
+   &lt;Group&gt;
+      &lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;Plant&gt;2000&lt;/Plant&gt;
+      &lt;Lines&gt;1&lt;/Lines&gt;
+      &lt;Orders&gt;4500000103&lt;/Orders&gt;
+      &lt;TotalQuantity&gt;1&lt;/TotalQuantity&gt;
+      &lt;TotalValue currency="INR"&gt;15000.00&lt;/TotalValue&gt;
+      &lt;AvgPrice&gt;15000.00&lt;/AvgPrice&gt;
+   &lt;/Group&gt;
+   &lt;Group&gt;
+      &lt;Material&gt;PACK01&lt;/Material&gt;
+      &lt;Plant&gt;2000&lt;/Plant&gt;
+      &lt;Lines&gt;2&lt;/Lines&gt;
+      &lt;Orders&gt;4500000101 4500000103&lt;/Orders&gt;
+      &lt;TotalQuantity&gt;160&lt;/TotalQuantity&gt;
+      &lt;TotalValue currency="INR"&gt;2000.00&lt;/TotalValue&gt;
+      &lt;AvgPrice&gt;12.50&lt;/AvgPrice&gt;
+   &lt;/Group&gt;
+   &lt;Group&gt;
+      &lt;Material&gt;RAW001&lt;/Material&gt;
+      &lt;Plant&gt;1000&lt;/Plant&gt;
+      &lt;Lines&gt;3&lt;/Lines&gt;
+      &lt;Orders&gt;4500000101 4500000103 4500000104&lt;/Orders&gt;
+      &lt;TotalQuantity&gt;85&lt;/TotalQuantity&gt;
+      &lt;TotalValue currency="INR"&gt;72350.00&lt;/TotalValue&gt;
+      &lt;AvgPrice&gt;851.18&lt;/AvgPrice&gt;
+   &lt;/Group&gt;
+   &lt;GrandTotal currency="INR"&gt;162850.00&lt;/GrandTotal&gt;
+&lt;/MaterialPlantSummary&gt;</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>Four groups in material order, RAW001 with 3 lines and value 72350.00 (matches your hand calculation), grand total 162850.00. Average price 851.18 is 72350 / 85 formatted to two decimals.</div>
+
+    <h3>Part C: Build the summary iFlow</h3>
+    <ol class="steps" start="4">
+      <li><strong>Open the package</strong> <span class="path">Design → Integrations and APIs → ABC_Order_Integration</span>, <strong>Edit</strong>.</li>
+      <li><strong>Create the iFlow</strong> <span class="path">Artifacts → Add → Integration Flow</span>, name <code>ABC_S4_to_CPI_MaterialPlantSummary</code>, description <code>Advanced XSLT lab: grouping (Topic 20)</code>. <strong>OK</strong>, open, <strong>Edit</strong>.</li>
+      <li><strong>Sender</strong> Rename the sender to <code>S4HANA</code> (simulated by curl), connect with <strong>HTTPS</strong>, <strong>Address</strong> <code>/abc/order/summary</code>, CSRF Protected unchecked for the lab.</li>
+      <li><strong>Content Modifier "Run context"</strong> After Start. On <strong>Exchange Property</strong> add: <code>ABC_RunDate</code>, Source Type <code>Expression</code>, Source Value <code>${date:now:yyyy-MM-dd}</code>, Data Type <code>java.lang.String</code>.</li>
+      <li><strong>XSLT Mapping step</strong> <span class="path">Mapping → XSLT Mapping</span> after the Content Modifier. Name <code>Group by material and plant</code>.</li>
+      <li><strong>Assign the stylesheet</strong> On <strong>Processing</strong>, Mapping Source <code>Integration Flow</code>. Next to <strong>Resource</strong> click <strong>Select</strong>, then use the upload option (label may differ by release) and choose <code>mapping/ABC_GroupByMaterialPlant.xsl</code> from your disk. <strong>Output Format</strong> <code>Bytes</code>.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>The resource name appears in the field and on the iFlow's <strong>References</strong> tab. Clicking the name opens the XSLT in the built-in editor; do not edit there, edit in Git and re-upload.</div>
+    <ol class="steps" start="10">
+      <li><strong>Reply Content-Type</strong> Optional Content Modifier with header <code>Content-Type</code> = <code>application/xml</code>. Connect to End.</li>
+      <li><strong>Save and deploy</strong> <strong>Save</strong>, <strong>Deploy</strong>, confirm.</li>
+      <li><strong>Check status</strong> <span class="path">Monitor → Integrations and APIs → Manage Integration Content</span>: wait for <strong>Started</strong>; copy the endpoint ending in <code>/http/abc/order/summary</code>. Set Log Level to <strong>Trace</strong>.</li>
+      <li><strong>Call it</strong> with the batch file:</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · call the summary iFlow</span></div><pre><code>RT='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com'
+TOKEN=$(curl -s -X POST "$TOKEN_URL" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)
+
+curl -i -X POST "$RT/http/abc/order/summary" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" \
+  --data-binary @test/orders_batch.xml</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>HTTP 200 and the summary XML as in Part B, but <code>runDate</code> is today's tenant date and <code>mplId</code> carries the real message ID. Search that ID in <span class="path">Monitor Message Processing</span>: it is the same message. If <code>mplId</code> is missing, the header is not visible to the stylesheet in your release; the output stays valid because of the <code>xsl:if</code>.</div>
+
+    <h3>Part D: Build a CSV from XML</h3>
+    <p>The XML to CSV converter (Topic 10) only handles flat records and simple quoting. XSLT with <code>method="text"</code> gives full control: header line, column order, number formats, quoting according to RFC 4180 (wrap in quotes when the value contains the delimiter, a quote or a line break, and double any quote inside).</p>
+    <ol class="steps" start="14">
+      <li><strong>Create the CSV test input</strong> <code>test/order_csv.xml</code>. It deliberately contains a comma and quotes in descriptions and items out of line order.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · test/order_csv.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000105&lt;/OrderID&gt;
+    &lt;OrderDate&gt;2026-12-01&lt;/OrderDate&gt;
+    &lt;Item lineNo="20"&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Description&gt;Steel Sheet, 2 mm&lt;/Description&gt;&lt;Plant&gt;1000&lt;/Plant&gt;&lt;Quantity&gt;50&lt;/Quantity&gt;&lt;Price&gt;850&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item lineNo="10"&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Description&gt;Steel Cabinet "Pro"&lt;/Description&gt;&lt;Plant&gt;1000&lt;/Plant&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item lineNo="30"&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Description&gt;Carton Box&lt;/Description&gt;&lt;Plant&gt;2000&lt;/Plant&gt;&lt;Quantity&gt;100&lt;/Quantity&gt;&lt;Price&gt;12.5&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <ol class="steps" start="15">
+      <li><strong>Create the stylesheet</strong> <code>mapping/ABC_Orders_to_CSV.xsl</code>:</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XSLT 3.0 · mapping/ABC_Orders_to_CSV.xsl</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="3.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:abc="http://abc-manufacturing.example.com/xslt/functions"
+    exclude-result-prefixes="xs abc"&gt;
+
+  &lt;xsl:output method="text" encoding="UTF-8"/&gt;
+
+  &lt;xsl:param name="ABC_Delimiter" select="','"/&gt;
+  &lt;xsl:variable name="NL" select="'&amp;#10;'"/&gt;
+
+  &lt;!-- Quote a value when it contains the delimiter, a quote or a line break (RFC 4180 style) --&gt;
+  &lt;xsl:function name="abc:csv" as="xs:string"&gt;
+    &lt;xsl:param name="v" as="xs:string?"/&gt;
+    &lt;xsl:variable name="s" select="string($v)"/&gt;
+    &lt;xsl:sequence select="if (contains($s, $ABC_Delimiter) or contains($s, '&amp;quot;') or contains($s, $NL))
+                          then concat('&amp;quot;', replace($s, '&amp;quot;', '&amp;quot;&amp;quot;'), '&amp;quot;')
+                          else $s"/&gt;
+  &lt;/xsl:function&gt;
+
+  &lt;xsl:template match="/"&gt;
+    &lt;xsl:value-of select="string-join(('OrderID','OrderDate','LineNo','Material','Description','Plant','Quantity','Price','LineValue'), $ABC_Delimiter)"/&gt;
+    &lt;xsl:value-of select="$NL"/&gt;
+    &lt;xsl:for-each select="Orders/Order/Item"&gt;
+      &lt;xsl:sort select="../OrderID"/&gt;
+      &lt;xsl:sort select="xs:integer(@lineNo)"/&gt;
+      &lt;xsl:value-of select="string-join((
+          abc:csv(../OrderID),
+          format-date(xs:date(../OrderDate), '[Y0001][M01][D01]'),
+          abc:csv(@lineNo),
+          abc:csv(Material),
+          abc:csv(Description),
+          abc:csv(Plant),
+          abc:csv(Quantity),
+          format-number(xs:decimal(Price), '0.00'),
+          format-number(xs:decimal(Quantity) * xs:decimal(Price), '0.00')
+        ), $ABC_Delimiter)"/&gt;
+      &lt;xsl:value-of select="$NL"/&gt;
+    &lt;/xsl:for-each&gt;
+  &lt;/xsl:template&gt;
+
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>Part</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>method="text"</code></td><td>Only text is written: no XML declaration, no tags.</td></tr>
+        <tr><td><code>$NL</code> = <code>&amp;#10;</code></td><td>Line feed character. Use <code>&amp;#13;&amp;#10;</code> if the partner needs Windows line breaks.</td></tr>
+        <tr><td><code>abc:csv()</code></td><td>Quotes a value only when needed, doubling embedded quotes: <code>Steel Cabinet "Pro"</code> becomes <code>"Steel Cabinet ""Pro"""</code>.</td></tr>
+        <tr><td><code>string-join((...), $ABC_Delimiter)</code></td><td>Builds one line from a sequence of columns; no trailing delimiter problems.</td></tr>
+        <tr><td><code>xsl:sort select="xs:integer(@lineNo)"</code></td><td>Numeric sort of line numbers (10, 20, 30, not 10, 100, 20).</td></tr>
+        <tr><td><code>format-date(..., '[Y0001][M01][D01]')</code></td><td>Partner date format <code>20261201</code>.</td></tr>
+        <tr><td><code>format-number(xs:decimal(Price), '0.00')</code></td><td>Always two decimals: <code>12.5</code> becomes <code>12.50</code>.</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps" start="16">
+      <li><strong>Run locally</strong> with comma and with semicolon:</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · run the CSV stylesheet</span></div><pre><code>java -cp "$SAXON" net.sf.saxon.Transform -s:test/order_csv.xml -xsl:mapping/ABC_Orders_to_CSV.xsl -o:test/out.csv
+
+# semicolon variant (quote the parameter so the shell keeps the ;)
+java -cp "$SAXON" net.sf.saxon.Transform -s:test/order_csv.xml -xsl:mapping/ABC_Orders_to_CSV.xsl -o:test/out_semi.csv 'ABC_Delimiter=;'</code></pre></div>
+    <div class="code"><div class="code-head"><span>CSV · expected test/out.csv</span></div><pre><code>OrderID,OrderDate,LineNo,Material,Description,Plant,Quantity,Price,LineValue
+4500000105,20261201,10,FG100,"Steel Cabinet ""Pro""",1000,2,15000.00,30000.00
+4500000105,20261201,20,RAW001,"Steel Sheet, 2 mm",1000,50,850.00,42500.00
+4500000105,20261201,30,PACK01,Carton Box,2000,100,12.50,1250.00</code></pre></div>
+    <div class="code"><div class="code-head"><span>CSV · expected test/out_semi.csv</span></div><pre><code>OrderID;OrderDate;LineNo;Material;Description;Plant;Quantity;Price;LineValue
+4500000105;20261201;10;FG100;"Steel Cabinet ""Pro""";1000;2;15000.00;30000.00
+4500000105;20261201;20;RAW001;Steel Sheet, 2 mm;1000;50;850.00;42500.00
+4500000105;20261201;30;PACK01;Carton Box;2000;100;12.50;1250.00</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>Lines sorted 10, 20, 30 although the input had 20, 10, 30. With the semicolon delimiter "Steel Sheet, 2 mm" is no longer quoted, because the comma is not special any more. Open both files in LibreOffice Calc to confirm the columns line up.</div>
+    <ol class="steps" start="17">
+      <li><strong>Create the CSV iFlow</strong> In the same package add <code>ABC_S4_to_CPI_OrderCSV</code>, HTTPS sender address <code>/abc/order/csv</code>.</li>
+      <li><strong>Content Modifier</strong> Exchange Property <code>ABC_Delimiter</code>, Source Type <code>Constant</code>, value <code>;</code> (later externalize it per partner).</li>
+      <li><strong>XSLT Mapping</strong> Upload <code>ABC_Orders_to_CSV.xsl</code>, Output Format <code>Bytes</code>.</li>
+      <li><strong>Content-Type</strong> Content Modifier header <code>Content-Type</code> = <code>text/csv; charset=UTF-8</code>. Save, deploy, wait for Started.</li>
+      <li><strong>Call it</strong>:</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · call the CSV iFlow and save the file</span></div><pre><code>curl -s -X POST "$RT/http/abc/order/csv" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" \
+  --data-binary @test/order_csv.xml -o from_cpi.csv
+
+diff from_cpi.csv test/out_semi.csv &amp;&amp; echo "CPI output equals local output"</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>The file from CPI is identical to your local semicolon output. This "diff against local" habit catches environment differences (processor version, parameter names) immediately.</div>
+    <ol class="steps" start="22">
+      <li><strong>Commit</strong> both stylesheets and expected outputs to Git: <code>git add mapping test &amp;&amp; git commit -m "Topic 20 labs"</code>.</li>
+    </ol>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 Sorting</h3>
+    <div class="code"><div class="code-head"><span>XSLT 3.0 · sort examples on orders_batch.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="3.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    exclude-result-prefixes="xs"&gt;
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+  &lt;xsl:template match="/Orders"&gt;
+    &lt;Sorted&gt;
+      &lt;!-- 1. Highest line value first (numeric, descending) --&gt;
+      &lt;ByValue&gt;
+        &lt;xsl:for-each select="Order/Item"&gt;
+          &lt;xsl:sort select="xs:decimal(Quantity) * xs:decimal(Price)" order="descending"/&gt;
+          &lt;Item order="{../OrderID}" material="{Material}"
+                value="{xs:decimal(Quantity) * xs:decimal(Price)}"/&gt;
+        &lt;/xsl:for-each&gt;
+      &lt;/ByValue&gt;
+      &lt;!-- 2. Material A-Z, then plant, then quantity numeric --&gt;
+      &lt;ByMaterial&gt;
+        &lt;xsl:apply-templates select="Order/Item"&gt;
+          &lt;xsl:sort select="Material"/&gt;
+          &lt;xsl:sort select="Plant"/&gt;
+          &lt;xsl:sort select="Quantity" data-type="number"/&gt;
+        &lt;/xsl:apply-templates&gt;
+      &lt;/ByMaterial&gt;
+      &lt;!-- 3. Text vs number: the classic trap --&gt;
+      &lt;TextSort&gt;&lt;xsl:for-each select="('100','20','3')"&gt;&lt;xsl:sort select="."/&gt;&lt;v&gt;&lt;xsl:value-of select="."/&gt;&lt;/v&gt;&lt;/xsl:for-each&gt;&lt;/TextSort&gt;
+      &lt;NumberSort&gt;&lt;xsl:for-each select="('100','20','3')"&gt;&lt;xsl:sort select="." data-type="number"/&gt;&lt;v&gt;&lt;xsl:value-of select="."/&gt;&lt;/v&gt;&lt;/xsl:for-each&gt;&lt;/NumberSort&gt;
+    &lt;/Sorted&gt;
+  &lt;/xsl:template&gt;
+  &lt;xsl:template match="Item"&gt;
+    &lt;Item material="{Material}" plant="{Plant}" qty="{Quantity}"/&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · output</span></div><pre><code>&lt;Sorted&gt;
+   &lt;ByValue&gt;
+      &lt;Item order="4500000104" material="FG100" value="43500"/&gt;
+      &lt;Item order="4500000101" material="RAW001" value="42500"/&gt;
+      &lt;Item order="4500000101" material="FG100" value="30000"/&gt;
+      &lt;Item order="4500000103" material="RAW001" value="21250"/&gt;
+      &lt;Item order="4500000103" material="FG100" value="15000"/&gt;
+      &lt;Item order="4500000104" material="RAW001" value="8600"/&gt;
+      &lt;Item order="4500000101" material="PACK01" value="1250"/&gt;
+      &lt;Item order="4500000103" material="PACK01" value="750"/&gt;
+   &lt;/ByValue&gt;
+   &lt;ByMaterial&gt;
+      &lt;Item material="FG100" plant="1000" qty="2"/&gt;
+      &lt;Item material="FG100" plant="1000" qty="3"/&gt;
+      &lt;Item material="FG100" plant="2000" qty="1"/&gt;
+      &lt;Item material="PACK01" plant="2000" qty="60"/&gt;
+      &lt;Item material="PACK01" plant="2000" qty="100"/&gt;
+      &lt;Item material="RAW001" plant="1000" qty="10"/&gt;
+      &lt;Item material="RAW001" plant="1000" qty="25"/&gt;
+      &lt;Item material="RAW001" plant="1000" qty="50"/&gt;
+   &lt;/ByMaterial&gt;
+   &lt;TextSort&gt;&lt;v&gt;100&lt;/v&gt;&lt;v&gt;20&lt;/v&gt;&lt;v&gt;3&lt;/v&gt;&lt;/TextSort&gt;
+   &lt;NumberSort&gt;&lt;v&gt;3&lt;/v&gt;&lt;v&gt;20&lt;/v&gt;&lt;v&gt;100&lt;/v&gt;&lt;/NumberSort&gt;
+&lt;/Sorted&gt;</code></pre></div>
+    <ul>
+      <li>When the sort key is a computed decimal (<code>xs:decimal(Quantity) * xs:decimal(Price)</code>) it sorts numerically automatically: the value is typed.</li>
+      <li>When the key is an untyped element (<code>Quantity</code>) it sorts as text unless you add <code>data-type="number"</code> or cast: <code>select="xs:decimal(Quantity)"</code>.</li>
+      <li>Sorting is stable in Saxon by default: equal keys keep input order.</li>
+    </ul>
+
+    <h3>5.2 Grouping: the four flavours</h3>
+    <table>
+      <thead><tr><th>Attribute</th><th>Groups</th><th>Typical CPI use</th></tr></thead>
+      <tbody>
+        <tr><td><code>group-by</code></td><td>All items with equal key, anywhere</td><td>Totals per material, per plant, per customer</td></tr>
+        <tr><td><code>group-adjacent</code></td><td>Runs of consecutive items with equal key</td><td>Flat files where records of the same type follow each other; detecting sequence breaks</td></tr>
+        <tr><td><code>group-starting-with</code></td><td>A new group at each item matching a pattern</td><td>Flat header/item files converted from CSV or fixed length (H line then I lines)</td></tr>
+        <tr><td><code>group-ending-with</code></td><td>A group closes at each item matching a pattern</td><td>Files with trailer records (T line closes a block)</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>XML · test/lines.xml (flat lines, e.g. after a CSV to XML converter)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Lines&gt;
+  &lt;Line type="H"&gt;4500000101&lt;/Line&gt;
+  &lt;Line type="I"&gt;FG100&lt;/Line&gt;
+  &lt;Line type="I"&gt;RAW001&lt;/Line&gt;
+  &lt;Line type="H"&gt;4500000103&lt;/Line&gt;
+  &lt;Line type="I"&gt;PACK01&lt;/Line&gt;
+&lt;/Lines&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XSLT 3.0 · group-starting-with: rebuild the hierarchy</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"&gt;
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+  &lt;xsl:template match="/Lines"&gt;
+    &lt;Orders&gt;
+      &lt;xsl:for-each-group select="Line" group-starting-with="Line[@type='H']"&gt;
+        &lt;Order id="{current-group()[1]}"&gt;
+          &lt;xsl:for-each select="current-group()[position() gt 1]"&gt;
+            &lt;Material&gt;&lt;xsl:value-of select="."/&gt;&lt;/Material&gt;
+          &lt;/xsl:for-each&gt;
+        &lt;/Order&gt;
+      &lt;/xsl:for-each-group&gt;
+    &lt;/Orders&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · output</span></div><pre><code>&lt;Orders&gt;
+   &lt;Order id="4500000101"&gt;
+      &lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;Material&gt;RAW001&lt;/Material&gt;
+   &lt;/Order&gt;
+   &lt;Order id="4500000103"&gt;
+      &lt;Material&gt;PACK01&lt;/Material&gt;
+   &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XSLT 3.0 · group-adjacent: count runs of the same type</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"&gt;
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+  &lt;xsl:template match="/Lines"&gt;
+    &lt;Runs&gt;
+      &lt;xsl:for-each-group select="Line" group-adjacent="@type"&gt;
+        &lt;Run type="{current-grouping-key()}" count="{count(current-group())}"/&gt;
+      &lt;/xsl:for-each-group&gt;
+    &lt;/Runs&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · output</span></div><pre><code>&lt;Runs&gt;
+   &lt;Run type="H" count="1"/&gt;
+   &lt;Run type="I" count="2"/&gt;
+   &lt;Run type="H" count="1"/&gt;
+   &lt;Run type="I" count="1"/&gt;
+&lt;/Runs&gt;</code></pre></div>
+    <p>With <code>group-by="@type"</code> instead, you would get only two groups (H with 2, I with 3), because group-by ignores position.</p>
+
+    <h3>5.3 Composite keys in XSLT 2.0</h3>
+    <p><code>composite="yes"</code> is XSLT 3.0. In a 2.0 stylesheet, join the values into one string key and split it again for output:</p>
+    <div class="code"><div class="code-head"><span>XSLT 2.0 · composite key via concat</span></div><pre><code>&lt;xsl:for-each-group select="Order/Item" group-by="concat(Material, '|', Plant)"&gt;
+  &lt;Group&gt;
+    &lt;Material&gt;&lt;xsl:value-of select="Material"/&gt;&lt;/Material&gt;   &lt;!-- context = first item of the group --&gt;
+    &lt;Plant&gt;&lt;xsl:value-of select="Plant"/&gt;&lt;/Plant&gt;
+    &lt;TotalQuantity&gt;&lt;xsl:value-of select="sum(current-group()/Quantity)"/&gt;&lt;/TotalQuantity&gt;
+  &lt;/Group&gt;
+&lt;/xsl:for-each-group&gt;</code></pre></div>
+    <p>Inside <code>xsl:for-each-group</code> the context item is the <em>first</em> item of the current group, so <code>Material</code> reads the group's material directly. Choose a separator that cannot occur in the data.</p>
+
+    <h3>5.4 Muenchian grouping (XSLT 1.0) for comparison</h3>
+    <p>You will meet this in stylesheets migrated from SAP PI or older systems. It works in every XSLT processor, including <code>xsltproc</code>.</p>
+    <div class="code"><div class="code-head"><span>XSLT 1.0 · Muenchian grouping by material and plant</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"&gt;
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+
+  &lt;!-- 1. Index every Item by its composite key --&gt;
+  &lt;xsl:key name="kMatPlant" match="Item" use="concat(Material, '|', Plant)"/&gt;
+
+  &lt;xsl:template match="/Orders"&gt;
+    &lt;MaterialPlantSummary&gt;
+      &lt;!-- 2. Keep only the FIRST Item of each key: the Muenchian trick --&gt;
+      &lt;xsl:for-each select="Order/Item[generate-id() =
+                            generate-id(key('kMatPlant', concat(Material, '|', Plant))[1])]"&gt;
+        &lt;xsl:sort select="Material"/&gt;
+        &lt;xsl:sort select="Plant"/&gt;
+        &lt;xsl:variable name="grp" select="key('kMatPlant', concat(Material, '|', Plant))"/&gt;
+        &lt;Group&gt;
+          &lt;Material&gt;&lt;xsl:value-of select="Material"/&gt;&lt;/Material&gt;
+          &lt;Plant&gt;&lt;xsl:value-of select="Plant"/&gt;&lt;/Plant&gt;
+          &lt;Lines&gt;&lt;xsl:value-of select="count($grp)"/&gt;&lt;/Lines&gt;
+          &lt;TotalQuantity&gt;&lt;xsl:value-of select="sum($grp/Quantity)"/&gt;&lt;/TotalQuantity&gt;
+        &lt;/Group&gt;
+      &lt;/xsl:for-each&gt;
+    &lt;/MaterialPlantSummary&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · output (same groups as Lab 1, without value totals)</span></div><pre><code>&lt;MaterialPlantSummary&gt;
+   &lt;Group&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Plant&gt;1000&lt;/Plant&gt;&lt;Lines&gt;2&lt;/Lines&gt;&lt;TotalQuantity&gt;5&lt;/TotalQuantity&gt;&lt;/Group&gt;
+   &lt;Group&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Plant&gt;2000&lt;/Plant&gt;&lt;Lines&gt;1&lt;/Lines&gt;&lt;TotalQuantity&gt;1&lt;/TotalQuantity&gt;&lt;/Group&gt;
+   &lt;Group&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Plant&gt;2000&lt;/Plant&gt;&lt;Lines&gt;2&lt;/Lines&gt;&lt;TotalQuantity&gt;160&lt;/TotalQuantity&gt;&lt;/Group&gt;
+   &lt;Group&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Plant&gt;1000&lt;/Plant&gt;&lt;Lines&gt;3&lt;/Lines&gt;&lt;TotalQuantity&gt;85&lt;/TotalQuantity&gt;&lt;/Group&gt;
+&lt;/MaterialPlantSummary&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>Step</th><th>What happens</th></tr></thead>
+      <tbody>
+        <tr><td><code>xsl:key ... use="concat(Material, '|', Plant)"</code></td><td>Builds an index: key value to list of Items.</td></tr>
+        <tr><td><code>Item[generate-id() = generate-id(key(...)[1])]</code></td><td>Keeps an Item only if it is the first one in its key's list: one representative per group.</td></tr>
+        <tr><td><code>key('kMatPlant', ...)</code> inside the loop</td><td>Fetches all members of the group for count and sum.</td></tr>
+        <tr><td>Line value totals</td><td>Hard in 1.0: <code>sum()</code> cannot multiply per item. You need a recursive template or an extension. That alone is a strong reason to use 2.0/3.0.</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · run the 1.0 version with xsltproc (libxml2) or Saxon</span></div><pre><code>xsltproc mapping/ABC_Group_Muenchian.xsl test/orders_batch.xml
+java -cp "$SAXON" net.sf.saxon.Transform -s:test/orders_batch.xml -xsl:mapping/ABC_Group_Muenchian.xsl</code></pre></div>
+
+    <h3>5.5 Conditions, calculations, dates, variables and named templates</h3>
+    <div class="code"><div class="code-head"><span>XSLT 3.0 · mapping/ABC_Calculations.xsl</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="3.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    exclude-result-prefixes="xs"&gt;
+
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+
+  &lt;xsl:param name="ABC_PriorityThreshold" select="'50000'"/&gt;
+
+  &lt;xsl:template match="/Orders/Order"&gt;
+    &lt;xsl:variable name="total" select="sum(Item/(xs:decimal(Quantity) * xs:decimal(Price)))"/&gt;
+    &lt;xsl:variable name="prio"&gt;
+      &lt;xsl:choose&gt;
+        &lt;xsl:when test="$total ge xs:decimal($ABC_PriorityThreshold) * 2"&gt;HIGH&lt;/xsl:when&gt;
+        &lt;xsl:when test="$total ge xs:decimal($ABC_PriorityThreshold)"&gt;MEDIUM&lt;/xsl:when&gt;
+        &lt;xsl:otherwise&gt;LOW&lt;/xsl:otherwise&gt;
+      &lt;/xsl:choose&gt;
+    &lt;/xsl:variable&gt;
+    &lt;Order id="{OrderID}" priority="{$prio}"&gt;
+      &lt;Total&gt;&lt;xsl:value-of select="format-number($total, '#,##0.00')"/&gt;&lt;/Total&gt;
+      &lt;DueDate&gt;&lt;xsl:value-of select="xs:date(OrderDate) + xs:dayTimeDuration('P30D')"/&gt;&lt;/DueDate&gt;
+      &lt;DueDateText&gt;&lt;xsl:value-of select="format-date(xs:date(OrderDate) + xs:dayTimeDuration('P30D'), '[D1] [MNn] [Y0001]')"/&gt;&lt;/DueDateText&gt;
+      &lt;Weekday&gt;&lt;xsl:value-of select="format-date(xs:date(OrderDate), '[FNn]')"/&gt;&lt;/Weekday&gt;
+      &lt;Rounded&gt;&lt;xsl:value-of select="round(2.5), round(-2.5), round-half-to-even(2.5), round-half-to-even(12.345, 2), floor(7.9), ceiling(7.1)"/&gt;&lt;/Rounded&gt;
+      &lt;Float&gt;&lt;xsl:value-of select="0.1 + 0.2"/&gt; vs &lt;xsl:value-of select="xs:double(0.1) + xs:double(0.2)"/&gt;&lt;/Float&gt;
+      &lt;xsl:call-template name="padLeft"&gt;
+        &lt;xsl:with-param name="value" select="string(OrderID)"/&gt;
+        &lt;xsl:with-param name="width" select="12"/&gt;
+      &lt;/xsl:call-template&gt;
+      &lt;xsl:if test="Country = 'IN'"&gt;&lt;Domestic/&gt;&lt;/xsl:if&gt;
+      &lt;Now&gt;&lt;xsl:value-of select="format-dateTime(xs:dateTime('2026-12-02T09:05:00Z'), '[Y0001]-[M01]-[D01]T[H01]:[m01]:[s01]')"/&gt;&lt;/Now&gt;
+    &lt;/Order&gt;
+  &lt;/xsl:template&gt;
+
+  &lt;xsl:template name="padLeft"&gt;
+    &lt;xsl:param name="value" as="xs:string"/&gt;
+    &lt;xsl:param name="width" as="xs:integer"/&gt;
+    &lt;PaddedID&gt;
+      &lt;xsl:value-of select="substring(concat(string-join(for $i in 1 to $width return '0', ''), $value), string-length($value) + 1)"/&gt;
+    &lt;/PaddedID&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · output for order 4500000101 (test/order_IN.xml from Topic 19)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Order id="4500000101" priority="MEDIUM"&gt;
+   &lt;Total&gt;73,750.00&lt;/Total&gt;
+   &lt;DueDate&gt;2026-12-28&lt;/DueDate&gt;
+   &lt;DueDateText&gt;28 December 2026&lt;/DueDateText&gt;
+   &lt;Weekday&gt;Saturday&lt;/Weekday&gt;
+   &lt;Rounded&gt;3 -2 2 12.34 7 8&lt;/Rounded&gt;
+   &lt;Float&gt;0.3 vs 0.30000000000000004&lt;/Float&gt;
+   &lt;PaddedID&gt;004500000101&lt;/PaddedID&gt;
+   &lt;Domestic/&gt;
+   &lt;Now&gt;2026-12-02T09:05:00&lt;/Now&gt;
+&lt;/Order&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>Expression</th><th>Result</th><th>Lesson</th></tr></thead>
+      <tbody>
+        <tr><td><code>xsl:choose</code> on <code>$total</code></td><td><code>MEDIUM</code> (73,750 is at least 50,000 but below 100,000)</td><td>First matching <code>when</code> wins, so test the highest threshold first</td></tr>
+        <tr><td><code>round(2.5)</code>, <code>round(-2.5)</code></td><td><code>3</code>, <code>-2</code></td><td><code>round</code> rounds half towards positive infinity</td></tr>
+        <tr><td><code>round-half-to-even(2.5)</code></td><td><code>2</code></td><td>Banker's rounding; some finance rules require it</td></tr>
+        <tr><td><code>round-half-to-even(12.345, 2)</code></td><td><code>12.34</code></td><td>Rounding with precision (2.0+). <code>round(x, 2)</code> with precision is 3.0</td></tr>
+        <tr><td><code>floor(7.9)</code>, <code>ceiling(7.1)</code></td><td><code>7</code>, <code>8</code></td><td>Down / up</td></tr>
+        <tr><td><code>0.1 + 0.2</code></td><td><code>0.3</code></td><td>Numeric literals with a dot are <code>xs:decimal</code> in XPath 2.0+: exact</td></tr>
+        <tr><td><code>xs:double(0.1) + xs:double(0.2)</code></td><td><code>0.30000000000000004</code></td><td>Doubles are binary floating point. Untyped element values in arithmetic become doubles: cast money to <code>xs:decimal</code></td></tr>
+        <tr><td><code>format-number($total, '#,##0.00')</code></td><td><code>73,750.00</code></td><td><code>#</code> optional digit, <code>0</code> mandatory digit, <code>,</code> grouping</td></tr>
+        <tr><td><code>xs:date(OrderDate) + xs:dayTimeDuration('P30D')</code></td><td><code>2026-12-28</code></td><td>Payment due date in 30 days</td></tr>
+        <tr><td><code>format-date(..., '[D1] [MNn] [Y0001]')</code></td><td><code>28 December 2026</code></td><td><code>MNn</code> = month name, capitalised</td></tr>
+        <tr><td><code>format-date(..., '[FNn]')</code></td><td><code>Saturday</code></td><td>Day of week</td></tr>
+        <tr><td><code>call-template name="padLeft"</code></td><td><code>004500000101</code></td><td>Named template with typed parameters</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Date picture</th><th>Output for 2026-11-28</th></tr></thead>
+      <tbody>
+        <tr><td><code>[Y0001]-[M01]-[D01]</code></td><td><code>2026-11-28</code></td></tr>
+        <tr><td><code>[D01].[M01].[Y0001]</code></td><td><code>28.11.2026</code></td></tr>
+        <tr><td><code>[M01]/[D01]/[Y0001]</code></td><td><code>11/28/2026</code></td></tr>
+        <tr><td><code>[Y0001][M01][D01]</code></td><td><code>20261128</code></td></tr>
+        <tr><td><code>[D1] [MNn,*-3] [Y0001]</code></td><td><code>28 Nov 2026</code></td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Parsing non-ISO dates</span><code>xs:date()</code> only accepts <code>YYYY-MM-DD</code>. For <code>28.11.2026</code> rebuild the ISO string first: <code>xs:date(concat(substring($d,7,4),'-',substring($d,4,2),'-',substring($d,1,2)))</code>, and guard with <code>castable as xs:date</code>.</div>
+
+    <h3>5.6 Variables, parameters, functions, named templates: which one when?</h3>
+    <table>
+      <thead><tr><th>Construct</th><th>Use it for</th><th>Context node inside?</th><th>Returns</th></tr></thead>
+      <tbody>
+        <tr><td><code>xsl:variable</code></td><td>Compute once, reuse (totals, lookup documents)</td><td>n/a</td><td>Any value</td></tr>
+        <tr><td>Top-level <code>xsl:param</code></td><td>Values from CPI headers and properties, or Saxon command line</td><td>n/a</td><td>Any value</td></tr>
+        <tr><td><code>xsl:function</code></td><td>Reusable logic inside XPath (<code>abc:lineValue(.)</code>, <code>abc:csv()</code>)</td><td>No: pass nodes as arguments</td><td>Typed value or nodes</td></tr>
+        <tr><td>Named template</td><td>Reusable output blocks (an address block, padding)</td><td>Yes, inherits the caller's</td><td>Nodes or text into the output</td></tr>
+        <tr><td>Template with mode</td><td>Process the same nodes differently in different places</td><td>Yes</td><td>Output</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.7 Setting headers and properties from XSLT</h3>
+    <div class="code"><div class="code-head"><span>XSLT 2.0 · mapping/ABC_Order_Priority.xsl (runs in CPI)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="2.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:cpi="http://sap.com/it/"
+    exclude-result-prefixes="xs cpi"&gt;
+
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+
+  &lt;!-- Provided by CPI: gives access to the message exchange --&gt;
+  &lt;xsl:param name="exchange"/&gt;
+  &lt;!-- Exchange property set by an earlier Content Modifier --&gt;
+  &lt;xsl:param name="ABC_PriorityThreshold" select="'50000'"/&gt;
+
+  &lt;xsl:template match="/Orders/Order"&gt;
+    &lt;xsl:variable name="total" select="sum(Item/(xs:decimal(Quantity) * xs:decimal(Price)))"/&gt;
+    &lt;xsl:variable name="prio" as="xs:string"&gt;
+      &lt;xsl:choose&gt;
+        &lt;xsl:when test="$total ge 2 * xs:decimal($ABC_PriorityThreshold)"&gt;HIGH&lt;/xsl:when&gt;
+        &lt;xsl:when test="$total ge xs:decimal($ABC_PriorityThreshold)"&gt;MEDIUM&lt;/xsl:when&gt;
+        &lt;xsl:otherwise&gt;LOW&lt;/xsl:otherwise&gt;
+      &lt;/xsl:choose&gt;
+    &lt;/xsl:variable&gt;
+
+    &lt;!-- Write a header and a property back to the exchange (SAP extension) --&gt;
+    &lt;xsl:value-of select="cpi:setHeader($exchange, 'ABC_Priority', $prio)"/&gt;
+    &lt;xsl:value-of select="cpi:setProperty($exchange, 'ABC_OrderTotal', string($total))"/&gt;
+
+    &lt;Order id="{OrderID}" priority="{$prio}" total="{format-number($total, '0.00')}"/&gt;
+  &lt;/xsl:template&gt;
+
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <p>After this step a Router can test <code>${header.ABC_Priority} = 'HIGH'</code>, and a Content Modifier can use <code>${property.ABC_OrderTotal}</code>. Saxon-HE does not know <code>cpi:setHeader</code>, so compiling this file locally gives <code>XPST0017 Cannot find a 3-argument function named Q{http://sap.com/it/}setHeader()</code>. Solution: a local-only wrapper that declares stub functions and includes the real stylesheet.</p>
+    <div class="code"><div class="code-head"><span>XSLT 2.0 · test/LOCAL_cpi_stub.xsl (never upload)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;!-- LOCAL TESTING ONLY. Never upload to CPI. Declares dummy cpi:setHeader/setProperty
+     so Saxon-HE can compile stylesheets that use the SAP extension. --&gt;
+&lt;xsl:stylesheet version="2.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:cpi="http://sap.com/it/"
+    exclude-result-prefixes="cpi"&gt;
+
+  &lt;xsl:include href="../mapping/ABC_Order_Priority.xsl"/&gt;
+
+  &lt;xsl:function name="cpi:setHeader"&gt;
+    &lt;xsl:param name="exchange"/&gt;
+    &lt;xsl:param name="name"/&gt;
+    &lt;xsl:param name="value"/&gt;
+    &lt;xsl:message select="concat('[stub] setHeader ', $name, ' = ', $value)"/&gt;
+  &lt;/xsl:function&gt;
+
+  &lt;xsl:function name="cpi:setProperty"&gt;
+    &lt;xsl:param name="exchange"/&gt;
+    &lt;xsl:param name="name"/&gt;
+    &lt;xsl:param name="value"/&gt;
+    &lt;xsl:message select="concat('[stub] setProperty ', $name, ' = ', $value)"/&gt;
+  &lt;/xsl:function&gt;
+
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · test the priority logic locally through the stub</span></div><pre><code>java -cp "$SAXON" net.sf.saxon.Transform -s:test/order_IN.xml -xsl:test/LOCAL_cpi_stub.xsl
+# [stub] setHeader ABC_Priority = MEDIUM
+# [stub] setProperty ABC_OrderTotal = 73750
+# &lt;Order id="4500000101" priority="MEDIUM" total="73750.00"/&gt;
+
+java -cp "$SAXON" net.sf.saxon.Transform -s:test/order_IN.xml -xsl:test/LOCAL_cpi_stub.xsl ABC_PriorityThreshold=30000
+# [stub] setHeader ABC_Priority = HIGH
+# ...</code></pre></div>
+    <p>The stub lives in <code>test/</code> and includes the real file via <code>../mapping/</code>; adjust the relative path if your folder layout differs. The deployed stylesheet stays untouched, and the stub is never uploaded.</p>
+
+    <h3>5.8 JSON output with XSLT 3.0</h3>
+    <p>Build the W3C "XML representation of JSON" and serialize it with <code>xml-to-json()</code>. Types are explicit: <code>fn:number</code> gives a JSON number, <code>fn:string</code> a string, <code>fn:boolean</code> true/false, and arrays stay arrays even with one element (a classic problem of the XML to JSON converter).</p>
+    <div class="code"><div class="code-head"><span>XSLT 3.0 · mapping/ABC_Order_to_JSON.xsl</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="3.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:fn="http://www.w3.org/2005/xpath-functions"
+    exclude-result-prefixes="xs fn"&gt;
+
+  &lt;xsl:output method="text" encoding="UTF-8"/&gt;
+
+  &lt;xsl:template match="/"&gt;
+    &lt;!-- 1. Build the W3C "XML representation of JSON" in a variable --&gt;
+    &lt;xsl:variable name="json-xml"&gt;
+      &lt;fn:map&gt;
+        &lt;fn:array key="orders"&gt;
+          &lt;xsl:for-each select="Orders/Order"&gt;
+            &lt;fn:map&gt;
+              &lt;fn:string key="orderId"&gt;&lt;xsl:value-of select="OrderID"/&gt;&lt;/fn:string&gt;
+              &lt;fn:string key="country"&gt;&lt;xsl:value-of select="Country"/&gt;&lt;/fn:string&gt;
+              &lt;fn:number key="itemCount"&gt;&lt;xsl:value-of select="count(Item)"/&gt;&lt;/fn:number&gt;
+              &lt;fn:boolean key="export"&gt;&lt;xsl:value-of select="Country != 'IN'"/&gt;&lt;/fn:boolean&gt;
+              &lt;fn:array key="items"&gt;
+                &lt;xsl:for-each select="Item"&gt;
+                  &lt;fn:map&gt;
+                    &lt;fn:string key="material"&gt;&lt;xsl:value-of select="Material"/&gt;&lt;/fn:string&gt;
+                    &lt;fn:number key="quantity"&gt;&lt;xsl:value-of select="Quantity"/&gt;&lt;/fn:number&gt;
+                  &lt;/fn:map&gt;
+                &lt;/xsl:for-each&gt;
+              &lt;/fn:array&gt;
+            &lt;/fn:map&gt;
+          &lt;/xsl:for-each&gt;
+        &lt;/fn:array&gt;
+      &lt;/fn:map&gt;
+    &lt;/xsl:variable&gt;
+    &lt;!-- 2. Serialize it --&gt;
+    &lt;xsl:value-of select="xml-to-json($json-xml, map{'indent': true()})"/&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · output for test/order_IN.xml (formatted with jq)</span></div><pre><code>{
+  "orders": [
+    {
+      "orderId": "4500000101",
+      "country": "IN",
+      "itemCount": 3,
+      "export": false,
+      "items": [
+        { "material": "FG100", "quantity": 2 },
+        { "material": "RAW001", "quantity": 50 },
+        { "material": "PACK01", "quantity": 100 }
+      ]
+    }
+  ]
+}</code></pre></div>
+    <p>With <code>map{'indent': true()}</code> Saxon indents the JSON in its own layout; drop the option for compact output. Run <code>java -cp "$SAXON" net.sf.saxon.Transform -s:test/order_IN.xml -xsl:mapping/ABC_Order_to_JSON.xsl | jq .</code> to check validity.</p>
+    <table>
+      <thead><tr><th>Use XSLT xml-to-json when</th><th>Do not, use something else, when</th></tr></thead>
+      <tbody>
+        <tr><td>You already transform in XSLT and the JSON shape differs from the XML</td><td>Structure is a 1:1 copy: the XML to JSON converter (Topic 10) is simpler</td></tr>
+        <tr><td>You need exact types (numbers, booleans) and stable arrays</td><td>The input is JSON already: transform JSON in Groovy (Topic 22) or convert to XML first</td></tr>
+        <tr><td>You want local, reproducible tests with Saxon-HE</td><td>Payloads are very large: building a second in-memory tree doubles memory</td></tr>
+        <tr><td>The partner schema is fixed and reviewed in Git</td><td>The team cannot maintain XSLT 3.0: prefer a mapping plus converter</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.9 Variation: lookups with a key on an embedded table</h3>
+    <div class="code"><div class="code-head"><span>XSLT 3.0 · plant names from an inline lookup table</span></div><pre><code>&lt;xsl:variable name="plants" as="document-node()"&gt;
+  &lt;xsl:document&gt;
+    &lt;Plants&gt;
+      &lt;Plant id="1000"&gt;Pune Plant&lt;/Plant&gt;
+      &lt;Plant id="2000"&gt;Chakan Plant&lt;/Plant&gt;
+    &lt;/Plants&gt;
+  &lt;/xsl:document&gt;
+&lt;/xsl:variable&gt;
+&lt;xsl:key name="kPlant" match="Plant" use="@id"/&gt;
+
+&lt;!-- inside a template, third argument = the document to search --&gt;
+&lt;PlantName&gt;&lt;xsl:value-of select="key('kPlant', Plant, $plants)"/&gt;&lt;/PlantName&gt;</code></pre></div>
+    <p>Good for small, stable code lists. For business-maintained mappings use a Value Mapping artifact (Topic 17) instead.</p>
+
+    <h3>5.10 Variation: stop processing on bad data</h3>
+    <div class="code"><div class="code-head"><span>XSLT 2.0 · fail fast with a clear message</span></div><pre><code>&lt;xsl:if test="not(Order/Item)"&gt;
+  &lt;xsl:message terminate="yes"&gt;ABC-E001: order &lt;xsl:value-of select="Order/OrderID"/&gt; has no items&lt;/xsl:message&gt;
+&lt;/xsl:if&gt;
+&lt;xsl:if test="some $q in Order/Item/Quantity satisfies not($q castable as xs:decimal)"&gt;
+  &lt;xsl:message terminate="yes"&gt;ABC-E002: non-numeric quantity&lt;/xsl:message&gt;
+&lt;/xsl:if&gt;</code></pre></div>
+    <p>The step fails and the MPL error contains the message text (wrapped by the processor); your exception subprocess can mail it to <code>integration-support@abc-manufacturing.example.com</code>. Prefix your own error codes so support can search for them.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>At 20:00 every day S/4HANA <code>S4D</code> sends all released orders of the day. CPI must (1) send production planning an XML summary per material and plant, (2) drop a semicolon CSV of all order lines on the warehouse SFTP <code>sftp.abc-warehouse.example.com:/inbound/orders</code>, and (3) raise an alert if any single order exceeds 100,000 INR so sales can check credit.</p>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant S4 as S/4HANA S4D
+  participant CPI as CPI ABC_S4_to_SFTP_DailyOrders
+  participant PP as Planning API
+  participant WH as Warehouse SFTP
+  participant M as Support mailbox
+  S4->>CPI: Daily orders XML via Cloud Connector
+  CPI->>CPI: CM sets ABC_RunDate and ABC_Delimiter
+  CPI->>CPI: Multicast sequential
+  CPI->>PP: Branch 1: XSLT group, POST summary
+  CPI->>WH: Branch 2: XSLT CSV, file ORDERS_20261202.csv
+  CPI->>CPI: Branch 3: XSLT priority sets ABC_Priority
+  CPI->>M: If HIGH: alert mail
+</pre>
+      <div class="diagram-caption">Figure: Daily orders flow with three XSLT steps on the same input.</div>
+    </div>
+
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Grouping</td><td>XSLT 3.0 <code>for-each-group</code> composite key</td><td>Declarative, tested locally, no script</td></tr>
+        <tr><td>Money</td><td><code>xs:decimal</code> everywhere, <code>format-number(..., '0.00')</code></td><td>Planning reconciles with S/4 to the paisa</td></tr>
+        <tr><td>CSV</td><td>XSLT <code>method="text"</code> with RFC 4180 quoting</td><td>Descriptions contain commas; converter could not quote reliably</td></tr>
+        <tr><td>Delimiter</td><td>Property from externalized parameter</td><td>Second warehouse uses a pipe; no code change</td></tr>
+        <tr><td>Priority</td><td><code>cpi:setHeader</code> then Router</td><td>Logic stays with the data, routing stays visible on the canvas</td></tr>
+        <tr><td>File name</td><td>SFTP receiver file name <code>ORDERS_${property.ABC_RunDate}.csv</code> style (date without dashes via a second property)</td><td>Warehouse imports by date</td></tr>
+        <tr><td>Volume</td><td>Up to about 2,000 orders per day, a few MB</td><td>Fine for in-memory XSLT; re-evaluate above tens of MB</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build summary</h3>
+    <ol>
+      <li>Package <code>ABC_Order_Integration</code>, iFlow <code>ABC_S4_to_SFTP_DailyOrders</code>.</li>
+      <li>Content Modifier with properties <code>ABC_RunDate</code>, <code>ABC_Delimiter</code> (externalized).</li>
+      <li>Sequential Multicast (Topic 13) with three branches; each branch starts from the original body.</li>
+      <li>Branch 1: <code>ABC_GroupByMaterialPlant.xsl</code> then HTTP receiver.</li>
+      <li>Branch 2: <code>ABC_Orders_to_CSV.xsl</code> then SFTP receiver (Topic 29).</li>
+      <li>Branch 3: a variant of <code>ABC_Order_Priority.xsl</code> that loops over all orders and sets <code>ABC_Priority=HIGH</code> if any order total is 100,000 or more; Router to the Mail receiver.</li>
+    </ol>
+
+    <h3>Test data and results</h3>
+    <table>
+      <thead><tr><th>Input</th><th>Summary</th><th>CSV</th><th>Alert</th></tr></thead>
+      <tbody>
+        <tr><td><code>orders_batch.xml</code> (Chapter 4)</td><td>4 groups, grand total 162850.00</td><td>9 lines (header plus 8)</td><td>None (largest order 73,750)</td></tr>
+        <tr><td>Add order 4500000106 with FG100 x 8 at 15000</td><td>FG100/1000 total value increases by 120000.00</td><td>10 lines</td><td>Mail: order 4500000106 is 120,000 INR</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Monitoring in production</h3>
+    <ul>
+      <li>Custom header log (Topic 8) of <code>ABC_RunDate</code> and <code>ABC_Priority</code> for search in Monitor.</li>
+      <li>MPL attachment of the summary only for log level Debug or higher in DEV; never attach CSV with prices in PROD without data protection approval.</li>
+      <li>Alert on failed runs via the exception subprocess with the <code>ABC-E00x</code> codes.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>Test requests</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Summary iFlow</th><th>CSV iFlow</th></tr></thead>
+      <tbody>
+        <tr><td>Method</td><td>POST</td><td>POST</td></tr>
+        <tr><td>URL</td><td><code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/summary</code></td><td><code>.../http/abc/order/csv</code></td></tr>
+        <tr><td>Headers</td><td><code>Content-Type: application/xml</code>, <code>Authorization: Bearer &lt;token&gt;</code></td><td>Same</td></tr>
+        <tr><td>Body</td><td><code>orders_batch.xml</code></td><td><code>order_csv.xml</code></td></tr>
+        <tr><td>Expected response</td><td>200, <code>application/xml</code></td><td>200, <code>text/csv; charset=UTF-8</code></td></tr>
+      </tbody>
+    </table>
+
+    <h3>Local regression suite</h3>
+    <div class="code"><div class="code-head"><span>Bash · test/run_all.sh</span></div><pre><code>#!/usr/bin/env bash
+set -e
+SAXON="$HOME/tools/saxon/saxon-he-12.5.jar:$HOME/tools/saxon/lib/*"
+run() {  # $1 input  $2 stylesheet  $3 expected  then extra params
+  in=$1; xsl=$2; exp=$3; shift 3
+  java -cp "$SAXON" net.sf.saxon.Transform -s:"$in" -xsl:"$xsl" -o:/tmp/actual.out "$@"
+  if diff -q "$exp" /tmp/actual.out &gt; /dev/null; then echo "PASS $exp"; else echo "FAIL $exp"; diff "$exp" /tmp/actual.out; exit 1; fi
+}
+run test/orders_batch.xml mapping/ABC_GroupByMaterialPlant.xsl test/expected_summary.xml ABC_RunDate=2026-12-02 SAP_MessageProcessingLogID=AGlTest123
+run test/order_csv.xml    mapping/ABC_Orders_to_CSV.xsl        test/expected.csv
+run test/order_csv.xml    mapping/ABC_Orders_to_CSV.xsl        test/expected_semi.csv 'ABC_Delimiter=;'</code></pre></div>
+
+    <h3>What to check in Monitor</h3>
+    <ol class="steps">
+      <li><strong>Open the message</strong> <span class="path">Monitor → Integrations and APIs → Monitor Message Processing</span>, filter by the iFlow name, open the latest message.</li>
+      <li><strong>Trace before and after</strong> With Trace on, compare the body before the XSLT step with the body after it.</li>
+      <li><strong>Headers after the priority step</strong> In the trace of the step after <code>ABC_Order_Priority.xsl</code> check that header <code>ABC_Priority</code> and property <code>ABC_OrderTotal</code> exist.</li>
+      <li><strong>Download and diff</strong> Download the payload and diff it with your local expected file.</li>
+    </ol>
+
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1. Grouping happy path</td><td>orders_batch.xml</td><td>4 groups, RAW001/1000 = 85 / 72350.00, grand total 162850.00</td><td>Response; local diff</td></tr>
+        <tr><td>2. Single item</td><td>Only order 4500000103</td><td>3 groups, each with Lines = 1</td><td>Response</td></tr>
+        <tr><td>3. Empty order list</td><td><code>&lt;Orders/&gt;</code></td><td>Summary with no groups and GrandTotal 0.00</td><td>Response; decide if this should be an error</td></tr>
+        <tr><td>4. Non-numeric quantity</td><td><code>&lt;Quantity&gt;ten&lt;/Quantity&gt;</code></td><td>500, MPL Failed, FORG0001 in error</td><td>MPL error details</td></tr>
+        <tr><td>5. CSV quoting</td><td>order_csv.xml</td><td>Quoted description with doubled quotes, line order 10/20/30</td><td>Open in LibreOffice</td></tr>
+        <tr><td>6. Delimiter change</td><td>Property <code>ABC_Delimiter</code> = <code>|</code></td><td>Pipe-separated file; values with commas no longer quoted</td><td>Response</td></tr>
+        <tr><td>7. Priority header</td><td>Threshold property 30000</td><td>Header <code>ABC_Priority</code> = HIGH for 4500000101</td><td>Trace headers</td></tr>
+        <tr><td>8. Missing property</td><td>Remove Content Modifier</td><td>Grouping uses default run date (current date with timezone)</td><td><code>runDate</code> attribute</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+    <p>Error codes are the standard W3C codes reported by Saxon; CPI wraps them in its own MPL text, which may differ by release.</p>
+
+    <h3>Problem 1: every item becomes its own group, or items appear in two groups</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>FG100 appears as a group and 1000 appears as a separate group</td><td>Output</td><td><code>group-by="Material, Plant"</code> without <code>composite="yes"</code>: each item is assigned to a group for <em>each</em> key value</td><td>Add <code>composite="yes"</code> (3.0) or use <code>concat(Material,'|',Plant)</code></td><td>Hand-calculated expected output in Git</td></tr></tbody>
+    </table>
+
+    <h3>Problem 2: sort order 100, 20, 3</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Numbers sorted alphabetically</td><td>Output</td><td>Untyped values sort as strings</td><td><code>data-type="number"</code> or <code>select="xs:decimal(...)"</code></td><td>Test data with 1-, 2- and 3-digit values</td></tr></tbody>
+    </table>
+
+    <h3>Problem 3: amounts like 37.50000000000001</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Floating noise in totals; reconciliation differences of fractions of a paisa</td><td>Output, partner complaints</td><td>Arithmetic on untyped values uses <code>xs:double</code></td><td>Cast to <code>xs:decimal</code> before multiplying; <code>format-number</code> for output</td><td>Code review rule: no money arithmetic without <code>xs:decimal</code></td></tr></tbody>
+    </table>
+
+    <h3>Problem 4: XPST0017 function not found</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td><code>XPST0017 Cannot find a 3-argument function named Q{http://sap.com/it/}setHeader()</code> (locally) or a similar message for your own function</td><td>Local Saxon run, or CPI for misspelt user functions</td><td>Locally: SAP extension does not exist in Saxon-HE. In general: wrong namespace URI, wrong name, wrong number of arguments, or using a 3.0 function in a 2.0 environment</td><td>Use the local stub (Chapter 5.7); check namespace URI and arity</td><td>Compile all stylesheets in the regression suite</td></tr></tbody>
+    </table>
+
+    <h3>Problem 5: XTTE0570 / XPTY0004 type errors</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Saxon reports <code>XTTE0570 A sequence of more than one item is not allowed as the value of variable $p</code> (declared variable type violated) or <code>XPTY0004</code> (wrong type passed to a function or operator)</td><td>MPL error at the XSLT step</td><td><code>as="xs:decimal"</code> receives two values (e.g. <code>Order/Price</code> over several items), or a function called with the wrong type</td><td>Aggregate (<code>sum</code>) or pick one (<code>[1]</code>); cast explicitly</td><td>Declare <code>as</code> types: they turn silent bugs into clear errors in local tests</td></tr></tbody>
+    </table>
+
+    <h3>Problem 6: header set in XSLT is not visible later</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Router after the XSLT step always takes the default route; <code>ABC_Priority</code> missing in trace</td><td>Trace headers</td><td>The <code>setHeader</code> call is never evaluated (placed in a variable that is never used, or in a branch not executed), the <code>exchange</code> param is not declared, or the namespace URI is wrong</td><td>Call it inside <code>xsl:value-of</code> in a template that definitely runs; declare <code>&lt;xsl:param name="exchange"/&gt;</code>; verify the namespace in SAP Help</td><td>Trace check in the test plan</td></tr></tbody>
+    </table>
+
+    <h3>Problem 7: CSV opens in one column or with extra blank lines</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Spreadsheet shows all data in column A, or blank lines between rows</td><td>Partner/LibreOffice</td><td>Delimiter does not match the reader's expectation; <code>&amp;#13;&amp;#10;</code> added on top of a system that converts line breaks; stray whitespace text from the stylesheet</td><td>Agree delimiter and line break in the contract; output only via <code>xsl:value-of</code> in text method</td><td>Byte-level diff with an agreed sample file</td></tr></tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Advanced XSLT issue"] --> B{"Step failed?"}
+  B -- "yes" --> C{"Code starts with XPST?"}
+  C -- "yes" --> D["Compile error: names, namespaces, functions"]
+  C -- "no" --> E{"XTTE, XPTY or FORG code?"}
+  E -- "yes" --> F["Types and data: cast, aggregate, validate"]
+  E -- "no" --> G["Check xsl:message terminate texts"]
+  B -- "no" --> H{"Numbers wrong?"}
+  H -- "yes" --> I["xs:decimal, composite key, sort data-type"]
+  H -- "no" --> J{"Header missing after step?"}
+  J -- "yes" --> K["setHeader evaluated, exchange param, namespace"]
+  J -- "no" --> L["Diff with local Saxon output"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshooting advanced stylesheets.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <h3>Performance tips</h3>
+    <ul>
+      <li><strong>Avoid <code>//</code> in loops.</strong> <code>//Item[Material = current()/Material]</code> inside a for-each scans the whole document for every item: quadratic. Use grouping or <code>xsl:key</code>.</li>
+      <li><strong>Use keys for lookups.</strong> <code>key()</code> builds an index once; repeated predicate searches do not.</li>
+      <li><strong>Compute once.</strong> Put totals in variables instead of calling <code>sum()</code> three times.</li>
+      <li><strong>Do not build huge intermediate trees.</strong> A temporary document in a variable doubles memory; for JSON of large payloads consider the converter or Groovy streaming.</li>
+      <li><strong>Split before XSLT</strong> when each order is independent. Ten 1 MB transformations are friendlier to the tenant than one 10 MB transformation, and errors affect one order instead of all.</li>
+      <li><strong>Indent only for humans.</strong> <code>indent="yes"</code> adds bytes and time; partners rarely need it.</li>
+      <li><strong>Keep stylesheets self-contained.</strong> Includes across resources work but complicate transports and reuse; shared logic is often better as a small duplicated function with a test than as a shared include nobody owns.</li>
+    </ul>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Use <code>xs:decimal</code> for all money and quantities</td><td>Multiply untyped elements and hope <code>format-number</code> hides the noise</td></tr>
+        <tr><td>Use <code>for-each-group</code> with <code>composite="yes"</code></td><td>Write Muenchian grouping in new 3.0 stylesheets</td></tr>
+        <tr><td>Declare types with <code>as</code> on functions and key variables</td><td>Leave everything untyped and debug in production</td></tr>
+        <tr><td>Read run-time values via <code>xsl:param</code> with defaults</td><td>Hard-code dates, delimiters or thresholds</td></tr>
+        <tr><td>Set routing headers in XSLT only when the logic needs the data the XSLT already computes</td><td>Hide complex routing inside a stylesheet; keep Routers on the canvas</td></tr>
+        <tr><td>Fail fast with <code>xsl:message terminate="yes"</code> and coded texts</td><td>Produce "valid" empty output on bad input</td></tr>
+        <tr><td>Keep a local stub for SAP extensions in <code>test/</code></td><td>Comment out <code>setHeader</code> lines locally and forget to restore them</td></tr>
+        <tr><td>Use XSLT CSV for quoted/complex CSV</td><td>Use XSLT CSV for 500 MB files (split or stream instead)</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story: the missing 0.01 INR</span>A summary stylesheet computed totals as <code>sum(Item/(Quantity * Price))</code>. Every month planning found differences of a few paise against S/4 for some materials. The values were doubles; rounding happened only at <code>format-number</code>, and summed rounding errors crossed the 0.005 boundary now and then. Fix: <code>xs:decimal</code> casts and rounding per line, exactly like S/4 rounds. Lesson: replicate the business rounding rule, not just "two decimals".</div>
+    <div class="callout warn"><span class="c-title">War story: the quadratic lookup</span>A stylesheet enriched each of 30,000 items with the material description by searching <code>//Material[@id = current()/MatID]</code> in a reference section of the same message. Test files had 50 items and ran in milliseconds; production took minutes and hit timeouts. Replacing the predicate by an <code>xsl:key</code> cut it to about a second. Lesson: test with production-sized data before go-live.</div>
+    <div class="callout warn"><span class="c-title">War story: the header that never came</span>A developer put <code>cpi:setHeader(...)</code> in an <code>xsl:variable</code> that was never referenced. Saxon is allowed to skip evaluating unused variables, so the header was never set and the Router always took the default route. Fix: call it in <code>xsl:value-of</code> in a template that always runs. Lesson: side effects in a functional language need special care.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is the difference between group-by and group-adjacent?</summary><div class="answer"><p><code>group-by</code> groups all items with equal key regardless of position. <code>group-adjacent</code> only groups consecutive items with equal key, so the same key can form several groups.</p></div></details>
+    <details class="qa"><summary>Q2. What do current-group() and current-grouping-key() return?</summary><div class="answer"><p>The items in the group being processed, and the key value(s) of that group (a sequence for composite keys).</p></div></details>
+    <details class="qa"><summary>Q3. Why does xsl:sort put "100" before "20"?</summary><div class="answer"><p>Untyped values are compared as strings. Use <code>data-type="number"</code> or cast the key.</p></div></details>
+    <details class="qa"><summary>Q4. How do you read a CPI exchange property in XSLT?</summary><div class="answer"><p>Declare a top-level <code>xsl:param</code> with the property name (case sensitive), ideally with a default via <code>select</code>.</p></div></details>
+    <details class="qa"><summary>Q5. Difference between xsl:function and a named template?</summary><div class="answer"><p>A function is called inside XPath, has no context item and returns a typed value; a named template is called with <code>call-template</code>, keeps the context node and writes output.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. Planning wants totals per material and plant from a daily order file. Your approach?</summary><div class="answer"><p>XSLT 3.0 <code>for-each-group group-by="Material, Plant" composite="yes"</code>, decimal sums via a function for line value, sorted groups, grand total, run date as parameter; local Saxon test with hand-calculated expected output; split if the file becomes very large.</p></div></details>
+    <details class="qa"><summary>Q7. A warehouse wants CSV where descriptions may contain commas and quotes. Converter or XSLT?</summary><div class="answer"><p>XSLT with <code>method="text"</code> and an RFC 4180 quoting function (wrap in quotes, double embedded quotes), or agree on a delimiter that does not occur. The converter is fine only for simple flat data.</p></div></details>
+    <details class="qa"><summary>Q8. After mapping you need to route by a value computed in the mapping. Options?</summary><div class="answer"><p>(a) <code>cpi:setHeader($exchange, ...)</code> in the stylesheet, then a Router on the header; (b) put the value in the output and read it with XPath in a Content Modifier or Router; (c) Groovy. (a) avoids reparsing; (b) is the most transparent.</p></div></details>
+    <details class="qa"><summary>Q9. A partner needs JSON with numbers and arrays even for single items. How?</summary><div class="answer"><p>XSLT 3.0: build <code>fn:map</code>/<code>fn:array</code>/<code>fn:number</code> XML and call <code>xml-to-json()</code> with text output. Types and arrays are explicit, unlike the generic converter.</p></div></details>
+    <details class="qa"><summary>Q10. You inherit a 1.0 stylesheet with Muenchian grouping. Rewrite it?</summary><div class="answer"><p>Only with tests: create expected outputs from the current version first, then rewrite with <code>for-each-group</code> and compare. Watch for 1.0 behaviours (first-node semantics of <code>value-of</code>) that change when you raise the version.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. Totals are off by 0.01 occasionally. Cause?</summary><div class="answer"><p>Double arithmetic and rounding at the end. Use <code>xs:decimal</code> and the same per-line rounding as the source system.</p></div></details>
+    <details class="qa"><summary>Q12. setHeader works locally with the stub but the header is missing in CPI. What do you check?</summary><div class="answer"><p>That the call is evaluated (inside <code>value-of</code> in an executed template, not an unused variable), the <code>exchange</code> param is declared, the namespace URI matches SAP Help, and the header is read after (not before) the XSLT step.</p></div></details>
+    <details class="qa"><summary>Q13. Mapping is slow on production volumes only. First suspect?</summary><div class="answer"><p>Quadratic patterns: <code>//</code> or predicate lookups inside loops. Replace with keys or grouping, and split large inputs.</p></div></details>
+
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. XSLT, Message Mapping or Groovy for a complex transformation: how do you decide?</summary><div class="answer"><p>Message Mapping for analyst-maintained field mappings and value mapping lookups; XSLT for restructuring, grouping, sorting, text/JSON output with local tests; Groovy when you need Java APIs, secure store, non-XML parsing or streaming of huge files. Consider team skills and maintainability over personal preference.</p></div></details>
+    <details class="qa"><summary>Q15. How do you keep XSLT maintainable across 50 interfaces?</summary><div class="answer"><p>Git repository with tests per stylesheet, naming conventions, shared function patterns documented (not necessarily shared includes), code review checklist (decimal money, typed params, exclude-result-prefixes, no <code>//</code> in loops), and CI running Saxon-HE on every change.</p></div></details>
+
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Design the daily orders flow: summary to planning, CSV to warehouse, alert above 100,000 INR.</summary><div class="answer"><p>Sender from S/4 → Content Modifier (run date, delimiter from externalized parameters) → sequential Multicast: branch 1 grouping XSLT → HTTP receiver; branch 2 CSV XSLT → SFTP receiver with date in file name; branch 3 priority XSLT sets header → Router → Mail receiver for HIGH. Exception subprocess with alert mail. All stylesheets tested locally with Saxon-HE and expected outputs in Git; transport via cTMS.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">S-G-C-D-F</div>
+      <p><strong>Memory trick:</strong> "Sort, Group, Calculate (Decimal), Format": the order in which a summary stylesheet does its work.</p>
+      <p><strong>One-line trick:</strong> "group-by gathers, adjacent neighbours, starting-with headers."</p>
+      <p><strong>Real-life analogy:</strong> sorting delivery notes, stacking them per material, writing totals on a cover sheet, and putting an "urgent" sticker (setHeader) on the box.</p>
+      <div class="flow-line"><span>xsl:param in</span><i>→</i><span>for-each-group</span><i>→</i><span>xsl:sort</span><i>→</i><span>xs:decimal sums</span><i>→</i><span>format-number</span><i>→</i><span>setHeader out</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Item</th><th>Remember</th></tr></thead>
+      <tbody>
+        <tr><td>Composite key</td><td><code>group-by="A, B" composite="yes"</code></td></tr>
+        <tr><td>Muenchian</td><td><code>xsl:key</code> + <code>generate-id() = generate-id(key(...)[1])</code></td></tr>
+        <tr><td>Numeric sort</td><td><code>data-type="number"</code> or cast</td></tr>
+        <tr><td>Money</td><td><code>xs:decimal</code>, <code>format-number(x, '0.00')</code></td></tr>
+        <tr><td>Rounding</td><td><code>round</code> (half up), <code>round-half-to-even</code> (banker's)</td></tr>
+        <tr><td>Set header</td><td><code>xmlns:cpi="http://sap.com/it/"</code>, <code>$exchange</code>, <code>cpi:setHeader</code></td></tr>
+        <tr><td>JSON</td><td><code>fn:map</code>/<code>fn:array</code> + <code>xml-to-json()</code>, method text</td></tr>
+        <tr><td>CSV</td><td><code>method="text"</code>, <code>string-join</code>, quote function, <code>&amp;#10;</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Advanced XSLT: 3-minute revision</span><span>Topic 20</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>XSLT 2.0/3.0 sorts, groups, calculates and formats declaratively; parameters bring CPI headers and properties in; the SAP extension writes them back</td></tr>
+          <tr><td>Why it exists</td><td>Summaries, CSV, JSON and routing data without scripts, tested locally</td></tr>
+          <tr><td>Key settings</td><td>XSLT step Resource and Output Format; <code>xsl:output method</code>; <code>composite="yes"</code>; <code>data-type</code></td></tr>
+          <tr><td>Expressions / code</td><td><code>current-group()</code>, <code>current-grouping-key()</code>, <code>sum(xs:decimal)</code>, <code>format-number</code>, <code>format-date</code>, <code>xsl:function</code>, <code>cpi:setHeader($exchange,...)</code>, <code>xml-to-json</code></td></tr>
+          <tr><td>Typical errors</td><td>Missing composite, text sort, double arithmetic, XPST0017, XTTE0570, XPTY0004, FORG0001, unevaluated setHeader</td></tr>
+          <tr><td>Performance tip</td><td>Keys and grouping instead of <code>//</code> in loops; split big inputs; compute once in variables</td></tr>
+          <tr><td>Security tip</td><td>Do not attach CSV/summary payloads with prices to MPLs in production; keep stubs out of deployments</td></tr>
+          <tr><td>Interview one-liner</td><td>"for-each-group with composite keys, decimals for money, params in, setHeader out."</td></tr>
+          <tr><td>Memory trick</td><td>S-G-C-D-F: Sort, Group, Calculate, Decimal, Format</td></tr>
+          <tr><td>Senior tip</td><td>Hand-calculate expected totals and keep them in Git; test with production-sized data</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>Q1. For orders_batch.xml, what is the total quantity of PACK01 in plant 2000?</summary><div class="answer"><p>100 + 60 = <code>160</code>.</p></div></details>
+    <details class="qa"><summary>Q2. Which grouping attribute rebuilds orders from flat H/I lines?</summary><div class="answer"><p><code>group-starting-with="Line[@type='H']"</code>.</p></div></details>
+    <details class="qa"><summary>Q3. What does round-half-to-even(2.5) return and why might finance want it?</summary><div class="answer"><p><code>2</code>. Banker's rounding avoids a systematic upward bias when many values end in .5.</p></div></details>
+    <details class="qa"><summary>Q4. Name the three ingredients needed to set a header from XSLT in CPI.</summary><div class="answer"><p>Namespace declaration <code>xmlns:cpi="http://sap.com/it/"</code>, top-level <code>&lt;xsl:param name="exchange"/&gt;</code>, and an evaluated call <code>cpi:setHeader($exchange, 'Name', value)</code>.</p></div></details>
+    <details class="qa"><summary>Q5. How is "Steel Cabinet "Pro"" written in RFC 4180 CSV?</summary><div class="answer"><p><code>"Steel Cabinet ""Pro"""</code>: wrapped in quotes, inner quotes doubled.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: plant summary as JSON for a dashboard</span>
+      <p><strong>Goal:</strong> build <code>ABC_S4_to_CPI_PlantDashboard</code> that returns JSON totals per plant with nested materials.</p>
+      <p><strong>Input file:</strong> <code>test/orders_batch.xml</code> from Chapter 4.</p>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>Group first by <code>Plant</code>, inside each plant by <code>Material</code> (nested <code>for-each-group</code>).</li>
+        <li>Per plant: <code>plant</code> (string), <code>totalValue</code> (number, 2 decimals), <code>materials</code> (array with <code>material</code>, <code>quantity</code>, <code>value</code>).</li>
+        <li>Plants sorted ascending, materials by value descending.</li>
+        <li>Use <code>xs:decimal</code> and an <code>xsl:function</code> for line value.</li>
+        <li>Set header <code>ABC_PlantCount</code> with the number of plants via <code>cpi:setHeader</code>; test locally through a stub.</li>
+        <li>Reply with <code>Content-Type: application/json</code>.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> plant 1000 totalValue <code>145850</code> (73500 + 72350), plant 2000 totalValue <code>17000</code> (15000 + 2000); valid JSON according to <code>jq</code>; header <code>ABC_PlantCount</code> = 2 visible in trace.</p>
+      <p><strong>Stretch goal:</strong> add a property <code>ABC_MinValue</code> and leave out materials below it.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Declare <code>xmlns:fn="http://www.w3.org/2005/xpath-functions"</code>, <code>xmlns:cpi="http://sap.com/it/"</code>, function namespace <code>abc</code>; exclude all three.</li>
+          <li>Outer: <code>&lt;xsl:for-each-group select="Order/Item" group-by="Plant"&gt;&lt;xsl:sort select="current-grouping-key()"/&gt;</code> producing <code>fn:map</code> with <code>fn:string key="plant"</code> and <code>fn:number key="totalValue"</code> = <code>sum(current-group()/abc:lineValue(.))</code>.</li>
+          <li>Inner: <code>&lt;fn:array key="materials"&gt;&lt;xsl:for-each-group select="current-group()" group-by="Material"&gt;&lt;xsl:sort select="sum(current-group()/abc:lineValue(.))" order="descending"/&gt;</code> producing a map per material.</li>
+          <li>Wrap in a variable, output <code>xml-to-json($v)</code> with <code>method="text"</code>.</li>
+          <li><code>&lt;xsl:value-of select="cpi:setHeader($exchange, 'ABC_PlantCount', string(count(distinct-values(//Item/Plant))))"/&gt;</code> before the JSON output.</li>
+          <li>Local test via a stub wrapper; deploy with HTTPS sender <code>/abc/order/plantdashboard</code>, Content-Type header, curl test piped to <code>jq .</code>.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

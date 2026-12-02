@@ -1,0 +1,1198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Event-Driven Integration with Event Mesh · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="35-event-mesh.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 35 · Phase 3 · Mastery &amp; Architecture</div>
+    <h1>Event-Driven Integration with Event Mesh</h1>
+    <p>Stop asking systems "has anything changed?" and let them announce it instead: learn events, queues, topics and publish-subscribe, set up SAP Event Mesh with a service descriptor, publish over REST with curl and over AMQP from Cloud Integration, consume a queue in a second iFlow, and practise everything locally on free brokers such as Solace PubSub+ Standard, ActiveMQ Artemis and RabbitMQ.</p>
+    <div class="hero-chips"><span>Queue vs Topic</span><span>Publish-Subscribe</span><span>CloudEvents</span><span>Service Descriptor</span><span>x-qos</span><span>AMQP over WebSocket</span><span>Topic Subscription</span><span>S/4HANA Business Events</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>Up to now almost every iFlow in this academy was either <strong>called</strong> (HTTPS, SOAP, IDoc sender) or <strong>polled</strong> (SFTP, Mail, Timer). Both styles couple the systems: the caller has to know the receiver's URL and wait for it, and the poller has to ask again and again even when nothing changed. <strong>Event-driven integration</strong> flips this around. The source system simply announces a fact ("sales order 4500000101 was created") to a <strong>broker</strong>. It does not know or care who is interested. Every interested consumer has registered its interest with the broker in advance and receives its own copy, when it is ready.</p>
+    <p>Why does this matter for an integration consultant? Because the moment a second, third and fourth system want the same information (warehouse, CRM, analytics, a mobile app), point-to-point calls multiply, every new consumer means a change in the source, and one slow consumer slows everybody. A broker absorbs all of that: the source publishes once, the broker <strong>fans out</strong>, keeps messages safely until each consumer has taken them (<strong>guaranteed delivery</strong>), and lets you add consumers without touching the source.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Think of a newspaper. The newspaper (publisher) prints one edition about a <em>topic</em> (sport, business). It does not phone every reader. Readers <em>subscribe</em> and each subscriber gets a copy in their own <em>letterbox</em> (a <strong>queue</strong>). If a reader is on holiday, the papers pile up in the letterbox and nothing is lost; when the reader returns they read them in order. The topic is the edition, the queue is the letterbox, the broker is the delivery company.</div>
+
+    <h3>Events vs messages</h3>
+    <p>Every event is transported as a message, but not every message is an event. A <strong>message</strong> is any packet of data moved from A to B (a command, a request, a document). An <strong>event</strong> is a specific kind of message: a notification that something <em>has already happened</em>, named in the past tense (<code>OrderCreated</code>, <code>GoodsIssued</code>), immutable, and addressed to no one in particular.</p>
+    <table>
+      <thead><tr><th>Aspect</th><th>Command / request message</th><th>Event</th></tr></thead>
+      <tbody>
+        <tr><td>Meaning</td><td>"Please do this" (create a delivery, give me the price)</td><td>"This happened" (order created)</td></tr>
+        <tr><td>Name</td><td>Imperative: <code>CreateDelivery</code></td><td>Past tense: <code>SalesOrder.Created</code></td></tr>
+        <tr><td>Receiver</td><td>One known receiver, often must reply</td><td>Zero, one or many unknown subscribers, no reply</td></tr>
+        <tr><td>Coupling</td><td>Sender knows the receiver and its contract</td><td>Publisher knows only the topic name and event format</td></tr>
+        <tr><td>Typical transport</td><td>HTTP, SOAP, RFC, IDoc, point-to-point queue</td><td>Topic on a broker, delivered into subscriber queues</td></tr>
+        <tr><td>CPI example</td><td>HTTP receiver posting an order to the warehouse API</td><td>AMQP receiver publishing <code>OrderCreated</code> to Event Mesh</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Notification events vs data events</h3>
+    <p>Events come in two flavours. A <strong>notification event</strong> (also called a "thin" event) only carries the key: "sales order 4500000101 changed". The consumer calls back (for example via OData, <a href="32-s4hana-odata-adapter.html">Topic 32</a>) to read the current data. A <strong>data event</strong> ("fat" event) carries the full business data. S/4HANA standard business events are mostly notification events; events you design yourself in CPI can be either. Thin events are smaller and always lead to fresh data, but every consumer creates read load on the source. Fat events avoid the callback but can be large and may expose fields a subscriber should not see.</p>
+
+    <h3>Queue vs topic</h3>
+    <p>This is the single most important distinction on this page.</p>
+    <table>
+      <thead><tr><th></th><th>Queue</th><th>Topic</th></tr></thead>
+      <tbody>
+        <tr><td>What it is</td><td>A stored list of messages on the broker</td><td>An address (a name), not storage</td></tr>
+        <tr><td>Delivery</td><td>Each message goes to <strong>one</strong> consumer (competing consumers share the load)</td><td>Each published message is copied to <strong>every</strong> matching subscription</td></tr>
+        <tr><td>Persistence</td><td>Messages wait until consumed or expired</td><td>If nobody subscribes, the message is simply dropped</td></tr>
+        <tr><td>Pattern</td><td>Point-to-point, load balancing</td><td>Publish-subscribe, fan-out</td></tr>
+        <tr><td>Naming in SAP Event Mesh</td><td>Starts with your namespace, for example <code>abc/orders/em/created</code></td><td>Starts with your namespace, for example <code>abc/orders/em/order/created/v1</code></td></tr>
+        <tr><td>Who uses it</td><td>Consumers read from queues</td><td>Publishers write to topics</td></tr>
+      </tbody>
+    </table>
+    <p>In SAP Event Mesh and in Solace-based brokers the bridge between the two is the <strong>queue subscription</strong> (also called topic subscription on a queue): you tell a queue "please collect every message published to topic X". This gives you the best of both worlds: the publisher talks to a topic (fan-out), each consumer reads from its own durable queue (guaranteed delivery even while the consumer is down).</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  S4["S/4HANA S4D or CPI publisher"] -->|"publish"| T["Topic abc/orders/em/order/created/v1"]
+  T -->|"queue subscription"| Q1["Queue abc/orders/em/created"]
+  T -->|"queue subscription"| Q2["Queue abc/orders/em/analytics"]
+  Q1 -->|"AMQP consume"| C1["CPI iFlow to warehouse"]
+  Q2 -->|"webhook push"| C2["Analytics service"]
+  C1 -->|"HTTP"| W["Mock warehouse API"]
+</pre>
+      <div class="diagram-caption">Figure: One publish to a topic, two copies in two durable queues, two independent consumers. Adding a third consumer means adding one queue and one subscription, with no change to the publisher.</div>
+    </div>
+
+    <h3>Guaranteed delivery and quality of service</h3>
+    <p>Brokers offer different delivery guarantees, usually called <strong>quality of service (QoS)</strong>:</p>
+    <ul>
+      <li><strong>QoS 0, at most once</strong>: the broker does not confirm storage; fast, but a message can be lost.</li>
+      <li><strong>QoS 1, at least once</strong>: the broker confirms only after the message is safely stored, and a consumer must <strong>acknowledge</strong> it before it is removed from the queue. If the consumer crashes before acknowledging, the message is <strong>redelivered</strong>. Duplicates are therefore possible, and consumers must be <strong>idempotent</strong> (see <a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>).</li>
+      <li><strong>Exactly once</strong> is not something you get "for free" across systems; you build it from at-least-once plus duplicate detection.</li>
+    </ul>
+    <p>SAP Event Mesh exposes this choice in the REST API as the header <code>x-qos</code> (values <code>0</code> and <code>1</code>). Over AMQP the equivalent is settled vs unsettled delivery and the acknowledgement (disposition) the consumer sends.</p>
+
+    <h3>The CloudEvents format</h3>
+    <p><strong>CloudEvents</strong> is a vendor-neutral specification from the Cloud Native Computing Foundation (CNCF) for describing event metadata the same way everywhere. Version 1.0 defines a small set of attributes. SAP uses it for S/4HANA business events, and you should use it for your own events too, because consumers can then route and log every event in the same way.</p>
+    <table>
+      <thead><tr><th>Attribute</th><th>Required?</th><th>Meaning</th><th>ABC example</th></tr></thead>
+      <tbody>
+        <tr><td><code>specversion</code></td><td>Yes</td><td>CloudEvents version</td><td><code>1.0</code></td></tr>
+        <tr><td><code>id</code></td><td>Yes</td><td>Unique id of this event; <code>source</code> plus <code>id</code> identifies it; use it for duplicate detection</td><td><code>4f6e3c1a-...</code> (UUID)</td></tr>
+        <tr><td><code>source</code></td><td>Yes</td><td>URI reference of the producing context</td><td><code>/abc/cpi/abc-dev</code></td></tr>
+        <tr><td><code>type</code></td><td>Yes</td><td>Kind of event, usually reverse-DNS style and versioned</td><td><code>abc.manufacturing.order.created.v1</code></td></tr>
+        <tr><td><code>time</code></td><td>Optional</td><td>When it happened, RFC 3339 timestamp</td><td><code>2026-12-02T09:15:00Z</code></td></tr>
+        <tr><td><code>subject</code></td><td>Optional</td><td>The thing the event is about</td><td><code>4500000101</code></td></tr>
+        <tr><td><code>datacontenttype</code></td><td>Optional</td><td>Media type of <code>data</code></td><td><code>application/json</code></td></tr>
+        <tr><td><code>data</code></td><td>Optional</td><td>The business payload</td><td>The order JSON</td></tr>
+      </tbody>
+    </table>
+    <p>CloudEvents can travel in <strong>structured mode</strong> (the whole event, attributes and data, is one JSON document, media type <code>application/cloudevents+json</code>) or <strong>binary mode</strong> (attributes go into protocol headers such as <code>ce-id</code>, <code>ce-type</code>, and the body contains only the data). This page uses structured mode because it is the easiest to see and debug.</p>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Broker</td><td>Server that receives, stores and delivers messages (SAP Event Mesh, Solace, Artemis, RabbitMQ).</td></tr>
+        <tr><td>Publisher / producer</td><td>Application that sends messages to the broker.</td></tr>
+        <tr><td>Consumer / subscriber</td><td>Application that receives messages from the broker.</td></tr>
+        <tr><td>Publish-subscribe (pub/sub)</td><td>One publish, many receivers, decoupled by topics.</td></tr>
+        <tr><td>Fan-out</td><td>The broker copies one message to many destinations.</td></tr>
+        <tr><td>Competing consumers</td><td>Several instances read from one queue; each message goes to exactly one of them (scales throughput).</td></tr>
+        <tr><td>Acknowledgement (ack)</td><td>Consumer confirms successful processing; only then is the message removed.</td></tr>
+        <tr><td>Redelivery</td><td>Broker delivers an unacknowledged message again.</td></tr>
+        <tr><td>Dead message queue (DMQ)</td><td>Queue where messages land after too many failed deliveries.</td></tr>
+        <tr><td>TTL</td><td>Time to live: after this time an undelivered message expires.</td></tr>
+        <tr><td>SAP Event Mesh</td><td>SAP BTP messaging service (technical name <code>enterprise-messaging</code>) with queues, topics, REST and AMQP access.</td></tr>
+        <tr><td>Message client</td><td>One service instance of SAP Event Mesh; it owns a namespace and its queues.</td></tr>
+        <tr><td>Service descriptor</td><td>JSON you pass when creating the Event Mesh instance: <code>emname</code>, <code>namespace</code>, <code>options</code>, <code>rules</code>.</td></tr>
+        <tr><td>Namespace</td><td>Prefix that every queue and topic of a message client must start with, for example <code>abc/orders/em</code>.</td></tr>
+        <tr><td>Rules</td><td>Publish and subscribe filters that limit which topics and queues a client may use.</td></tr>
+        <tr><td>Advanced Event Mesh (AEM)</td><td>SAP's enterprise-grade broker service built on Solace PubSub+ technology, for high volumes and multi-region meshes.</td></tr>
+        <tr><td>AMQP 1.0</td><td>Advanced Message Queuing Protocol 1.0, an open standard (OASIS/ISO) for broker messaging; what the CPI AMQP adapter speaks.</td></tr>
+        <tr><td>AMQP over WebSocket</td><td>AMQP tunnelled through an HTTPS WebSocket connection on port 443; how CPI reaches SAP Event Mesh.</td></tr>
+        <tr><td>Webhook</td><td>Broker pushes each message by HTTP POST to a URL you register.</td></tr>
+        <tr><td>Enterprise Event Enablement</td><td>The S/4HANA framework that raises business events and sends them to a broker over a configured channel.</td></tr>
+        <tr><td>Channel / channel binding</td><td>In S/4HANA: the connection to the broker, and the assignment of outbound topics to it.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>When a sales order is created for customer <code>500000</code> XYZ Retail Ltd., three parties care: the warehouse partner must start picking, the CRM team wants the order in Salesforce, and analytics wants a counter. Today ABC polls S/4HANA every 5 minutes from three separate iFlows. In this topic ABC moves to events: an <code>OrderCreated</code> event is published once to a topic; queue <code>abc/orders/em/created</code> (the academy's logical queue <code>abc/orders/created</code>, see the naming note below) feeds the warehouse iFlow, and a second queue can later feed analytics without any change to the publisher.</p>
+    <div class="callout warn"><span class="c-title">Naming note: why the queue is abc/orders/em/created</span>Other topics refer to the ABC queue as <code>abc/orders/created</code>. In SAP Event Mesh (default plan) every queue and topic must begin with the message client's namespace, and SAP Help documents format rules for the namespace (examples follow the pattern <code>&lt;org&gt;/&lt;client&gt;/&lt;id&gt;</code>, three segments, with a length limit; check SAP Help for the current rules). We therefore use namespace <code>abc/orders/em</code>, which makes the technical queue name <code>abc/orders/em/created</code>. On a local broker (Solace, Artemis, RabbitMQ) you can use <code>abc/orders/created</code> exactly.</div>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Event Mesh instance</div><div class="v">abc-em-dev</div></div>
+      <div class="data-card"><div class="k">emname</div><div class="v">abc-em-dev</div></div>
+      <div class="data-card"><div class="k">Namespace</div><div class="v">abc/orders/em</div></div>
+      <div class="data-card"><div class="k">Topic</div><div class="v">abc/orders/em/order/created/v1</div></div>
+      <div class="data-card"><div class="k">Queue</div><div class="v">abc/orders/em/created</div></div>
+      <div class="data-card"><div class="k">Publisher iFlow</div><div class="v">ABC_HTTP_to_EventMesh_OrderCreated</div></div>
+      <div class="data-card"><div class="k">Consumer iFlow</div><div class="v">ABC_EventMesh_to_Warehouse_OrderCreated</div></div>
+      <div class="data-card"><div class="k">OAuth credential</div><div class="v">ABC_EM_OAUTH</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP account (trial, free tier or enterprise)</td><td>Cloud Integration tenant and, where available, an Event Mesh instance</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a>, <a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">pricing and free tier</a></td><td>Free trial / free tier / paid (SAP service)</td><td>None: SAP service</td><td>Event Mesh plan availability in trial and free tier has changed over time: open <strong>Service Marketplace</strong> in your subaccount and search "Event Mesh" before you start</td></tr>
+        <tr><td>SAP Event Mesh (service <code>enterprise-messaging</code>, plan <code>default</code>)</td><td>Managed broker for the main lab</td><td><a href="https://help.sap.com/docs/event-mesh" target="_blank" rel="noopener">SAP Help: Event Mesh</a></td><td>Paid or plan-dependent (SAP service)</td><td>None for the service itself; practise the concepts on Solace PubSub+ Standard, Artemis or RabbitMQ</td><td>Also subscribe to the Event Mesh management application (plan name may differ, often <code>standard</code>) to get the UI</td></tr>
+        <tr><td>SAP Integration Suite, Advanced Event Mesh</td><td>Comparison only on this page</td><td><a href="https://help.sap.com/docs/sap-integration-suite-advanced-event-mesh" target="_blank" rel="noopener">SAP Help: Advanced Event Mesh</a></td><td>Paid (SAP service)</td><td>Solace PubSub+ Standard (free, not open source) is the closest local equivalent</td><td>Not needed for the lab</td></tr>
+        <tr><td>Cloud Foundry CLI</td><td>Create the Event Mesh instance and service key from the command line (optional, the cockpit works too)</td><td><a href="https://github.com/cloudfoundry/cli" target="_blank" rel="noopener">github.com/cloudfoundry/cli</a></td><td>Open source (Apache 2.0)</td><td>Itself open source</td><td><code>cf login -a https://api.cf.eu10.hana.ondemand.com</code> (API endpoint shown in your subaccount overview)</td></tr>
+        <tr><td>curl</td><td>Token, publish, consume and management calls</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td>Windows 10/11 ships <code>curl.exe</code>; use Git Bash for the scripts on this page</td></tr>
+        <tr><td>jq</td><td>Extract the token and URL-encode topic names in scripts</td><td><a href="https://jqlang.github.io/jq/" target="_blank" rel="noopener">jqlang.github.io/jq</a></td><td>Open source (MIT)</td><td>Itself open source</td><td>Single binary; put it on your PATH</td></tr>
+        <tr><td>Postman</td><td>Same calls with a GUI</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a>, <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a></td><td>Use OAuth 2.0 client credentials auth with the Event Mesh service key</td></tr>
+        <tr><td>Docker or Podman</td><td>Run the local brokers with one command</td><td><a href="https://docs.docker.com/get-docker/" target="_blank" rel="noopener">docs.docker.com</a></td><td>Docker Engine open source; Docker Desktop has licence terms for larger companies</td><td><a href="https://podman.io" target="_blank" rel="noopener">Podman</a> (open source)</td><td>Allocate at least 2 GB RAM for Solace</td></tr>
+        <tr><td>Solace PubSub+ Event Broker: Standard Edition</td><td>Local broker with the same concepts as Event Mesh and Advanced Event Mesh: topics with <code>/</code> levels, queues with topic subscriptions, AMQP 1.0, REST</td><td><a href="https://solace.com/products/event-broker/software/" target="_blank" rel="noopener">solace.com</a></td><td>Free to use (proprietary, not open source)</td><td>Artemis or RabbitMQ (below)</td><td>Docker image <code>solace/solace-pubsub-standard</code>; web console on port 8080</td></tr>
+        <tr><td>Apache ActiveMQ Artemis</td><td>Open-source AMQP 1.0 broker</td><td><a href="https://activemq.apache.org/components/artemis/" target="_blank" rel="noopener">activemq.apache.org</a></td><td>Open source (Apache 2.0)</td><td>Itself open source</td><td>AMQP on 5672, web console on 8161 by default</td></tr>
+        <tr><td>RabbitMQ</td><td>Open-source broker; AMQP 1.0 is native in 4.x (a plugin in older 3.x versions)</td><td><a href="https://www.rabbitmq.com" target="_blank" rel="noopener">rabbitmq.com</a></td><td>Open source (MPL 2.0)</td><td>Itself open source</td><td>Use a <code>-management</code> image for the web UI on 15672</td></tr>
+        <tr><td>Python 3 with python-qpid-proton</td><td>Small AMQP 1.0 publisher and consumer scripts against the local brokers</td><td><a href="https://www.python.org" target="_blank" rel="noopener">python.org</a>, <a href="https://qpid.apache.org/proton/" target="_blank" rel="noopener">qpid.apache.org/proton</a></td><td>Open source</td><td>Itself open source</td><td><code>pip install python-qpid-proton</code></td></tr>
+        <tr><td>WireMock</td><td>Mock warehouse API (local variant)</td><td><a href="https://wiremock.org" target="_blank" rel="noopener">wiremock.org</a></td><td>Open source</td><td>Itself open source; <a href="https://github.com/typicode/json-server" target="_blank" rel="noopener">json-server</a></td><td>Reach it from CPI through Cloud Connector (<a href="31-cloud-connector.html">Topic 31</a>)</td></tr>
+        <tr><td>Postman Echo</td><td>Trial-friendly public stand-in for the warehouse API</td><td><a href="https://postman-echo.com" target="_blank" rel="noopener">postman-echo.com</a></td><td>Free public service</td><td>WireMock locally</td><td>Test data only, never real customer data</td></tr>
+        <tr><td>VS Code</td><td>Edit Groovy, JSON and scripts</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">code.visualstudio.com</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>JSON and Groovy extensions</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Trial honesty</span>SAP has moved its eventing portfolio several times (Event Mesh default plan, the older dev plan, Advanced Event Mesh, and an event mesh capability inside Integration Suite). Which of these you can create in a trial or free-tier subaccount depends on the date and region. If you cannot create an Event Mesh instance, do the whole lab against <strong>Solace PubSub+ Standard</strong> locally (Chapter 5.6): the queue, topic and subscription concepts are identical, and the CPI AMQP adapter can reach it through Cloud Connector where your adapter version supports the On-Premise proxy type (check SAP Help).</div>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection / entitlement</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Create an Event Mesh service instance</td><td>Subaccount entitlement for Event Mesh (plan <code>default</code>) plus Space Developer in the Cloud Foundry space</td><td>Entitlements: <span class="path">Subaccount → Entitlements → Edit → Add Service Plans</span> (<a href="04-btp-account-model.html">Topic 4</a>)</td></tr>
+        <tr><td>Open the Event Mesh management UI</td><td>Subscription to the Event Mesh application, plus the Event Mesh role collections (for example names starting with <code>Enterprise Messaging</code>; names may differ by release, check SAP Help)</td><td>Assign under <span class="path">Security → Users → your user → Assign Role Collection</span></td></tr>
+        <tr><td>Build and deploy iFlows</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>As in <a href="07-first-iflow.html">Topic 7</a>; names differ in booster setups</td></tr>
+        <tr><td>Deploy the OAuth2 Client Credentials artifact</td><td><code>PI_Administrator</code> or security material authorizations</td><td>See <a href="30-security-essentials.html">Topic 30</a></td></tr>
+        <tr><td>Call the publisher iFlow</td><td>Process Integration Runtime service key with <code>ESBMessaging.send</code></td><td>The <code>abc-iflow-client</code> key from Topic 7</td></tr>
+        <tr><td>AMQP adapter</td><td>Standard adapter, no extra activation</td><td>Message queues (JMS) capacity is <strong>not</strong> needed for AMQP</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="02-why-integration.html">Topic 2</a>: sync vs async and event-driven integration styles.</li>
+      <li><a href="07-first-iflow.html">Topic 7</a>: HTTPS sender, service keys, OAuth client credentials with curl.</li>
+      <li><a href="21-groovy-basics.html">Topic 21</a> and <a href="22-groovy-advanced.html">Topic 22</a>: JsonSlurper and JsonOutput.</li>
+      <li><a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>: Idempotent Process Call for duplicate protection.</li>
+      <li><a href="27-exception-handling-jms-retry.html">Topic 27</a>: JMS queues and retry, the tenant-internal counterpart of what Event Mesh does across systems.</li>
+      <li><a href="28-adapters-overview.html">Topic 28</a>: where the AMQP adapter sits in the adapter landscape.</li>
+      <li><a href="30-security-essentials.html">Topic 30</a>: the OAuth2 Client Credentials security material type.</li>
+      <li><a href="31-cloud-connector.html">Topic 31</a>: Cloud Connector, needed only for the local-broker and WireMock variants.</li>
+    </ul>
+
+    <h3>4. Sample files</h3>
+    <ul>
+      <li><code>em-descriptor-dev.json</code>: the Event Mesh service descriptor (Chapter 4, step 3).</li>
+      <li><code>order-4500000101.json</code>: the order the publisher iFlow receives (Chapter 4.2).</li>
+      <li><code>order-created-event.json</code>: the CloudEvent published to the topic (Chapter 4.2 and 5.2).</li>
+      <li><code>warehouse-order-4500000101.json</code>: the expected output at the mock warehouse (Chapter 4.2).</li>
+      <li><code>em.env</code>: environment variables for the curl scripts (Chapter 5.2).</li>
+    </ul>
+
+    <h3>5. Readiness checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Integration Suite with Cloud Integration</td><td>Design view opens, package <code>ABC_Order_Integration</code> exists</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Event Mesh entitlement or a local broker</td><td>Service Marketplace shows Event Mesh, or <code>docker ps</code> shows Solace running</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Event Mesh management UI access</td><td>Application opens and shows your message client</td><td><span class="badge optional">Optional</span> (REST management API works without it)</td></tr>
+        <tr><td>curl and jq</td><td><code>curl --version</code>, <code>jq --version</code></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Topic 7 service key for calling iFlows</td><td>Token request returns <code>access_token</code></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Cloud Connector connected</td><td>Only for local broker or WireMock variants</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 Three SAP eventing offerings compared</h3>
+    <p>"Event Mesh" is used for more than one SAP product. Before any design meeting, be clear which one you mean. The table reflects the general positioning; plan names, prices, limits and regional availability change, so always confirm on the SAP Discovery Center and SAP Help.</p>
+    <table>
+      <thead><tr><th>Aspect</th><th>SAP Event Mesh (BTP service)</th><th>SAP Integration Suite, Advanced Event Mesh</th><th>Event mesh capability inside Integration Suite</th></tr></thead>
+      <tbody>
+        <tr><td>What it is</td><td>Multi-tenant managed broker, created as a service instance per subaccount</td><td>Dedicated, enterprise-grade event brokers based on Solace PubSub+ technology, deployable in several regions and hyperscalers and linkable into a "mesh"</td><td>Broker functionality offered as a capability of the Integration Suite tenant (introduced around 2024; check SAP Help for current scope)</td></tr>
+        <tr><td>How you get it</td><td>Entitlement, service instance <code>enterprise-messaging</code> with plan <code>default</code>, plus UI subscription</td><td>Separate subscription; broker services created in the AEM Cloud Console</td><td>Activated in Integration Suite like other capabilities, depending on edition and licence</td></tr>
+        <tr><td>Configuration model</td><td>Service descriptor JSON: <code>emname</code>, <code>namespace</code>, <code>options</code>, <code>rules</code></td><td>Message VPNs, queues, topic subscriptions, client profiles, ACLs, Event Portal for design</td><td>Queues and topic subscriptions managed from the Integration Suite UI (labels may differ by release)</td></tr>
+        <tr><td>Protocols</td><td>AMQP 1.0 over WebSocket, MQTT over WebSocket, REST (HTTP)</td><td>AMQP 1.0, MQTT, JMS, REST, Solace SMF, WebSocket variants</td><td>AMQP for CPI connectivity; check SAP Help for others</td></tr>
+        <tr><td>Scale and features</td><td>Moderate volumes, simple setup, namespace isolation</td><td>High throughput, low latency, dynamic message routing between brokers, replay, rich monitoring</td><td>Designed for Integration Suite-centric scenarios with moderate volumes</td></tr>
+        <tr><td>Typical use</td><td>S/4HANA business events to CPI and BTP apps, small to medium volumes</td><td>Enterprise event backbone across many systems, regions and clouds</td><td>Customers who want eventing included with Integration Suite without a separate broker service</td></tr>
+        <tr><td>CPI connectivity</td><td>AMQP adapter (WebSocket, OAuth2 client credentials) or webhook to an HTTPS endpoint</td><td>AMQP adapter (TCP with TLS, typically basic or OAuth auth) or REST delivery points</td><td>AMQP adapter (see SAP Help for the exact host and authentication)</td></tr>
+        <tr><td>Status</td><td>Established; SAP positions newer offerings for new projects, check roadmap</td><td>Strategic for large-scale eventing</td><td>Newest; feature set growing</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">Release and plan differences</span>An older Event Mesh <code>dev</code> plan existed for trial use and is no longer the recommended way; plan availability in trial differs by region and date. Neo environments used the Enterprise Messaging service under older names. On Cloud Foundry today, the technical service name remains <code>enterprise-messaging</code> while the product name is SAP Event Mesh. For new enterprise programs, ask your SAP account team which offering is licensed: this decision is commercial as much as technical.</div>
+
+    <h3>3.2 SAP Event Mesh: the service descriptor</h3>
+    <p>When you create an Event Mesh instance with plan <code>default</code>, you pass a JSON <strong>service descriptor</strong>. It defines the message client's identity, which protocols are switched on, and which topics and queues the client may use.</p>
+    <div class="code"><div class="code-head"><span>JSON · em-descriptor-dev.json</span></div><pre><code>{
+  "emname": "abc-em-dev",
+  "namespace": "abc/orders/em",
+  "version": "1.1.0",
+  "options": {
+    "management": true,
+    "messagingrest": true,
+    "messaging": true
+  },
+  "rules": {
+    "queueRules": {
+      "publishFilter": [ "${namespace}/*" ],
+      "subscribeFilter": [ "${namespace}/*" ]
+    },
+    "topicRules": {
+      "publishFilter": [ "${namespace}/*" ],
+      "subscribeFilter": [ "${namespace}/*", "sap/s4/beh/*" ]
+    }
+  }
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Key</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>emname</code></td><td>Short name, letters, digits, hyphen (length limit, see SAP Help)</td><td>Name of the message client as shown in the management UI</td><td><code>abc-em-dev</code></td><td>Unique per subaccount; include the environment so dev and prod are never confused</td></tr>
+        <tr><td><code>namespace</code></td><td>Slash-separated segments; SAP documents a pattern like <code>org/client/id</code> and a maximum length</td><td>Prefix that all queues and topics of this client must start with</td><td><code>abc/orders/em</code></td><td>Cannot be changed later without recreating the instance; must not clash with another client's namespace</td></tr>
+        <tr><td><code>version</code></td><td>Descriptor schema version, for example <code>1.1.0</code></td><td>Which descriptor format the service should interpret</td><td><code>1.1.0</code></td><td>Copy the current version from SAP Help</td></tr>
+        <tr><td><code>options.management</code></td><td><code>true</code> / <code>false</code></td><td>Adds management API credentials to service keys (create queues and subscriptions by REST)</td><td><code>true</code></td><td>Without it, scripts cannot create queues; the UI still works</td></tr>
+        <tr><td><code>options.messagingrest</code></td><td><code>true</code> / <code>false</code></td><td>Enables the REST publish and consume API (protocol <code>httprest</code> in the key)</td><td><code>true</code></td><td>Needed for curl publishing and webhooks</td></tr>
+        <tr><td><code>options.messaging</code></td><td><code>true</code> / <code>false</code></td><td>Enables AMQP 1.0 and MQTT over WebSocket</td><td><code>true</code></td><td>Needed for the CPI AMQP adapter</td></tr>
+        <tr><td><code>rules.queueRules.publishFilter</code></td><td>List of name patterns</td><td>Which queues this client may send to directly</td><td><code>${namespace}/*</code></td><td><code>${namespace}</code> is a placeholder the service resolves, not a CPI expression</td></tr>
+        <tr><td><code>rules.queueRules.subscribeFilter</code></td><td>List of name patterns</td><td>Which queues this client may consume from</td><td><code>${namespace}/*</code></td><td>Other clients' queues are invisible unless allowed on both sides</td></tr>
+        <tr><td><code>rules.topicRules.publishFilter</code></td><td>List of topic patterns</td><td>Which topics this client may publish to</td><td><code>${namespace}/*</code></td><td>Publishing outside the allowed patterns is rejected (HTTP 403 style error over REST)</td></tr>
+        <tr><td><code>rules.topicRules.subscribeFilter</code></td><td>List of topic patterns</td><td>Which topics this client's queues may subscribe to</td><td>add <code>sap/s4/beh/*</code> or the S/4HANA client's namespace</td><td>Cross-client subscriptions need the publisher's rules to allow it too; check SAP Help for the exact cross-namespace syntax</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 The service key and what each part is for</h3>
+    <p>A service key on the Event Mesh instance contains several credential blocks. The shape below is shortened and the host names are typical for eu10; copy the real values from your own key.</p>
+    <div class="code"><div class="code-head"><span>JSON · service key abc-em-key (shortened, values replaced)</span></div><pre><code>{
+  "xsappname": "abc-em-dev!b12345|xbem-service-broker-!b2436",
+  "namespace": "abc/orders/em",
+  "management": [
+    {
+      "oa2": {
+        "clientid": "sb-default-1111...",
+        "clientsecret": "*****",
+        "tokenendpoint": "https://&lt;subdomain&gt;.authentication.eu10.hana.ondemand.com/oauth/token",
+        "granttype": "client_credentials"
+      },
+      "uri": "https://enterprise-messaging-hub-backend.cfapps.eu10.hana.ondemand.com"
+    }
+  ],
+  "messaging": [
+    {
+      "oa2": { "clientid": "sb-default-2222...", "clientsecret": "*****",
+               "tokenendpoint": "https://&lt;subdomain&gt;.authentication.eu10.hana.ondemand.com/oauth/token",
+               "granttype": "client_credentials" },
+      "protocol": [ "amqp10ws" ],
+      "broker": { "type": "sapmgw" },
+      "uri": "wss://enterprise-messaging-messaging-gateway.cfapps.eu10.hana.ondemand.com/protocols/amqp10ws"
+    },
+    {
+      "oa2": { "clientid": "sb-default-2222...", "clientsecret": "*****",
+               "tokenendpoint": "https://&lt;subdomain&gt;.authentication.eu10.hana.ondemand.com/oauth/token",
+               "granttype": "client_credentials" },
+      "protocol": [ "mqtt311ws" ],
+      "broker": { "type": "sapmgw" },
+      "uri": "wss://enterprise-messaging-messaging-gateway.cfapps.eu10.hana.ondemand.com/protocols/mqtt311ws"
+    },
+    {
+      "oa2": { "clientid": "sb-default-2222...", "clientsecret": "*****",
+               "tokenendpoint": "https://&lt;subdomain&gt;.authentication.eu10.hana.ondemand.com/oauth/token",
+               "granttype": "client_credentials" },
+      "protocol": [ "httprest" ],
+      "broker": { "type": "saprestmgw" },
+      "uri": "https://enterprise-messaging-pubsub.cfapps.eu10.hana.ondemand.com"
+    }
+  ]
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Block</th><th>Used by</th><th>What you take from it</th></tr></thead>
+      <tbody>
+        <tr><td><code>management[0]</code></td><td>Scripts that create queues and subscriptions</td><td><code>uri</code> plus its own <code>oa2</code> client</td></tr>
+        <tr><td><code>messaging</code> with <code>amqp10ws</code></td><td>CPI AMQP adapter</td><td>Host from <code>uri</code> (the part between <code>wss://</code> and the next <code>/</code>), path <code>/protocols/amqp10ws</code>, port 443, and the <code>oa2</code> values for the OAuth2 Client Credentials artifact</td></tr>
+        <tr><td><code>messaging</code> with <code>httprest</code></td><td>curl, Postman, webhooks, any REST publisher</td><td>Base <code>uri</code> for <code>/messagingrest/v1/...</code> calls and its <code>oa2</code> client</td></tr>
+        <tr><td><code>messaging</code> with <code>mqtt311ws</code></td><td>IoT or browser clients</td><td>Not used in this topic</td></tr>
+      </tbody>
+    </table>
+    <div class="callout danger"><span class="c-title">Never do this</span>Do not paste the service key into an iFlow, a Groovy script, a Git repository or a chat. Client secrets belong in CPI security material (<code>ABC_EM_OAUTH</code>) and in a local <code>em.env</code> file that is listed in <code>.gitignore</code>.</div>
+
+    <h3>3.4 Queue settings in Event Mesh</h3>
+    <p>When you create a queue in the management UI (or through the management API) you see these settings. Labels can differ by release; check SAP Help.</p>
+    <table>
+      <thead><tr><th>Setting</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Queue name</td><td>Namespace prefix (fixed) plus your local part</td><td>Full name becomes <code>abc/orders/em/created</code></td><td><code>created</code></td><td>Name is used URL-encoded in REST paths</td></tr>
+        <tr><td>Access Type</td><td>Non-Exclusive / Exclusive</td><td>Non-exclusive: several consumers compete. Exclusive: only one active consumer, strict ordering</td><td>Non-Exclusive</td><td>Several CPI worker nodes consume in parallel with Non-Exclusive, so order is not guaranteed</td></tr>
+        <tr><td>Max Queue Size</td><td>Bytes, up to the plan limit</td><td>How much the queue may hold before rejecting new messages</td><td>Plan default</td><td>A stopped consumer fills the queue; publishers then get errors</td></tr>
+        <tr><td>Max Message Size</td><td>Bytes, up to the plan limit</td><td>Largest single message accepted</td><td>Plan default</td><td>Large payloads: publish a thin event and fetch data by API</td></tr>
+        <tr><td>Max Redelivery Count</td><td>Number</td><td>How often an unacknowledged message is redelivered before it is dead-lettered or discarded</td><td><code>5</code></td><td>Unlimited redelivery plus a poison message blocks a consumer forever</td></tr>
+        <tr><td>Dead Message Queue</td><td>Another queue of the same client</td><td>Destination for messages that exceeded redeliveries or expired</td><td><code>abc/orders/em/created-dmq</code></td><td>Create the DMQ first, then reference it; monitor it</td></tr>
+        <tr><td>Respect TTL / Maximum TTL</td><td>On/off, seconds</td><td>Expire messages that were not consumed in time</td><td>86400 (1 day)</td><td>Expired messages are lost unless dead-lettered</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 Messaging REST API</h3>
+    <p>The REST API lets any HTTP client publish and consume. The paths below are the commonly documented ones for SAP Event Mesh; confirm them in the API reference on SAP Help or the SAP Business Accelerator Hub before you rely on them.</p>
+    <table>
+      <thead><tr><th>Operation</th><th>Method and path (relative to the <code>httprest</code> uri)</th><th>Important headers</th><th>Typical success response</th></tr></thead>
+      <tbody>
+        <tr><td>Publish to a topic</td><td><code>POST /messagingrest/v1/topics/{topic}/messages</code></td><td><code>Authorization: Bearer ...</code>, <code>x-qos: 0|1</code>, <code>Content-Type</code></td><td>204 No Content</td></tr>
+        <tr><td>Send to a queue directly</td><td><code>POST /messagingrest/v1/queues/{queue}/messages</code></td><td>Same</td><td>204 No Content</td></tr>
+        <tr><td>Consume one message from a queue</td><td><code>POST /messagingrest/v1/queues/{queue}/messages/consumption</code></td><td><code>x-qos</code>; with QoS 1 the response carries a message id header to acknowledge</td><td>200 with body, or 204 if the queue is empty</td></tr>
+        <tr><td>Acknowledge a consumed message (QoS 1)</td><td><code>POST /messagingrest/v1/queues/{queue}/messages/{messageId}/acknowledgement</code></td><td>Authorization</td><td>200</td></tr>
+      </tbody>
+    </table>
+    <p><strong>URL encoding matters:</strong> topic and queue names contain slashes. Inside a URL path a slash separates segments, so the name must be percent-encoded: <code>abc/orders/em/order/created/v1</code> becomes <code>abc%2Forders%2Fem%2Forder%2Fcreated%2Fv1</code>. Forgetting this is the number one cause of "404 Not Found" on publish.</p>
+    <p><strong>x-qos:</strong> <code>0</code> means the gateway accepts without persistence confirmation; <code>1</code> means it answers only after the message is stored. Use <code>1</code> for business events.</p>
+
+    <h3>3.6 Management API (create queues by script)</h3>
+    <table>
+      <thead><tr><th>Operation</th><th>Method and path (relative to the <code>management</code> uri)</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Create or update a queue</td><td><code>PUT /hub/rest/api/v1/management/messaging/queues/{queue}</code></td><td>JSON body with queue settings (optional)</td></tr>
+        <tr><td>List queues</td><td><code>GET /hub/rest/api/v1/management/messaging/queues</code></td><td>Returns name, message count, size</td></tr>
+        <tr><td>Add a topic subscription to a queue</td><td><code>PUT /hub/rest/api/v1/management/messaging/queues/{queue}/subscriptions/{topic}</code></td><td>Both names URL-encoded</td></tr>
+        <tr><td>Delete a queue</td><td><code>DELETE /hub/rest/api/v1/management/messaging/queues/{queue}</code></td><td>Messages are lost</td></tr>
+      </tbody>
+    </table>
+    <p>Paths as commonly documented; verify against the Event Mesh management API reference on SAP Help.</p>
+
+    <h3>3.7 Webhooks: push instead of pull</h3>
+    <p>A <strong>webhook subscription</strong> makes Event Mesh take messages from a queue and POST each one to an HTTPS URL. The target can be a CPI HTTPS sender endpoint. Settings in the UI typically include: subscription name, queue, quality of service, webhook URL, default content type, authentication (none, basic, OAuth2 client credentials) and a handshake option. The handshake follows the CloudEvents webhook specification: before delivering, the broker sends an <code>OPTIONS</code> request with a <code>WebHook-Request-Origin</code> header and expects the target to allow it. A CPI HTTPS endpoint does not answer that by default, so for a CPI target you normally <strong>exempt the handshake</strong> (label may differ by release; check SAP Help). Webhook consumers are simple, but you lose control of the consumption rate: the broker pushes as fast as the target answers. The AMQP sender adapter is the more controllable choice.</p>
+
+    <h3>3.8 The CPI AMQP adapter: what happens at runtime</h3>
+    <p>The AMQP adapter opens a long-lived AMQP 1.0 connection. For SAP Event Mesh the connection is tunnelled through a WebSocket on port 443 because AMQP's native port 5671/5672 is not exposed. Before connecting, CPI fetches an OAuth access token using the OAuth2 Client Credentials artifact and refreshes it when it expires.</p>
+    <ul>
+      <li><strong>Receiver side (publish)</strong>: for every message that reaches the AMQP receiver channel, the adapter sends the body to the configured queue or topic as one AMQP message and waits for the broker to settle it. If the broker rejects it, the step fails and your exception subprocess runs.</li>
+      <li><strong>Sender side (consume)</strong>: on every worker node of the tenant a consumer is attached to the queue. When a message arrives the iFlow starts. If the iFlow completes, CPI acknowledges (accepts) the message and the broker deletes it. If the iFlow fails, CPI does not accept it, the broker <strong>redelivers</strong> later, and after the queue's Max Redelivery Count the message goes to the dead message queue. Because nodes compete, ordering is not guaranteed.</li>
+      <li>AMQP application properties of an incoming message become Camel headers in the iFlow, and on the receiver side selected headers can be sent as AMQP properties (see the field list; behaviour may differ by adapter version).</li>
+    </ul>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant P as Publisher iFlow
+  participant X as XSUAA token service
+  participant B as SAP Event Mesh
+  participant C as Consumer iFlow
+  P->>X: client credentials token request
+  X-->>P: access token
+  P->>B: AMQP over WebSocket, send to topic
+  B-->>P: settled, stored
+  B->>B: copy into subscribed queue
+  C->>B: AMQP consumer attached to queue
+  B->>C: deliver message
+  C->>C: process, call warehouse
+  C-->>B: accept, message removed
+</pre>
+      <div class="diagram-caption">Figure: The publisher and the consumer never talk to each other. If the consumer fails, it does not accept and the broker redelivers.</div>
+    </div>
+
+    <h3>3.9 AMQP receiver adapter: every field</h3>
+    <p>Field labels below match the AMQP adapter as commonly seen in Cloud Integration; adapter versions add fields over time, so labels may differ by release; check SAP Help (search "Configure the AMQP Receiver Adapter").</p>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td>Name</td><td>Free text</td><td>Channel name in the model</td><td><code>EM_Publish_OrderCreated</code></td><td>Use a meaningful name; it appears in MPL</td></tr>
+        <tr><td>Connection</td><td>Transport Protocol</td><td>TCP / WebSocket</td><td>How AMQP is carried</td><td>WebSocket</td><td>SAP Event Mesh needs WebSocket; Solace and Artemis usually TCP</td></tr>
+        <tr><td>Connection</td><td>Host</td><td>Host name only, no scheme</td><td>Broker gateway host</td><td><code>enterprise-messaging-messaging-gateway.cfapps.eu10.hana.ondemand.com</code></td><td>Do not include <code>wss://</code> or the path</td></tr>
+        <tr><td>Connection</td><td>Port</td><td>Number</td><td>Broker port</td><td><code>443</code></td><td>5671 (TLS) or 5672 (plain) for TCP brokers</td></tr>
+        <tr><td>Connection</td><td>Path</td><td>URL path (WebSocket only)</td><td>WebSocket endpoint path</td><td><code>/protocols/amqp10ws</code></td><td>Copy from the <code>amqp10ws</code> uri in the service key</td></tr>
+        <tr><td>Connection</td><td>Proxy Type</td><td>Internet / On-Premise (availability depends on adapter version)</td><td>Direct or through Cloud Connector</td><td>Internet</td><td>On-Premise plus Location ID for a local broker via a TCP mapping</td></tr>
+        <tr><td>Connection</td><td>Location ID</td><td>Cloud Connector location</td><td>Selects which Cloud Connector</td><td><code>ABC_PUNE</code></td><td>Only with On-Premise</td></tr>
+        <tr><td>Connection</td><td>Connect with TLS</td><td>On/off</td><td>Encrypts the connection</td><td>On (WebSocket to Event Mesh is always TLS)</td><td>The broker certificate must be trusted by the tenant keystore</td></tr>
+        <tr><td>Connection</td><td>Authentication</td><td>None / SASL / OAuth2 Client Credentials (list may vary)</td><td>How CPI authenticates to the broker</td><td>OAuth2 Client Credentials</td><td>SASL means user and password (User Credentials artifact)</td></tr>
+        <tr><td>Connection</td><td>Credential Name</td><td>Name of deployed security material</td><td>Credentials used for authentication</td><td><code>ABC_EM_OAUTH</code></td><td>Name is case-sensitive and must be deployed before the iFlow runs</td></tr>
+        <tr><td>Processing</td><td>Destination Type</td><td>Queue / Topic</td><td>Whether to send to a queue or publish to a topic</td><td>Topic</td><td>Topic gives fan-out; queue is point-to-point</td></tr>
+        <tr><td>Processing</td><td>Destination Name</td><td>Text; Camel expressions such as <code>${header.x}</code> supported in many versions</td><td>The queue or topic address</td><td><code>topic:abc/orders/em/order/created/v1</code></td><td>For SAP Event Mesh the address is commonly written with a <code>topic:</code> or <code>queue:</code> prefix; check SAP Help for whether your version needs it</td></tr>
+        <tr><td>Processing</td><td>Expiration Period (in s)</td><td>Seconds, empty for no expiry</td><td>Sets a TTL on the published message</td><td>empty</td><td>Only effective if the broker respects TTL</td></tr>
+        <tr><td>Processing</td><td>Delivery</td><td>Persistent / Non-Persistent</td><td>Durable (survives broker restart) or not</td><td>Persistent</td><td>Non-persistent business events can be lost</td></tr>
+        <tr><td>Message Properties (version-dependent)</td><td>Header-to-property handling</td><td>Header names or patterns</td><td>Which Camel headers become AMQP application properties</td><td><code>EventType</code></td><td>Do not leak internal headers such as Authorization</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.10 AMQP sender adapter: every field</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Connection</td><td>Transport Protocol, Host, Port, Path, Proxy Type, Location ID, Connect with TLS, Authentication, Credential Name</td><td>As in the receiver</td><td>Same meaning as in 3.9</td><td>WebSocket, gateway host, 443, <code>/protocols/amqp10ws</code>, OAuth2, <code>ABC_EM_OAUTH</code></td><td>Sender and receiver can share one credential if the same client has both rights</td></tr>
+        <tr><td>Processing</td><td>Queue Name</td><td>Queue address</td><td>The queue CPI consumes from</td><td><code>queue:abc/orders/em/created</code></td><td>Consumers read <strong>queues</strong>, never topics directly in Event Mesh</td></tr>
+        <tr><td>Processing</td><td>Number of Concurrent Processes</td><td>Number</td><td>Parallel consumers per worker node</td><td><code>1</code></td><td>Total parallelism equals value times number of nodes; keep low if the target is slow</td></tr>
+        <tr><td>Processing</td><td>Max. Number of Prefetched Messages (label may differ)</td><td>Number</td><td>How many messages a consumer pulls ahead</td><td><code>5</code></td><td>High prefetch plus a crash means more redeliveries</td></tr>
+        <tr><td>Processing</td><td>Consume Expiry / Message expiry handling (version-dependent)</td><td>Seconds</td><td>Drops or handles messages older than a threshold</td><td>empty</td><td>Check SAP Help for your version</td></tr>
+        <tr><td>Processing / Retry</td><td>Max. Number of Retries / Retry Interval / Exponential Backoff / Maximum Retry Interval (labels may differ)</td><td>Numbers, on/off</td><td>How CPI handles failures before giving the message back or dead-lettering it</td><td>retries 5, interval 1 min, backoff on</td><td>Broker-side Max Redelivery Count also applies; align both so you know which one triggers first</td></tr>
+        <tr><td>Processing</td><td>Dead-Letter Queue handling (label may differ)</td><td>On/off</td><td>Whether CPI stops consuming a message that keeps crashing the worker</td><td>On</td><td>Protects the tenant from poison messages</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.11 OAuth2 Client Credentials artifact for Event Mesh</h3>
+    <table>
+      <thead><tr><th>Field</th><th>Value from the service key</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Name</td><td><code>ABC_EM_OAUTH</code></td><td>Same name in dev, QA, prod; values differ</td></tr>
+        <tr><td>Grant Type</td><td>Client Credentials</td><td></td></tr>
+        <tr><td>Token Service URL</td><td><code>messaging[amqp10ws].oa2.tokenendpoint</code></td><td>Already ends with <code>/oauth/token</code>; do not append it again</td></tr>
+        <tr><td>Client ID / Client Secret</td><td><code>oa2.clientid</code> / <code>oa2.clientsecret</code></td><td>Use the messaging client, not the management client</td></tr>
+        <tr><td>Client Authentication</td><td>Send as Basic Authentication header (or body parameter)</td><td>Both normally work with XSUAA; label may differ by release</td></tr>
+        <tr><td>Include Scope / Content Type</td><td>Off / application/x-www-form-urlencoded</td><td>Keep defaults unless SAP Help says otherwise</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.12 S/4HANA business events (overview)</h3>
+    <p>S/4HANA raises standard <strong>business events</strong> (for example when a sales order, business partner or product is created or changed) through <strong>Enterprise Event Enablement</strong>. In S/4HANA on-premise (from release 1909 onward, with details depending on support package) you configure it roughly like this:</p>
+    <ol>
+      <li>Create an Event Mesh instance for S/4HANA with its own namespace (for example <code>abc/s4d/em</code>) and a service key.</li>
+      <li>In S/4HANA create a <strong>channel</strong> from the service key (transaction <code>/IWXBE/CONFIG</code>; the exact transaction and wizard depend on release, check SAP Help). The channel stores the broker connection and OAuth data.</li>
+      <li>Create an <strong>outbound binding</strong> (channel binding) that assigns the topics to publish, for example the sales order created event. Transaction <code>/IWXBE/OUTBOUND_CFG</code> on newer releases; check SAP Help.</li>
+      <li>Monitor with the event monitor (for example <code>/IWXBE/EVENT_MONITOR</code>).</li>
+    </ol>
+    <p>Standard event topics follow the pattern <code>sap/s4/beh/&lt;object&gt;/v1/&lt;Entity&gt;/&lt;Action&gt;/v1</code>, for example <code>sap/s4/beh/salesorder/v1/SalesOrder/Created/v1</code>, and on the broker they appear behind the channel's namespace (and often a <code>ce/</code> segment), for example <code>abc/s4d/em/ce/sap/s4/beh/salesorder/v1/SalesOrder/Created/v1</code>. Treat these strings as illustrative: look up the exact topic of each event in the event catalogue on the <a href="https://api.sap.com" target="_blank" rel="noopener">SAP Business Accelerator Hub</a> (category Events) and in your channel. S/4HANA Cloud uses a communication arrangement instead of the transactions (commonly SAP_COM_0092 for Enterprise Eventing; check SAP Help).</p>
+    <div class="code"><div class="code-head"><span>JSON · shape of an S/4HANA sales order created event (illustrative, CloudEvents structured mode)</span></div><pre><code>{
+  "type": "sap.s4.beh.salesorder.v1.SalesOrder.Created.v1",
+  "specversion": "1.0",
+  "source": "/default/sap.s4.beh/S4D_100",
+  "id": "a1b2c3d4-0000-1111-2222-333344445555",
+  "time": "2026-12-02T09:15:00Z",
+  "datacontenttype": "application/json",
+  "data": {
+    "SalesOrder": "4500000101",
+    "EventRaisedDateTime": "2026-12-02T09:15:00Z",
+    "SalesOrderType": "OR",
+    "SalesOrganization": "1000",
+    "SoldToParty": "500000"
+  }
+}</code></pre></div>
+    <p>This is a notification event: it carries keys, not items. A consumer iFlow reads the full order with the OData adapter (<a href="32-s4hana-odata-adapter.html">Topic 32</a>) using <code>data.SalesOrder</code>.</p>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>Lab goal: CPI publishes an ABC order-created event to topic <code>abc/orders/em/order/created/v1</code>; queue <code>abc/orders/em/created</code> is subscribed to that topic; a second iFlow consumes the queue over AMQP and forwards a warehouse order to a mock warehouse API. Along the way you publish one event with curl to prove the broker works before CPI is involved.</p>
+
+    <h3>4.1 Design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  CU["curl or Postman"] -->|"HTTPS POST order JSON"| F1["iFlow 1 ABC_HTTP_to_EventMesh_OrderCreated"]
+  F1 -->|"Groovy builds CloudEvent"| F1S["AMQP receiver, topic"]
+  F1S --> T["Topic abc/orders/em/order/created/v1"]
+  T -->|"subscription"| Q["Queue abc/orders/em/created"]
+  Q -->|"AMQP sender"| F2["iFlow 2 ABC_EventMesh_to_Warehouse_OrderCreated"]
+  F2 -->|"Groovy maps to warehouse JSON"| H["HTTP receiver"]
+  H --> W["Mock warehouse: postman-echo or WireMock"]
+</pre>
+      <div class="diagram-caption">Figure: Two iFlows that never call each other. The topic and queue in between are the contract.</div>
+    </div>
+
+    <h3>4.2 Payloads</h3>
+    <div class="code"><div class="code-head"><span>JSON · order-4500000101.json (input to iFlow 1)</span></div><pre><code>{
+  "OrderID": "4500000101",
+  "Customer": "500000",
+  "CustomerName": "XYZ Retail Ltd.",
+  "Country": "IN",
+  "Currency": "INR",
+  "OrderDate": "2026-12-02",
+  "Items": [
+    { "Item": 10, "Material": "FG100", "Description": "Steel Cabinet", "Quantity": 2, "Price": 15000 },
+    { "Item": 20, "Material": "PACK01", "Description": "Carton Box", "Quantity": 10, "Price": 45 }
+  ]
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · order-created-event.json (published to the topic by iFlow 1)</span></div><pre><code>{
+  "specversion": "1.0",
+  "type": "abc.manufacturing.order.created.v1",
+  "source": "/abc/cpi/abc-dev",
+  "id": "9b1e6f52-3a0c-4f7e-9d3b-1c2f8a7e5d40",
+  "time": "2026-12-02T09:15:00.123Z",
+  "subject": "4500000101",
+  "datacontenttype": "application/json",
+  "data": {
+    "OrderID": "4500000101",
+    "Customer": "500000",
+    "CustomerName": "XYZ Retail Ltd.",
+    "Country": "IN",
+    "Currency": "INR",
+    "OrderDate": "2026-12-02",
+    "Items": [
+      { "Item": 10, "Material": "FG100", "Description": "Steel Cabinet", "Quantity": 2, "Price": 15000 },
+      { "Item": 20, "Material": "PACK01", "Description": "Carton Box", "Quantity": 10, "Price": 45 }
+    ]
+  }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · warehouse-order-4500000101.json (what iFlow 2 sends to the warehouse)</span></div><pre><code>{
+  "warehouseOrder": {
+    "reference": "4500000101",
+    "eventId": "9b1e6f52-3a0c-4f7e-9d3b-1c2f8a7e5d40",
+    "shipTo": "500000",
+    "shipToName": "XYZ Retail Ltd.",
+    "country": "IN",
+    "requestedDate": "2026-12-02",
+    "lines": [
+      { "line": 10, "sku": "FG100", "qty": 2 },
+      { "line": 20, "sku": "PACK01", "qty": 10 }
+    ]
+  }
+}</code></pre></div>
+
+    <h3>4.3 Part A: create the Event Mesh instance, queue and subscription</h3>
+    <ol class="steps">
+      <li><strong>Check the entitlement</strong> Open <span class="path">BTP cockpit → abc-dev subaccount → Entitlements</span>. Confirm SAP Event Mesh with plan <code>default</code> is assigned. If not, <strong>Edit → Add Service Plans</strong>, search "Event Mesh", tick <code>default</code>, <strong>Add</strong>, <strong>Save</strong>.</li>
+      <li><strong>Subscribe to the management UI</strong> <span class="path">Services → Service Marketplace → Event Mesh → Create</span>, choose the application subscription plan offered (often <code>standard</code>; check what is listed). Then assign the Event Mesh role collections to your user under <span class="path">Security → Users</span>.</li>
+      <li><strong>Prepare the descriptor</strong> Save <code>em-descriptor-dev.json</code> from Chapter 3.2 on your machine. Validate it with <code>jq . em-descriptor-dev.json</code>: if jq prints it back, the JSON is valid.</li>
+      <li><strong>Create the instance</strong> <span class="path">Services → Service Marketplace → Event Mesh → Create</span>. Plan <code>default</code>, runtime Cloud Foundry, space <code>dev</code>, instance name <code>abc-em-dev</code>. On the parameters page choose <strong>JSON</strong> and paste the descriptor (or upload the file). Click <strong>Create</strong>. CLI alternative: <code>cf create-service enterprise-messaging default abc-em-dev -c em-descriptor-dev.json</code>.</li>
+      <li><strong>Wait for "Created"</strong> In <span class="path">Services → Instances and Subscriptions</span> the status changes from "Creating" to "Created". With the CLI: <code>cf service abc-em-dev</code>.
+        <div class="callout tip"><span class="c-title">What you should see</span>Instance <code>abc-em-dev</code>, service Event Mesh, plan default, status Created. If creation fails, the message usually points at the descriptor (namespace format, rules syntax).</div></li>
+      <li><strong>Create a service key</strong> Click the instance, <strong>Create</strong> under Service Keys, name <code>abc-em-key</code>, no parameters, <strong>Create</strong>. CLI: <code>cf create-service-key abc-em-dev abc-em-key</code> and <code>cf service-key abc-em-dev abc-em-key</code>. Copy the JSON into a local file you never commit.</li>
+      <li><strong>Open the management UI</strong> <span class="path">Instances and Subscriptions → Subscriptions → Event Mesh → Go to Application</span>. You see a tile per message client. Open <strong>abc-em-dev</strong>.</li>
+      <li><strong>Explore the tabs</strong> The message client view typically offers <strong>Overview</strong>, <strong>Queues</strong>, <strong>Webhooks</strong>, <strong>Events</strong> (where events are catalogued) and <strong>Test</strong> (tab names may differ by release). The Overview shows the namespace and the rules from your descriptor.</li>
+      <li><strong>Create the dead message queue first</strong> <span class="path">Queues → Create</span>. The namespace <code>abc/orders/em/</code> is shown as a fixed prefix. Type <code>created-dmq</code>. Leave defaults, <strong>Create</strong>.</li>
+      <li><strong>Create the main queue</strong> <span class="path">Queues → Create</span>, name <code>created</code> (full name <code>abc/orders/em/created</code>). Access Type Non-Exclusive, Max Redelivery Count <code>5</code>, Dead Message Queue <code>abc/orders/em/created-dmq</code>, Respect TTL on, Maximum TTL <code>86400</code>. <strong>Create</strong>.</li>
+      <li><strong>Add the topic subscription</strong> In the queue row open <strong>Actions → Queue Subscriptions</strong> (label may differ). Enter topic <code>abc/orders/em/order/created/v1</code>, click <strong>Add</strong>.
+        <div class="callout tip"><span class="c-title">What you should see</span>The queue shows one subscription and 0 messages. Any message published to that exact topic now lands in this queue.</div></li>
+      <li><strong>Test in the UI</strong> Open the <strong>Test</strong> tab. Choose <strong>Topic</strong>, select or type <code>abc/orders/em/order/created/v1</code>, paste the event JSON from 4.2, <strong>Publish</strong>. Switch to Queues: <code>abc/orders/em/created</code> shows 1 message. Back in Test choose the queue and <strong>Consume</strong>: the message appears and the count returns to 0.</li>
+    </ol>
+
+    <h3>4.4 Part B: publish with curl (prove the broker before CPI)</h3>
+    <ol class="steps">
+      <li><strong>Create em.env</strong> With the values from the <code>httprest</code> block of the service key (Chapter 5.2 shows the file). Run <code>source em.env</code> in Git Bash.</li>
+      <li><strong>Get a token and publish</strong> Run the script from Chapter 5.2. Expected: <code>HTTP/1.1 204 No Content</code>.
+        <div class="callout tip"><span class="c-title">What you should see</span>The queue count goes to 1 in the UI. If you get 404, the topic was not URL-encoded; 403 means the topic is outside your publish rules; 401 means token problems.</div></li>
+      <li><strong>Consume it with curl</strong> Run the consume command from Chapter 5.2 with <code>x-qos: 0</code>. The response body is your event; the queue is empty again. Running it once more returns 204 (nothing to consume).</li>
+    </ol>
+
+    <h3>4.5 Part C: the security material</h3>
+    <ol class="steps">
+      <li><strong>Open Security Material</strong> <span class="path">Integration Suite → Monitor → Integrations and APIs → Manage Security → Security Material</span>.</li>
+      <li><strong>Create OAuth2 Client Credentials</strong> <span class="path">Create → OAuth2 Client Credentials</span>. Name <code>ABC_EM_OAUTH</code>; Token Service URL, Client ID, Client Secret from the <code>amqp10ws</code> block; Client Authentication <strong>Send as Basic Authentication</strong>; <strong>Deploy</strong>.
+        <div class="callout tip"><span class="c-title">What you should see</span><code>ABC_EM_OAUTH</code> in the list with type OAuth2 Client Credentials and status Deployed.</div></li>
+      <li><strong>Optional connectivity check</strong> <span class="path">Manage Security → Connectivity Tests → AMQP</span> (if offered in your release): enter host, port 443, path <code>/protocols/amqp10ws</code>, WebSocket, OAuth2 with <code>ABC_EM_OAUTH</code>, <strong>Send</strong>. A successful test proves token and network before you touch an iFlow.</li>
+    </ol>
+
+    <h3>4.6 Part D: publisher iFlow</h3>
+    <ol class="steps">
+      <li><strong>Create the iFlow</strong> <span class="path">Design → Integrations and APIs → ABC_Order_Integration → Edit → Add → Integration Flow</span>. Name <code>ABC_HTTP_to_EventMesh_OrderCreated</code>, <strong>OK</strong>, then <strong>Edit</strong>.</li>
+      <li><strong>HTTPS sender</strong> Connect Sender to Start, adapter <strong>HTTPS</strong>. Address <code>/abc/events/order-created</code>, Authorization <strong>User Role</strong>, role <code>ESBMessaging.send</code>, CSRF Protected off (as in Topic 7).</li>
+      <li><strong>Content Modifier "Read keys"</strong> Add <span class="path">Transformation → Content Modifier</span> after Start. On <strong>Exchange Property</strong> add property <code>EventTopic</code>, Source Type <strong>Constant</strong>, Source Value <code>topic:abc/orders/em/order/created/v1</code>. Reading JSON fields such as the order number is left to the script in the next step. (Holding the topic in a property lets you externalize it later.)</li>
+      <li><strong>Groovy script "BuildCloudEvent"</strong> Add <span class="path">Transformation → Script → Groovy Script</span>, create <code>BuildCloudEvent.groovy</code> with the code in Chapter 5.1. It sets the body to the CloudEvent, property <code>EventId</code>, header <code>OrderID</code>.</li>
+      <li><strong>Send step</strong> Add <span class="path">Call → External Call → Send</span> after the script. Add a <strong>Receiver</strong> participant named <code>EventMesh</code> and connect Send to it.</li>
+      <li><strong>Choose AMQP</strong> On the new channel pick adapter <strong>AMQP</strong>; if a transport choice appears, select <strong>WebSocket</strong>.</li>
+      <li><strong>Connection tab</strong> Host <code>enterprise-messaging-messaging-gateway.cfapps.eu10.hana.ondemand.com</code> (from your key), Port <code>443</code>, Path <code>/protocols/amqp10ws</code>, Proxy Type Internet, Authentication <strong>OAuth2 Client Credentials</strong>, Credential Name <code>ABC_EM_OAUTH</code>.</li>
+      <li><strong>Processing tab</strong> Destination Type <strong>Topic</strong>, Destination Name <code>${property.EventTopic}</code> (or the literal <code>topic:abc/orders/em/order/created/v1</code> if your version does not resolve expressions here), Delivery <strong>Persistent</strong>.</li>
+      <li><strong>Content Modifier "Response"</strong> After Send add a Content Modifier. Header <code>CamelHttpResponseCode</code> Constant <code>202</code>; header <code>Content-Type</code> Constant <code>application/json</code>; Message Body (Expression): <code>{"status":"accepted","orderId":"${header.OrderID}","eventId":"${property.EventId}"}</code>.</li>
+      <li><strong>Save and deploy</strong> <strong>Save</strong>, <strong>Deploy</strong>. Watch <span class="path">Monitor → Integrations and APIs → Manage Integration Content</span> until status is <strong>Started</strong> and copy the endpoint URL.
+        <div class="callout tip"><span class="c-title">What you should see</span>Status Started with endpoint <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/events/order-created</code>. The exact host is shown in your own tenant.</div></li>
+      <li><strong>Call it</strong> Use the curl in Chapter 7.1 with <code>order-4500000101.json</code>. Expected: HTTP 202 and the small JSON acknowledgement.
+        <div class="callout tip"><span class="c-title">What you should see</span>In the Event Mesh UI queue <code>abc/orders/em/created</code> shows 1 message. In <span class="path">Monitor → Monitor Message Processing</span> the publisher message is Completed.</div></li>
+    </ol>
+
+    <h3>4.7 Part E: consumer iFlow</h3>
+    <ol class="steps">
+      <li><strong>Create the iFlow</strong> Name <code>ABC_EventMesh_to_Warehouse_OrderCreated</code> in the same package.</li>
+      <li><strong>AMQP sender</strong> Connect Sender (rename it <code>EventMesh</code>) to Start with adapter <strong>AMQP</strong>, WebSocket. Connection as in Part D. Processing: Queue Name <code>queue:abc/orders/em/created</code>, Number of Concurrent Processes <code>1</code>, retry with exponential backoff (labels per your version).</li>
+      <li><strong>Groovy script "MapToWarehouse"</strong> Add a Groovy Script after Start with <code>MapToWarehouse.groovy</code> from Chapter 5.3.</li>
+      <li><strong>Request Reply to the warehouse</strong> Add <span class="path">Call → External Call → Request Reply</span>, Receiver <code>Warehouse</code>, adapter <strong>HTTP</strong>. Address <code>https://postman-echo.com/post</code> for trial (or <code>http://wiremock-virtual:8080/api/warehouse/orders</code> with Proxy Type On-Premise and Location ID <code>ABC_PUNE</code> for WireMock). Method POST, Authentication None, Request Headers <code>Content-Type|X-Event-Id</code>, Throw Exception on Failure on.</li>
+      <li><strong>Log the result</strong> Optional Content Modifier after Request Reply storing <code>${header.CamelHttpResponseCode}</code> in property <code>WarehouseStatus</code>, and a custom header via a small script (<a href="08-monitoring-debugging.html">Topic 8</a>) so you can search MPLs by order number.</li>
+      <li><strong>Deploy</strong> Save and deploy. When it starts, the consumer attaches to the queue and immediately takes the message published in Part D.
+        <div class="callout tip"><span class="c-title">What you should see</span>The queue count drops to 0. A new MPL for <code>ABC_EventMesh_to_Warehouse_OrderCreated</code> is Completed. With trace on, the Request Reply step shows the warehouse JSON; postman-echo returns it inside its <code>json</code> field.</div></li>
+      <li><strong>End-to-end</strong> Call iFlow 1 again with order <code>4500000102</code>. Within seconds iFlow 2 runs. You have built a publish-subscribe integration.</li>
+    </ol>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 BuildCloudEvent.groovy (publisher iFlow)</h3>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/BuildCloudEvent.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+
+def Message processData(Message message) {
+    def order = new JsonSlurper().parseText(message.getBody(String))
+    if (!order.OrderID) {
+        throw new IllegalArgumentException("OrderID missing in input")
+    }
+    String eventId = UUID.randomUUID().toString()
+    def event = [
+        specversion    : "1.0",
+        type           : "abc.manufacturing.order.created.v1",
+        source         : "/abc/cpi/abc-dev",
+        id             : eventId,
+        time           : OffsetDateTime.now(ZoneOffset.UTC).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+        subject        : order.OrderID.toString(),
+        datacontenttype: "application/json",
+        data           : order
+    ]
+    message.setBody(JsonOutput.toJson(event))
+    message.setProperty("EventId", eventId)
+    message.setHeader("OrderID", order.OrderID.toString())
+    message.setHeader("Content-Type", "application/cloudevents+json")
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line(s)</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>JsonSlurper().parseText</code></td><td>Parses the incoming order into maps and lists</td></tr>
+        <tr><td><code>throw new IllegalArgumentException</code></td><td>Fails early (HTTP 500 to the caller unless an exception subprocess maps it to 400, <a href="27-exception-handling-jms-retry.html">Topic 27</a>) instead of publishing a broken event</td></tr>
+        <tr><td><code>UUID.randomUUID()</code></td><td>CloudEvents <code>id</code>; consumers use it for duplicate detection</td></tr>
+        <tr><td><code>OffsetDateTime.now(ZoneOffset.UTC)</code></td><td>RFC 3339 timestamp in UTC, as CloudEvents expects</td></tr>
+        <tr><td><code>data: order</code></td><td>Embeds the full order (a data event)</td></tr>
+        <tr><td><code>JsonOutput.toJson</code></td><td>Serialises the map to compact JSON</td></tr>
+        <tr><td><code>setProperty("EventId")</code></td><td>Used later in the HTTP response; properties never leave the iFlow</td></tr>
+        <tr><td><code>setHeader("OrderID")</code></td><td>Available for the response and, if configured, as an AMQP application property</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 curl: token, publish, consume, acknowledge, manage</h3>
+    <div class="code"><div class="code-head"><span>Bash · em.env (from the httprest and management blocks; add to .gitignore)</span></div><pre><code>export EM_TOKEN_URL='https://&lt;subdomain&gt;.authentication.eu10.hana.ondemand.com/oauth/token'
+export EM_CLIENT_ID='sb-default-2222...'
+export EM_CLIENT_SECRET='*****'
+export EM_REST_URI='https://enterprise-messaging-pubsub.cfapps.eu10.hana.ondemand.com'
+export EM_MGMT_URI='https://enterprise-messaging-hub-backend.cfapps.eu10.hana.ondemand.com'
+export EM_MGMT_CLIENT_ID='sb-default-1111...'
+export EM_MGMT_CLIENT_SECRET='*****'</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · publish-order-created.sh</span></div><pre><code>source em.env
+
+# 1. OAuth token (client credentials) for the messaging client
+TOKEN=$(curl -s -X POST "$EM_TOKEN_URL" \
+  -u "$EM_CLIENT_ID:$EM_CLIENT_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)
+
+# 2. URL-encode the topic: every / becomes %2F
+TOPIC=$(printf '%s' 'abc/orders/em/order/created/v1' | jq -sRr @uri)
+echo "$TOPIC"     # abc%2Forders%2Fem%2Forder%2Fcreated%2Fv1
+
+# 3. Publish with guaranteed delivery (x-qos 1)
+curl -i -X POST "$EM_REST_URI/messagingrest/v1/topics/$TOPIC/messages" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "x-qos: 1" \
+  -H "Content-Type: application/cloudevents+json" \
+  --data-binary @order-created-event.json</code></pre></div>
+    <p>Expected: <code>HTTP/1.1 204 No Content</code>. To send straight to the queue instead (no fan-out), replace the path with <code>/messagingrest/v1/queues/abc%2Forders%2Fem%2Fcreated/messages</code>.</p>
+    <div class="code"><div class="code-head"><span>Bash · consume and acknowledge</span></div><pre><code>QUEUE=$(printf '%s' 'abc/orders/em/created' | jq -sRr @uri)
+
+# QoS 0: message is removed as soon as it is delivered
+curl -i -X POST "$EM_REST_URI/messagingrest/v1/queues/$QUEUE/messages/consumption" \
+  -H "Authorization: Bearer $TOKEN" -H "x-qos: 0"
+
+# QoS 1: read the message id from the response headers, then acknowledge
+curl -s -D headers.txt -X POST "$EM_REST_URI/messagingrest/v1/queues/$QUEUE/messages/consumption" \
+  -H "Authorization: Bearer $TOKEN" -H "x-qos: 1" -o event.json
+MSGID=$(grep -i '^x-message-id:' headers.txt | awk '{print $2}' | tr -d '\r')
+curl -i -X POST "$EM_REST_URI/messagingrest/v1/queues/$QUEUE/messages/$MSGID/acknowledgement" \
+  -H "Authorization: Bearer $TOKEN"</code></pre></div>
+    <p>The header name used for the message id (<code>x-message-id</code> here) follows the commonly documented API; check the API reference if your response uses a different name. If you never acknowledge a QoS 1 message, it becomes available again after a timeout.</p>
+    <div class="code"><div class="code-head"><span>Bash · create queue and subscription with the management API</span></div><pre><code>MTOKEN=$(curl -s -X POST "$EM_TOKEN_URL" \
+  -u "$EM_MGMT_CLIENT_ID:$EM_MGMT_CLIENT_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)
+
+QUEUE=$(printf '%s' 'abc/orders/em/analytics' | jq -sRr @uri)
+TOPIC=$(printf '%s' 'abc/orders/em/order/created/v1' | jq -sRr @uri)
+
+curl -i -X PUT "$EM_MGMT_URI/hub/rest/api/v1/management/messaging/queues/$QUEUE" \
+  -H "Authorization: Bearer $MTOKEN" -H "Content-Type: application/json" -d '{}'
+
+curl -i -X PUT "$EM_MGMT_URI/hub/rest/api/v1/management/messaging/queues/$QUEUE/subscriptions/$TOPIC" \
+  -H "Authorization: Bearer $MTOKEN"
+
+curl -s "$EM_MGMT_URI/hub/rest/api/v1/management/messaging/queues" \
+  -H "Authorization: Bearer $MTOKEN" | jq '.[] | {name, messageCount}'</code></pre></div>
+    <p>Field names in the list response (for example <code>messageCount</code>) may differ; print the raw JSON first with <code>jq .</code>. Scripting queues makes dev, QA and prod identical and is the senior way to manage broker configuration.</p>
+
+    <h3>5.3 MapToWarehouse.groovy (consumer iFlow)</h3>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/MapToWarehouse.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
+def Message processData(Message message) {
+    def ce = new JsonSlurper().parseText(message.getBody(String))
+    if (ce.type != "abc.manufacturing.order.created.v1") {
+        throw new IllegalStateException("Unexpected event type: " + ce.type)
+    }
+    def o = ce.data
+    def wh = [
+        warehouseOrder: [
+            reference    : o.OrderID,
+            eventId      : ce.id,
+            shipTo       : o.Customer,
+            shipToName   : o.CustomerName,
+            country      : o.Country,
+            requestedDate: o.OrderDate,
+            lines        : o.Items.collect { [line: it.Item, sku: it.Material, qty: it.Quantity] }
+        ]
+    ]
+    message.setBody(JsonOutput.prettyPrint(JsonOutput.toJson(wh)))
+    message.setHeader("Content-Type", "application/json")
+    message.setHeader("X-Event-Id", ce.id)
+    message.setProperty("OrderID", o.OrderID)
+
+    def log = messageLogFactory.getMessageLog(message)
+    if (log != null) {
+        log.addCustomHeaderProperty("OrderID", o.OrderID.toString())
+        log.addCustomHeaderProperty("EventId", ce.id.toString())
+    }
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line(s)</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>ce.type != ...</code></td><td>Defensive check: a queue may later receive other events; reject unknown types visibly</td></tr>
+        <tr><td><code>o.Items.collect</code></td><td>Maps each order item to a warehouse line, dropping prices the warehouse must not see</td></tr>
+        <tr><td><code>X-Event-Id</code> header</td><td>Lets the warehouse detect duplicates caused by redelivery; must be listed in the HTTP receiver's Request Headers</td></tr>
+        <tr><td><code>addCustomHeaderProperty</code></td><td>Makes MPLs searchable by order number and event id (<a href="08-monitoring-debugging.html">Topic 8</a>)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.4 Variation: duplicate protection on the consumer</h3>
+    <p>At-least-once delivery means the same event can arrive twice (for example the warehouse call succeeded but the worker crashed before acknowledging). Wrap the Request Reply in a Local Integration Process and call it with an <strong>Idempotent Process Call</strong> whose Message ID is <code>${header.X-Event-Id}</code> or, more robustly, a property set from <code>ce.id</code> (<a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>). The second delivery is then skipped, and the message is still acknowledged.</p>
+
+    <h3>5.5 Variation: topic from a header (one publisher, many events)</h3>
+    <p>Set the topic dynamically, for example <code>topic:abc/orders/em/order/${property.Action}/v1</code> with <code>Action</code> = <code>created</code>, <code>changed</code> or <code>cancelled</code>, so one publisher iFlow serves all order events. Queues then subscribe to exactly the events they need. Check that your adapter version resolves expressions in Destination Name; if not, use a Router with one channel per topic. Event Mesh also supports wildcards in queue subscriptions (for example <code>abc/orders/em/order/*/v1</code>; check SAP Help for the wildcard rules of your plan).</p>
+
+    <h3>5.6 Variation: practise locally on Solace PubSub+ Standard (free)</h3>
+    <p>Solace PubSub+ Standard is the technology family behind Advanced Event Mesh and uses the same mental model: hierarchical topics with <code>/</code>, queues with topic subscriptions, AMQP 1.0 and REST.</p>
+    <div class="code"><div class="code-head"><span>Bash · start Solace PubSub+ Standard in Docker</span></div><pre><code>docker run -d --name solace \
+  -p 8080:8080 -p 55555:55555 -p 5672:5672 -p 9000:9000 \
+  --shm-size=1g \
+  --env username_admin_globalaccesslevel=admin \
+  --env username_admin_password=admin \
+  solace/solace-pubsub-standard
+# Web console: http://localhost:8080  (admin / admin, lab only)</code></pre></div>
+    <ol class="steps">
+      <li><strong>Open the console</strong> <code>http://localhost:8080</code>, log in, open the <code>default</code> Message VPN.</li>
+      <li><strong>Create the queue</strong> <span class="path">Queues → + Queue</span>, name <code>abc/orders/created</code> (the academy's logical name, no namespace rule here), keep defaults.</li>
+      <li><strong>Subscribe it</strong> Open the queue, <strong>Subscriptions</strong> tab, add <code>abc/orders/order/created/v1</code>. Solace wildcards: <code>*</code> matches one level, <code>&gt;</code> matches one or more trailing levels (for example <code>abc/orders/&gt;</code>).</li>
+      <li><strong>Publish over REST</strong> Run the curl below; the REST port is 9000 by default and the path prefix <code>/TOPIC/</code> selects topic publishing (labels and ports may differ by version).</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · publish to a local Solace topic via REST</span></div><pre><code>curl -i -X POST "http://localhost:9000/TOPIC/abc/orders/order/created/v1" \
+  -u default:default \
+  -H "Content-Type: application/json" \
+  --data-binary @order-created-event.json
+# Expected: HTTP 200, and the queue abc/orders/created shows 1 message in the console</code></pre></div>
+
+    <h3>5.7 Variation: AMQP 1.0 with Python against Artemis or RabbitMQ</h3>
+    <div class="code"><div class="code-head"><span>Bash · start Artemis or RabbitMQ</span></div><pre><code># Apache ActiveMQ Artemis (AMQP on 5672, console on 8161)
+docker run -d --name artemis -p 61616:61616 -p 5672:5672 -p 8161:8161 \
+  -e ARTEMIS_USER=admin -e ARTEMIS_PASSWORD=admin apache/activemq-artemis
+
+# or RabbitMQ 4.x (native AMQP 1.0 on 5672, UI on 15672, default guest/guest from localhost)
+docker run -d --name rabbitmq -p 5672:5672 -p 15672:15672 rabbitmq:4-management</code></pre></div>
+    <div class="code"><div class="code-head"><span>Python · amqp_publish.py (python-qpid-proton)</span></div><pre><code>import sys
+from proton import Message
+from proton.utils import BlockingConnection
+
+url = "amqp://admin:admin@localhost:5672"
+address = sys.argv[1] if len(sys.argv) &gt; 1 else "abc.orders.created"
+
+with open("order-created-event.json", encoding="utf-8") as f:
+    body = f.read()
+
+conn = BlockingConnection(url)
+sender = conn.create_sender(address)
+sender.send(Message(body=body, content_type="application/cloudevents+json", durable=True))
+print("sent to", address)
+conn.close()</code></pre></div>
+    <div class="code"><div class="code-head"><span>Python · amqp_consume.py</span></div><pre><code>import sys
+from proton.utils import BlockingConnection
+
+url = "amqp://admin:admin@localhost:5672"
+address = sys.argv[1] if len(sys.argv) &gt; 1 else "abc.orders.created"
+
+conn = BlockingConnection(url)
+receiver = conn.create_receiver(address)
+msg = receiver.receive(timeout=30)   # raises Timeout if nothing arrives
+print(msg.body)
+receiver.accept()                     # acknowledge: broker removes the message
+conn.close()</code></pre></div>
+    <table>
+      <thead><tr><th>Concept</th><th>SAP Event Mesh</th><th>Artemis</th><th>RabbitMQ 4.x (AMQP 1.0)</th></tr></thead>
+      <tbody>
+        <tr><td>Fan-out</td><td>Topic plus queue subscriptions</td><td>Multicast address with one queue per subscriber</td><td>Exchange (fanout or topic) with bound queues</td></tr>
+        <tr><td>Address used by a consumer</td><td><code>queue:abc/orders/em/created</code></td><td>Queue name, or <code>address::queue</code> (FQQN)</td><td>For example <code>/queues/abc.orders.created</code> (v2 address format; check RabbitMQ docs)</td></tr>
+        <tr><td>Topic wildcards</td><td>Plan-specific</td><td><code>*</code> one word, <code>#</code> any words, separator <code>.</code></td><td>Topic exchange: <code>*</code> one word, <code>#</code> zero or more</td></tr>
+        <tr><td>Dead letters</td><td>Dead Message Queue setting</td><td>DLA (dead letter address) in address settings</td><td>Dead letter exchange policy</td></tr>
+      </tbody>
+    </table>
+    <p>To let the real CPI AMQP adapter reach a local broker, expose port 5672 through a Cloud Connector TCP mapping and use Proxy Type On-Premise, if your adapter version supports it (check SAP Help, <a href="31-cloud-connector.html">Topic 31</a>). Without Cloud Connector, use these scripts to understand queue behaviour and keep CPI on Event Mesh.</p>
+
+    <h3>5.8 Variation: consume by webhook instead of AMQP</h3>
+    <p>Create a second HTTPS sender iFlow <code>ABC_EventMesh_Webhook_OrderCreated</code> with address <code>/abc/events/webhook/order-created</code>. In the Event Mesh UI open <span class="path">Webhooks → Create Webhook</span>: subscription name <code>abc-orders-to-cpi</code>, queue <code>abc/orders/em/analytics</code>, Quality of Service 1, Exempt Handshake Yes, Webhook URL your iFlow endpoint, Authentication OAuth2ClientCredentials with the client ID, secret and token URL of the CPI <code>abc-iflow-client</code> service key (labels may differ by release). After creation, trigger the handshake or activate the subscription if the UI requires it. Each event is now pushed to CPI; a non-2xx response makes Event Mesh retry.</p>
+
+    <h3>5.9 Variation: Apache Camel route with the same pattern</h3>
+    <p>CPI runs on Apache Camel. A tiny Camel route in YAML DSL against Artemis shows the consumer loop CPI's AMQP sender implements (requires the <code>camel-amqp</code> component and Camel JBang; component options may vary by Camel version):</p>
+    <div class="code"><div class="code-head"><span>YAML · warehouse-consumer.camel.yaml (run with: camel run warehouse-consumer.camel.yaml)</span></div><pre><code>- beans:
+    - name: amqpConnectionFactory
+      type: org.apache.qpid.jms.JmsConnectionFactory
+      properties:
+        remoteURI: amqp://localhost:5672
+        username: admin
+        password: admin
+- route:
+    from:
+      uri: amqp:queue:abc.orders.created
+      parameters:
+        connectionFactory: "#amqpConnectionFactory"
+      steps:
+        - log: "Event received: ${body}"
+        - setHeader:
+            name: Content-Type
+            constant: application/json
+        - to: http://localhost:8080/api/warehouse/orders</code></pre></div>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>ABC Manufacturing wants every new sales order from S/4HANA <code>S4D</code> delivered to the warehouse partner within one minute, to Salesforce within five minutes, and counted in analytics. Today three iFlows poll S/4HANA every 5 minutes, creating load and duplicates. Constraints: S/4HANA must not change when a new consumer is added; the warehouse API is sometimes down for maintenance on Sunday nights; no order may be lost.</p>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant S as S/4HANA S4D
+  participant E as SAP Event Mesh
+  participant W as CPI warehouse iFlow
+  participant O as S/4HANA OData API
+  participant P as Warehouse partner API
+  participant C as CPI Salesforce iFlow
+  S->>E: SalesOrder Created event, thin
+  E->>W: AMQP delivery from warehouse queue
+  W->>O: read order and items via Cloud Connector
+  O-->>W: full order
+  W->>P: POST warehouse order with X-Event-Id
+  P-->>W: 201 Created
+  W-->>E: accept
+  E->>C: AMQP delivery from CRM queue
+  C->>C: map and upsert to Salesforce
+  C-->>E: accept
+</pre>
+      <div class="diagram-caption">Figure: S/4HANA publishes one thin event; two queues subscribed to the same topic feed two independent iFlows that enrich via OData.</div>
+    </div>
+
+    <h3>Configuration decisions with reasons</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Event source</td><td>S/4HANA standard sales order created event via Enterprise Event Enablement</td><td>No custom ABAP; S/4HANA stays unaware of consumers</td></tr>
+        <tr><td>Event type</td><td>Thin notification event plus OData read in CPI</td><td>Standard event is thin; always reads the latest order state</td></tr>
+        <tr><td>Queues</td><td>One per consumer: <code>abc/orders/em/created</code> (warehouse), <code>abc/orders/em/crm</code>, <code>abc/orders/em/analytics</code></td><td>Consumers fail and recover independently</td></tr>
+        <tr><td>Consumption</td><td>AMQP sender, 1 concurrent process per node</td><td>Warehouse API is rate-limited; controlled pull rate</td></tr>
+        <tr><td>Retry</td><td>CPI exponential backoff plus queue Max Redelivery Count 10 and DMQ</td><td>Survives a few hours of Sunday maintenance; poison messages park in the DMQ</td></tr>
+        <tr><td>TTL</td><td>2 days on the warehouse queue</td><td>Covers a long weekend outage, avoids stale picks afterwards</td></tr>
+        <tr><td>Duplicates</td><td>Idempotent Process Call on event id; partner also checks <code>X-Event-Id</code></td><td>At-least-once delivery</td></tr>
+        <tr><td>Configuration as code</td><td>Queues and subscriptions created by the management API script in each subaccount</td><td>Identical dev, QA and prod; reviewable in Git</td></tr>
+        <tr><td>Security</td><td>Separate Event Mesh clients (namespaces) for S/4HANA and CPI with explicit subscribe rules</td><td>Least privilege; CPI cannot publish fake S/4HANA events</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build summary</h3>
+    <ol>
+      <li>Event Mesh instance <code>abc-s4d-em</code> (namespace <code>abc/s4d/em</code>) for S/4HANA, channel and outbound binding for the sales order created topic in <code>S4D</code>.</li>
+      <li>CPI client <code>abc-em-dev</code> (namespace <code>abc/orders/em</code>) with subscribe rules allowing the S/4HANA topic.</li>
+      <li>Queues with DMQs and subscriptions created by script.</li>
+      <li>iFlow <code>ABC_EventMesh_to_Warehouse_OrderCreated</code> extended with an OData Request Reply (Topic 32) before the mapping.</li>
+      <li>iFlow <code>ABC_EventMesh_to_Salesforce_OrderCreated</code> on the CRM queue.</li>
+    </ol>
+
+    <h3>Test data in, result out</h3>
+    <table>
+      <thead><tr><th>Input event</th><th>Warehouse result</th><th>CRM result</th></tr></thead>
+      <tbody>
+        <tr><td>SalesOrder <code>4500000103</code>, SoldToParty <code>500000</code></td><td>Warehouse order with 2 lines (FG100 x 2, PACK01 x 10), 201 from partner</td><td>Opportunity line items upserted</td></tr>
+        <tr><td>Same event delivered twice</td><td>Second delivery skipped by idempotency</td><td>Upsert is naturally idempotent</td></tr>
+        <tr><td>Event during warehouse maintenance</td><td>Retries with backoff, delivered when API is back</td><td>Unaffected, delivered immediately</td></tr>
+      </tbody>
+    </table>
+
+    <h3>How it is monitored in production</h3>
+    <ul>
+      <li>CPI: MPLs searchable by custom header <code>OrderID</code>; alert iFlow when retry count exceeds a threshold (<a href="27-exception-handling-jms-retry.html">Topic 27</a>).</li>
+      <li>Event Mesh: queue depth and DMQ depth checked by a timer iFlow that calls the management API every 15 minutes and mails <code>integration-support@abc-manufacturing.example.com</code> when the DMQ is not empty or the queue exceeds 500 messages.</li>
+      <li>S/4HANA: event monitor for events that failed to leave the system.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>7.1 Calling the publisher iFlow</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Method</td><td>POST</td></tr>
+        <tr><td>URL</td><td><code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/events/order-created</code></td></tr>
+        <tr><td>Auth</td><td>OAuth 2.0 client credentials with the <code>abc-iflow-client</code> key (Topic 7)</td></tr>
+        <tr><td>Headers</td><td><code>Content-Type: application/json</code></td></tr>
+        <tr><td>Body</td><td><code>order-4500000101.json</code></td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · call the publisher iFlow</span></div><pre><code>CPI_TOKEN=$(curl -s -X POST "$TOKEN_URL" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)
+
+curl -i -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/events/order-created" \
+  -H "Authorization: Bearer $CPI_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data-binary @order-4500000101.json
+
+# Expected:
+# HTTP/1.1 202 Accepted
+# {"status":"accepted","orderId":"4500000101","eventId":"9b1e6f52-..."}</code></pre></div>
+
+    <h3>7.2 Isolating the consumer</h3>
+    <p>To test iFlow 2 without iFlow 1, publish <code>order-created-event.json</code> with curl (Chapter 5.2) or with the Event Mesh <strong>Test</strong> tab. To test iFlow 1 without iFlow 2, <strong>undeploy</strong> iFlow 2 and watch the queue count rise; then consume with curl and compare the body with Chapter 4.2. This "one side at a time" approach finds most problems in minutes.</p>
+
+    <h3>7.3 What to check in Monitor</h3>
+    <ul>
+      <li><span class="path">Monitor → Integrations and APIs → Monitor Message Processing</span>: publisher MPL Completed with the Send step; consumer MPL Completed; search custom header <code>OrderID = 4500000101</code>.</li>
+      <li>Log level Trace on iFlow 2 for one run: inspect the body before and after <code>MapToWarehouse</code> and the response of postman-echo (<a href="08-monitoring-debugging.html">Topic 8</a>).</li>
+      <li>Manage Integration Content: an AMQP sender iFlow that cannot connect often shows an error in its deployment or runtime status rather than any MPL, because no message ever starts. Check the status details there first.</li>
+      <li>Event Mesh UI: queue message count, DMQ count, subscriptions.</li>
+    </ul>
+
+    <h3>7.4 Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1. Happy path</td><td>Order 4500000101 to iFlow 1</td><td>202 to caller; event in queue; iFlow 2 posts warehouse JSON</td><td>Both MPLs Completed; postman-echo response contains <code>"reference": "4500000101"</code></td></tr>
+        <tr><td>2. Fan-out</td><td>Create <code>abc/orders/em/analytics</code> with the same subscription, send order 4500000102</td><td>Analytics queue gets 1 message, warehouse iFlow still processes its copy</td><td>Queue counts in the UI</td></tr>
+        <tr><td>3. Consumer down</td><td>Undeploy iFlow 2, send 3 orders</td><td>Queue holds 3 messages; nothing lost</td><td>Redeploy iFlow 2: 3 MPLs, queue back to 0</td></tr>
+        <tr><td>4. Missing OrderID (negative)</td><td><code>{"Customer":"500000"}</code></td><td>iFlow 1 fails before Send; no event published</td><td>MPL Failed with "OrderID missing in input"; queue count unchanged</td></tr>
+        <tr><td>5. Warehouse error (negative)</td><td>Set warehouse Address to <code>https://postman-echo.com/status/500</code></td><td>iFlow 2 fails; message redelivered with backoff; after redelivery limit it lands in the DMQ</td><td>Several Failed or Retry MPLs; DMQ count 1</td></tr>
+        <tr><td>6. Wrong topic in publisher (negative)</td><td>Destination <code>topic:xyz/test</code></td><td>Broker rejects the publish (outside rules)</td><td>MPL Failed at the Send step with an authorization style error</td></tr>
+        <tr><td>7. Duplicate delivery</td><td>Publish the same CloudEvent twice with curl</td><td>With 5.4 in place, the second warehouse call is skipped</td><td>Second MPL Completed without HTTP call in trace</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+    <p>Exact error texts vary by adapter version and broker; the symptoms below are described rather than quoted where the wording is not stable.</p>
+
+    <h3>Problem 1: curl publish returns 404</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>HTTP 404 on <code>/messagingrest/v1/topics/.../messages</code></td><td>curl output</td><td>Topic name not URL-encoded, so the slashes created extra path segments; or the wrong base URI (management instead of httprest)</td><td>Encode with <code>jq -sRr @uri</code>; use the <code>httprest</code> uri</td><td>Keep encoding inside the script, never by hand</td></tr></tbody>
+    </table>
+
+    <h3>Problem 2: publish returns 401 or 403</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>401 Unauthorized, or 403 Forbidden</td><td>curl, or CPI MPL at the Send step</td><td>401: token missing or expired, or management client used for messaging. 403: topic or queue outside the descriptor's <code>publishFilter</code>, or wrong namespace prefix</td><td>Fetch a fresh token with the messaging client; correct the name to start with <code>abc/orders/em/</code>; update rules with <code>cf update-service abc-em-dev -c em-descriptor-dev.json</code> if the rule itself is wrong</td><td>Name topics from a single constant or externalized parameter</td></tr></tbody>
+    </table>
+
+    <h3>Problem 3: AMQP channel cannot connect</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Consumer iFlow deployed but never runs; error in runtime status or Send step fails with a connection or handshake error</td><td><span class="path">Monitor → Manage Integration Content → iFlow → status details</span></td><td>Transport TCP instead of WebSocket; <code>wss://</code> or path pasted into Host; path missing; port not 443; wrong token URL (<code>/oauth/token</code> appended twice)</td><td>WebSocket, host only, Path <code>/protocols/amqp10ws</code>, Port 443; fix <code>ABC_EM_OAUTH</code> and redeploy it</td><td>Run the AMQP connectivity test before deploying the iFlow</td></tr></tbody>
+    </table>
+
+    <h3>Problem 4: messages published but queue stays empty</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Publisher MPL Completed (or curl 204) but queue count 0 and no consumer MPL</td><td>Event Mesh UI</td><td>No subscription, or a typo in it (<code>v1</code> vs <code>V1</code>, <code>order</code> vs <code>orders</code>); publishing to a topic nobody subscribes to silently drops the message</td><td>Compare published topic and subscription character by character; fix the subscription</td><td>Create subscriptions by script from the same constants the publisher uses</td></tr></tbody>
+    </table>
+
+    <h3>Problem 5: the same message is processed again and again</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Many Failed MPLs for the same OrderID, warehouse sometimes receives duplicates</td><td>Monitor Message Processing</td><td>Consumer fails after the warehouse call (for example in a later step), so the message is never acknowledged and is redelivered; no idempotency</td><td>Add Idempotent Process Call on event id; set Max Redelivery Count and DMQ; fix the failing step</td><td>Design consumers as idempotent from day one</td></tr></tbody>
+    </table>
+
+    <h3>Problem 6: queue keeps growing</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Queue depth rises for hours; eventually publishers get errors because the queue is full</td><td>Event Mesh UI, publisher MPLs</td><td>Consumer iFlow undeployed, stopped by a deployment error, or too slow (1 process, slow target)</td><td>Redeploy, increase Number of Concurrent Processes within the target's limits</td><td>Queue depth monitoring with alerts (Chapter 6)</td></tr></tbody>
+    </table>
+
+    <h3>Problem 7: S/4HANA events do not arrive</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Order created in S4D, nothing in the CPI queue</td><td>S/4HANA event monitor, Event Mesh UI</td><td>Outbound binding missing for the topic; channel inactive; CPI queue subscribed to the topic without the S/4HANA namespace prefix; rules do not allow cross-namespace subscribe</td><td>Check the binding and channel; subscribe to the full topic as seen on the broker; adjust both descriptors</td><td>Document the full broker topic string for every event in the interface catalogue</td></tr></tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Event not processed"] --> B{"Published OK?"}
+  B -->|"No, 401 or 403"| C["Check token client and publish rules"]
+  B -->|"No, 404"| D["URL-encode topic, use httprest uri"]
+  B -->|"Yes"| E{"Message in queue?"}
+  E -->|"No"| F["Check subscription spelling and namespace"]
+  E -->|"Yes, count grows"| G{"Consumer connected?"}
+  G -->|"No"| H["Check AMQP host, path, port, credential"]
+  G -->|"Yes, MPL Failed"| I["Fix iFlow error, check retries and DMQ"]
+  E -->|"Yes, then gone, no MPL"| J["Another consumer on the same queue"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshoot in the direction the event travels: publish, queue, consumer.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>Ordering is not guaranteed</strong> with non-exclusive queues and several CPI worker nodes. If "changed" overtakes "created", your consumer must cope: read current state from the source (thin events), compare timestamps, or use an exclusive queue and accept lower throughput.</li>
+      <li><strong>One queue per consumer</strong>, never two consumer iFlows on one queue for different purposes: they will compete and each sees only part of the events.</li>
+      <li><strong>Version your event types and topics</strong> (<code>.../created/v1</code>). A breaking change publishes <code>v2</code> in parallel until all consumers have moved.</li>
+      <li><strong>Events are not a file transfer</strong>: keep payloads small. Large documents go through SFTP or an API, the event carries the key.</li>
+      <li><strong>Redelivery storms</strong>: a broken target with unlimited redelivery and high concurrency hammers it and fills MPL storage. Always set a redelivery limit, backoff and a DMQ.</li>
+      <li><strong>Transport</strong>: queue and subscription configuration is not part of the CPI package and is not moved by cTMS with the iFlow (<a href="38-ctms-transport.html">Topic 38</a>). Script it per subaccount.</li>
+      <li><strong>Externalize</strong> host, path, credential name, queue and topic names. The namespace differs per subaccount (for example <code>abc/orders/em</code> in dev, <code>abc/orders/emq</code> in QA).</li>
+      <li><strong>JMS vs Event Mesh</strong>: JMS queues in CPI are for tenant-internal decoupling and retry (Topic 27); Event Mesh is for cross-system pub/sub. Do not buy a broker just to retry inside CPI, and do not abuse JMS to integrate other systems.</li>
+    </ul>
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Use CloudEvents attributes (<code>id</code>, <code>type</code>, <code>source</code>, <code>time</code>)</td><td>Invent a different envelope per interface</td></tr>
+        <tr><td>Publish to topics, consume from queues</td><td>Publish directly to a consumer's queue (kills fan-out)</td></tr>
+        <tr><td>Make consumers idempotent on event id</td><td>Assume exactly-once delivery</td></tr>
+        <tr><td>Configure DMQ, TTL and redelivery limits</td><td>Leave defaults and hope</td></tr>
+        <tr><td>Create queues and subscriptions by script</td><td>Click them manually in prod</td></tr>
+        <tr><td>Use separate message clients per system with tight rules</td><td>Share one client with <code>*</code> rules across all applications</td></tr>
+        <tr><td>Monitor queue depth and DMQ</td><td>Only monitor CPI MPLs</td></tr>
+        <tr><td>Use x-qos 1 for business events</td><td>Use x-qos 0 for orders "because it is faster"</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">War story: the silent topic</span>A team renamed a topic from <code>.../SalesOrder/Created/v1</code> to a new namespace during a QA refresh. Publishing kept working (HTTP 204) because publishing to a topic with no subscribers is not an error. For two days no orders reached the warehouse in QA. Lesson: monitor that consumers <em>receive</em> events, not just that publishers send them, and keep topic names in one shared, reviewed configuration.</div>
+    <div class="callout warn"><span class="c-title">War story: the poison message</span>One malformed event (a quantity of "two" instead of 2) made the consumer's mapping fail. The queue had no redelivery limit, the iFlow ran 4 concurrent processes on 2 nodes, and within an hour the tenant had thousands of Failed MPLs while good orders behind it waited. Lesson: Max Redelivery Count plus DMQ on every queue, validation in the publisher (<a href="23-xml-validator.html">Topic 23</a>), and an alert on DMQ depth.</div>
+    <div class="callout warn"><span class="c-title">War story: the forgotten key rotation</span>Security rotated the Event Mesh service key in production and deleted the old one. The OAuth2 artifact in CPI still held the old secret; publishers failed at the next token refresh at 2 a.m. Lesson: treat broker credentials like certificates: inventory, rotation runbook, update CPI security material first, delete the old key last.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is the difference between a queue and a topic?</summary><div class="answer"><p>A queue stores messages and delivers each to one consumer (point-to-point). A topic is an address: every published message is copied to all subscriptions (publish-subscribe). In SAP Event Mesh queues subscribe to topics to receive durable copies.</p></div></details>
+    <details class="qa"><summary>Q2. What is an event, compared with a message?</summary><div class="answer"><p>An event is a message announcing something that already happened, named in past tense, immutable and addressed to no specific receiver. A message can also be a command or request to a known receiver.</p></div></details>
+    <details class="qa"><summary>Q3. What does the service descriptor contain?</summary><div class="answer"><p><code>emname</code> (client name), <code>namespace</code> (prefix of all queues and topics), <code>version</code>, <code>options</code> (management, messagingrest, messaging) and <code>rules</code> (publish and subscribe filters for queues and topics).</p></div></details>
+    <details class="qa"><summary>Q4. How does the CPI AMQP adapter connect to SAP Event Mesh?</summary><div class="answer"><p>AMQP 1.0 over WebSocket to the messaging gateway host on port 443, path <code>/protocols/amqp10ws</code>, authenticated with an OAuth2 Client Credentials artifact built from the service key's messaging client.</p></div></details>
+    <details class="qa"><summary>Q5. What is x-qos?</summary><div class="answer"><p>A REST header for quality of service: 0 at most once, 1 at least once (broker confirms persistence; consumers acknowledge).</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. A new analytics system needs all order-created events. What do you change in S/4HANA?</summary><div class="answer"><p>Nothing. Create a new queue subscribed to the existing topic (and allow it in the rules) and build the analytics consumer on that queue.</p></div></details>
+    <details class="qa"><summary>Q7. The warehouse API is down every Sunday night for 4 hours. How do you avoid losing orders?</summary><div class="answer"><p>Consume from a durable queue with at-least-once delivery, configure CPI retry with exponential backoff plus a queue redelivery limit and TTL long enough to cover the outage, a DMQ as safety net, and idempotency on the event id.</p></div></details>
+    <details class="qa"><summary>Q8. Events arrive out of order. What are your options?</summary><div class="answer"><p>Use thin events and read the current state; compare a version or timestamp and ignore older events; or use an exclusive queue with a single consumer (lower throughput). Design for out-of-order by default.</p></div></details>
+    <details class="qa"><summary>Q9. A partner can only receive HTTP pushes. How do you deliver events?</summary><div class="answer"><p>Either an Event Mesh webhook subscription directly to the partner (if security and mapping allow), or a CPI consumer iFlow (AMQP sender) that maps and calls the partner with the HTTP adapter. The CPI route adds mapping, logging and retry control.</p></div></details>
+    <details class="qa"><summary>Q10. The client asks whether to use SAP Event Mesh or Advanced Event Mesh. What do you ask?</summary><div class="answer"><p>Volumes and latency, number of systems and regions, need for replay or a multi-cloud mesh, existing licences (Integration Suite edition), operational skills, and cost. Small to medium SAP-centric eventing suits Event Mesh or the Integration Suite capability; enterprise-wide, high-volume, multi-region backbones suit Advanced Event Mesh. Confirm current offerings with SAP.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. curl returns 204 but the consumer never sees the event. Why?</summary><div class="answer"><p>Publishing to a topic without a matching subscription drops the message silently. Check the subscription spelling and namespace, then the queue count.</p></div></details>
+    <details class="qa"><summary>Q12. The AMQP sender iFlow is Started but produces no MPLs while the queue grows.</summary><div class="answer"><p>The consumer is not connected: check the runtime status details for connection errors, the Host (no scheme or path), Path <code>/protocols/amqp10ws</code>, port 443, transport WebSocket, the queue name and prefix, and the deployed OAuth2 credential.</p></div></details>
+    <details class="qa"><summary>Q13. The same order reaches the warehouse three times.</summary><div class="answer"><p>At-least-once redelivery after failures that happened after the warehouse call. Add an Idempotent Process Call on the event id and fix the failing step; ask the partner to deduplicate on <code>X-Event-Id</code>.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. When would you not use events?</summary><div class="answer"><p>When the caller needs an immediate answer (price check, availability), when exactly one known receiver must perform a command with a response, or for large bulk files. Use synchronous APIs or file transfer there.</p></div></details>
+    <details class="qa"><summary>Q15. Thin or fat events for customer master data?</summary><div class="answer"><p>Thin events when consumers need different fields or data is sensitive (each consumer reads what it is allowed to); fat events when consumers cannot call back (external partners) or source load must be minimal. Often thin events from S/4HANA plus a CPI enrichment iFlow that publishes a curated fat event for external subscribers.</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw the event architecture for "goods issued in S/4HANA must notify the customer portal, the transport company and finance analytics".</summary><div class="answer"><p>S/4HANA outbound binding publishes the delivery goods issue event to topic in namespace <code>abc/s4d/em</code>. Three queues subscribe: portal (webhook to the portal API), transport (CPI AMQP consumer that enriches via OData and calls the carrier API with OAuth), analytics (CPI consumer writing to HANA Cloud via JDBC, <a href="34-jdbc-hana.html">Topic 34</a>). Each queue has DMQ, TTL and redelivery limits; consumers are idempotent; queue depth monitored; configuration scripted per subaccount.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">T-Q-S-A (Topic, Queue, Subscription, Ack)</div>
+      <p><strong>One-line trick:</strong> "Publish to a Topic, store in a Queue, connect them with a Subscription, finish with an Ack."</p>
+      <p><strong>Analogy:</strong> the newspaper edition (topic), your letterbox (queue), the subscription form (subscription), and taking the paper out of the box (acknowledgement).</p>
+      <div class="flow-line"><span>Descriptor</span><i>→</i><span>Instance and key</span><i>→</i><span>Queue and DMQ</span><i>→</i><span>Subscription</span><i>→</i><span>curl test</span><i>→</i><span>OAuth artifact</span><i>→</i><span>AMQP iFlows</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Item</th><th>Remember</th></tr></thead>
+      <tbody>
+        <tr><td>Service</td><td><code>enterprise-messaging</code>, plan <code>default</code></td></tr>
+        <tr><td>Descriptor keys</td><td><code>emname</code>, <code>namespace</code>, <code>version</code>, <code>options</code>, <code>rules</code></td></tr>
+        <tr><td>REST publish</td><td><code>POST /messagingrest/v1/topics/{encoded}/messages</code> with <code>x-qos</code></td></tr>
+        <tr><td>AMQP for CPI</td><td>WebSocket, port 443, path <code>/protocols/amqp10ws</code>, OAuth2 Client Credentials</td></tr>
+        <tr><td>Addresses</td><td><code>topic:...</code> to publish, <code>queue:...</code> to consume</td></tr>
+        <tr><td>CloudEvents core</td><td><code>specversion</code>, <code>id</code>, <code>source</code>, <code>type</code></td></tr>
+        <tr><td>S/4HANA topic pattern</td><td><code>sap/s4/beh/&lt;object&gt;/v1/&lt;Entity&gt;/&lt;Action&gt;/v1</code></td></tr>
+        <tr><td>Local practice</td><td>Solace PubSub+ Standard (free), Artemis and RabbitMQ (open source)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Event Mesh: 3-minute revision</span><span>Topic 35</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Publishers announce facts to topics; durable queues subscribed to topics feed independent consumers</td></tr>
+          <tr><td>Why it exists</td><td>Decouple source from consumers, fan-out without source changes, survive consumer outages</td></tr>
+          <tr><td>Key settings</td><td>Descriptor namespace and rules; queue access type, redelivery count, DMQ, TTL; AMQP WebSocket host, path, port 443, OAuth2 credential, destination type and name</td></tr>
+          <tr><td>Expressions/code</td><td><code>topic:${property.EventTopic}</code>, CloudEvents built with JsonOutput, <code>jq -sRr @uri</code> for encoding, <code>x-qos: 1</code></td></tr>
+          <tr><td>Typical errors</td><td>404 unencoded topic, 403 rules, silent drop without subscription, AMQP host or path wrong, redelivery loops</td></tr>
+          <tr><td>Performance tip</td><td>Concurrency times nodes; small payloads; one queue per consumer</td></tr>
+          <tr><td>Security tip</td><td>Separate clients per system, tight rules, secrets only in security material, rotate keys safely</td></tr>
+          <tr><td>Interview one-liner</td><td>"Publish to topics, consume from queues, acknowledge after success, deduplicate on event id."</td></tr>
+          <tr><td>Memory trick</td><td>T-Q-S-A</td></tr>
+          <tr><td>Senior tip</td><td>Script broker configuration per subaccount and monitor queue and DMQ depth, not only MPLs</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>Q1. Why must the topic be URL-encoded in the REST path?</summary><div class="answer"><p>Its slashes would otherwise be read as path separators and the gateway would not find the resource (404).</p></div></details>
+    <details class="qa"><summary>Q2. What happens to a message published to a topic with no subscribers?</summary><div class="answer"><p>It is dropped; there is no storage on a topic.</p></div></details>
+    <details class="qa"><summary>Q3. Which service key block do you use for the CPI AMQP adapter?</summary><div class="answer"><p>The <code>messaging</code> entry with protocol <code>amqp10ws</code>: host and path from its uri, OAuth values from its <code>oa2</code>.</p></div></details>
+    <details class="qa"><summary>Q4. When does CPI acknowledge a message from the AMQP sender?</summary><div class="answer"><p>After the iFlow completes successfully; on failure the message is not accepted and the broker redelivers it.</p></div></details>
+    <details class="qa"><summary>Q5. Name two free brokers to practise AMQP locally and their licence status.</summary><div class="answer"><p>Apache ActiveMQ Artemis and RabbitMQ (both open source); Solace PubSub+ Standard is free but proprietary.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Mini-project: order lifecycle events</span>
+      <p><strong>Goal:</strong> publish <code>created</code>, <code>changed</code> and <code>cancelled</code> events for ABC orders from one iFlow and route them to two consumers.</p>
+      <p><strong>Input file:</strong> <code>order-4500000101.json</code> plus a header <code>Action</code> with value <code>created</code>, <code>changed</code> or <code>cancelled</code>.</p>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>Publisher iFlow publishes to <code>abc/orders/em/order/{action}/v1</code> with type <code>abc.manufacturing.order.{action}.v1</code>; rejects other actions with HTTP 400.</li>
+        <li>Queue <code>abc/orders/em/created</code> receives only created events; queue <code>abc/orders/em/audit</code> receives all three (wildcard or three subscriptions).</li>
+        <li>Warehouse consumer as in this topic, idempotent on event id.</li>
+        <li>Audit consumer writes each event into a data store <code>ABC_OrderAudit</code> (<a href="24-data-stores-variables.html">Topic 24</a>) with entry id = event id.</li>
+        <li>Every queue has a DMQ and redelivery limit 5; queues created by script.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> three curl calls produce 3 audit entries and 1 warehouse call; a malformed event ends in a DMQ; the setup script recreates the configuration in an empty client.</p>
+      <p><strong>Stretch goal:</strong> repeat on Solace PubSub+ Standard locally using <code>abc/orders/order/*/v1</code> and <code>abc/orders/&gt;</code> subscriptions.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>HTTPS sender with Allowed Header(s) <code>Action</code>; Router (<a href="11-router-filter.html">Topic 11</a>) with non-XML condition <code>${header.Action} in 'created,changed,cancelled'</code>, default route to a 400 response.</li>
+          <li>Groovy builds the CloudEvent with <code>type</code> from the header; property <code>EventTopic</code> = <code>topic:abc/orders/em/order/${header.Action}/v1</code>.</li>
+          <li>AMQP receiver with Destination Name <code>${property.EventTopic}</code> (or one channel per action behind the Router).</li>
+          <li>Management script creates queues, DMQs and subscriptions (Chapter 5.2).</li>
+          <li>Audit iFlow: AMQP sender on the audit queue, Write step to <code>ABC_OrderAudit</code> with Entry ID from the event id.</li>
+          <li>Warehouse iFlow from Chapter 4 plus Idempotent Process Call (Chapter 5.4).</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

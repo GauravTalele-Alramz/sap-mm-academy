@@ -1,0 +1,1003 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Content Modifier Deep Dive · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="09-content-modifier.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 9 · Phase 1 · Foundations</div>
+    <h1>Content Modifier Deep Dive</h1>
+    <p>Master the most used step in Cloud Integration: create and delete message headers and exchange properties from every source type (Constant, Header, Property, XPath, Expression, Global and Local Variable, Number Range), choose data types, write the body with Camel Simple, and control which headers enter and leave the iFlow.</p>
+    <div class="hero-chips"><span>Message Header</span><span>Exchange Property</span><span>Message Body</span><span>XPath + Namespace Mapping</span><span>${property.OrderID}</span><span>Number Range</span><span>Allowed Header(s)</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>The <strong>Content Modifier</strong> is a processing step that changes the three parts of a message you met in <a href="06-cpi-architecture-camel.html">Topic 6</a>: it <strong>creates or deletes message headers</strong>, <strong>creates or deletes exchange properties</strong>, and <strong>replaces the message body</strong>. It has no logic of its own (no if/else, no loops); it evaluates values from a source and stores them under a name. That simplicity is why it appears in almost every iFlow, often three or four times.</p>
+    <p>Why does it exist? Integration logic constantly needs small facts about the message: "what is the order number?", "which country?", "what is today's date?", "what is the next acknowledgement number?", "what did the partner send in header X-Partner-Ref?". Later steps (Router, Request Reply, mapping, adapters) read those facts from headers and properties. The Content Modifier is the no-code way to prepare them, and the simplest way to build a small payload such as an acknowledgement, a SOAP envelope or a JSON request body.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Imagine the message is a parcel. The <strong>body</strong> is what is inside the box. <strong>Headers</strong> are labels stuck on the outside of the box: the courier (adapter) can read them and they travel with the parcel to the next company. <strong>Exchange properties</strong> are sticky notes the warehouse staff keep on their own clipboard while the parcel is in the building: useful for internal decisions, never shipped. The Content Modifier is the packing desk where you write labels, update the clipboard and, if needed, repack the box.</div>
+
+    <h3>What projects use it for</h3>
+    <div class="card-grid">
+      <div class="card"><h4>Extract facts</h4><p>Order number, country, document type from the payload into properties for routing and logging.</p></div>
+      <div class="card"><h4>Set adapter headers</h4><p>Content-Type, SOAPAction, partner API version, correlation IDs just before a receiver.</p></div>
+      <div class="card"><h4>Monitoring IDs</h4><p><code>SAP_ApplicationID</code>, <code>SAP_Sender</code>, <code>SAP_Receiver</code> for Monitor search (Topic 8).</p></div>
+      <div class="card"><h4>Build small payloads</h4><p>Acknowledgements, error replies, OData request bodies, SOAP envelopes around a mapped body.</p></div>
+      <div class="card"><h4>Save and restore</h4><p>Keep the original payload in a property before a call replaces it.</p></div>
+      <div class="card"><h4>Clean up</h4><p>Delete headers that must not reach the next system.</p></div>
+    </div>
+
+    <h3>Where it sits</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["HTTPS sender: body plus allowed headers"] --> B["Content Modifier: read facts"]
+  B --> C["Router: decide by property"]
+  C --> D["Content Modifier: build request body and headers"]
+  D --> E["HTTP receiver: sends body and selected headers"]
+  B -. "properties stay inside" .-> C
+  D -. "headers travel out" .-> E
+</pre>
+      <div class="diagram-caption">Figure: A typical pattern. One Content Modifier extracts facts into properties early, another builds the outgoing body and headers just before the receiver.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Message header</td><td>A name/value pair attached to the message that can be passed to receivers by adapters (for example as HTTP headers) and over ProcessDirect. Read in Simple with <code>${header.Name}</code>.</td></tr>
+        <tr><td>Exchange property</td><td>A name/value pair that lives only for the duration of the exchange inside the iFlow. Never sent to a receiver. Read with <code>${property.Name}</code>.</td></tr>
+        <tr><td>Message body</td><td>The payload. Read with <code>${in.body}</code> or <code>${body}</code>.</td></tr>
+        <tr><td>Action</td><td>Column in newer Content Modifier versions: <strong>Create</strong> (set or overwrite) or <strong>Delete</strong> (remove).</td></tr>
+        <tr><td>Source Type</td><td>Where the value comes from: Constant, Header, Property, XPath, Expression, Global Variable, Local Variable, Number Range.</td></tr>
+        <tr><td>Source Value</td><td>The input for the source type: a literal, a header name, an XPath, a Simple expression, a variable name or a number range name.</td></tr>
+        <tr><td>Data Type</td><td>Java class of the result, for example <code>java.lang.String</code>. Required for XPath.</td></tr>
+        <tr><td>XPath</td><td>A query language that selects parts of an XML document (Topic 3).</td></tr>
+        <tr><td>Namespace</td><td>A URI that qualifies XML element names, declared with <code>xmlns</code>. XPath must use a prefix mapped to the same URI.</td></tr>
+        <tr><td>Namespace Mapping</td><td>iFlow-level setting in Runtime Configuration that declares prefixes for XPath, for example <code>xmlns:abc=http://abc-manufacturing.example.com/orders</code>.</td></tr>
+        <tr><td>Camel Simple (Expression)</td><td>The expression language: <code>${header.X}</code>, <code>${property.X}</code>, <code>${date:now:yyyyMMdd}</code>, mixed with literal text.</td></tr>
+        <tr><td>Local variable</td><td>A value persisted on the tenant, visible only to the iFlow that wrote it (written by the Write Variables step, Topic 24).</td></tr>
+        <tr><td>Global variable</td><td>A persisted value visible to all iFlows on the tenant.</td></tr>
+        <tr><td>Number range</td><td>A tenant-wide counter object (Monitor → Manage Stores → Number Ranges) that returns the next number each time it is read.</td></tr>
+        <tr><td>Allowed Header(s)</td><td>iFlow Runtime Configuration field listing which incoming transport headers become message headers (and may be returned in the response).</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC's warehouse partner sends orders in a namespaced XML format plus an HTTP header <code>X-Partner-Ref</code> with their own reference. ABC must reply with an acknowledgement that contains a unique ABC acknowledgement number (<code>ACK-000001</code>, <code>ACK-000002</code> ...), the partner reference, the order number, the country, the processing date and the previous order received (for the partner's reconciliation). Every one of these values comes from a different Content Modifier source type, which makes it the perfect lab.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">iFlow</div><div class="v">ABC_Partner_to_CPI_OrderAckV2</div></div>
+      <div class="data-card"><div class="k">Address</div><div class="v">/abc/order/ack/v2</div></div>
+      <div class="data-card"><div class="k">Namespace</div><div class="v">http://abc-manufacturing.example.com/orders</div></div>
+      <div class="data-card"><div class="k">Number range</div><div class="v">ABC_NR_ACK</div></div>
+      <div class="data-card"><div class="k">Local variable</div><div class="v">LastOrderID</div></div>
+      <div class="data-card"><div class="k">Global variable</div><div class="v">ABC_LastPartnerOrder</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Tenant to build and run the lab</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite via booster (Topic 5)</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Same lab on a project account</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Check entitlements</td></tr>
+        <tr><td>Postman</td><td>Send XML with custom headers</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a> (open source)</td><td>Reuse the Topic 7 collection</td></tr>
+        <tr><td>curl</td><td>Every call on this page</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td><code>curl.exe</code> in PowerShell</td></tr>
+        <tr><td>xmllint (libxml2)</td><td>Test XPath with namespaces locally before configuring CPI</td><td><a href="https://gitlab.gnome.org/GNOME/libxml2" target="_blank" rel="noopener">libxml2</a></td><td>Open source</td><td>Itself open source; also <a href="https://www.saxonica.com/download/java.xml" target="_blank" rel="noopener">Saxon-HE</a></td><td>Included in Git for Windows on many installs; on Linux/macOS usually preinstalled</td></tr>
+        <tr><td>Code editor</td><td>Edit payloads and expressions</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>XML extension with XPath evaluation is handy</td></tr>
+        <tr><td>Apache Camel (optional)</td><td>Experiment with Simple expressions locally</td><td><a href="https://camel.apache.org" target="_blank" rel="noopener">camel.apache.org</a></td><td>Open source</td><td>Itself open source</td><td>CPI uses its own Camel version; not all functions are guaranteed identical</td></tr>
+        <tr><td>SAP Help Portal</td><td>Reference for Content Modifier and Write Variables</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Define Content Modifier"</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Build and deploy the iFlow</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Same as Topic 7</td></tr>
+        <tr><td>Create the number range and view variables</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Manage Stores in Monitor (exact authorization depends on setup)</td></tr>
+        <tr><td>View trace payloads</td><td><code>PI_Business_Expert</code> or <code>PI_Administrator</code></td><td>To verify each step (Topic 8)</td></tr>
+        <tr><td>Call the endpoint</td><td>Service key from a Process Integration Runtime <code>integration-flow</code> instance with <code>ESBMessaging.send</code></td><td>Reuse <code>abc-iflow-client</code> from Topic 7</td></tr>
+      </tbody>
+    </table>
+    <p>Everything in this topic works in the BTP trial; there are no special capabilities to activate.</p>
+
+    <h4>Trial vs enterprise</h4>
+    <table>
+      <thead><tr><th>Aspect</th><th>Trial</th><th>Enterprise</th></tr></thead>
+      <tbody>
+        <tr><td>Content Modifier, all source types</td><td>Available</td><td>Available</td></tr>
+        <tr><td>Number ranges and variables</td><td>Available in Manage Stores</td><td>Available; production ranges agreed with business</td></tr>
+        <tr><td>Externalized parameters</td><td>Available</td><td>Configured per tenant after transport</td></tr>
+        <tr><td>Lab outcome</td><td>Fully possible</td><td>Fully possible</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="03-data-formats-xml-json-csv.html">Topic 3</a>: XPath, namespaces, predicates such as <code>[1]</code>.</li>
+      <li><a href="06-cpi-architecture-camel.html">Topic 6</a>: exchange, headers, properties, body.</li>
+      <li><a href="07-first-iflow.html">Topic 7</a>: create, deploy and call an HTTPS iFlow.</li>
+      <li><a href="08-monitoring-debugging.html">Topic 8</a>: switch on Trace and inspect headers and properties per step.</li>
+    </ul>
+
+    <h3>4. Sample files</h3>
+    <p>You use <code>order-ns.xml</code> (namespaced order, shown in Chapter 4) and the HTTP header <code>X-Partner-Ref: WH-2026-0042</code>.</p>
+
+    <h3>5. Readiness checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Package ABC_Order_Integration exists</td><td>Design → Integrations and APIs</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Working credentials from Topic 7</td><td>curl call to Topic 7 iFlow returns 200</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Access to Manage Stores</td><td>Monitor shows Number Ranges and Variables tiles</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Trace allowed</td><td>Log Configuration offers Trace</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>xmllint installed</td><td><code>xmllint --version</code></td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>Runtime behaviour</h3>
+    <ol>
+      <li><strong>Order of tabs.</strong> The step processes <strong>Message Header</strong> rows first, then <strong>Exchange Property</strong> rows, then the <strong>Message Body</strong>. Consequence: the body can use everything created in this step; a header row cannot use a property created in the same step (it does not exist yet). If you need that, use two Content Modifiers.</li>
+      <li><strong>Each row is evaluated against the message as it is at that moment.</strong> XPath rows parse the current body. If the body is a stream, it is read and parsed; for big payloads this means memory. Several XPath rows on the same large body can mean repeated parsing (implementation details vary by version), so keep XPath rows few on large documents.</li>
+      <li><strong>Create overwrites.</strong> Creating a header or property that already exists replaces its value. There is no "only if empty".</li>
+      <li><strong>Delete removes.</strong> A Delete row removes a header or property by name.</li>
+      <li><strong>Body replacement.</strong> If the body field is filled, the whole body is replaced by the evaluated text. If it is empty, the body is left unchanged. The new body is a string; if you need the old body, include <code>${in.body}</code>.</li>
+      <li><strong>Errors.</strong> An invalid XPath, unparseable XML, an unknown data type class or a missing number range causes an exception: the message fails (or goes to the exception subprocess).</li>
+    </ol>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  IN["Incoming message: headers, properties, body"] --> H["Message Header tab rows, top to bottom"]
+  H --> P["Exchange Property tab rows, top to bottom"]
+  P --> B{"Body field filled?"}
+  B -->|"Yes"| B1["Evaluate expression and replace body"]
+  B -->|"No"| B2["Keep body unchanged"]
+  B1 --> OUT["Outgoing message"]
+  B2 --> OUT
+</pre>
+      <div class="diagram-caption">Figure: Header rows, then property rows, then the body. This order explains many beginner surprises.</div>
+    </div>
+
+    <h3>Tab reference</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example value</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step name in model, MPL and trace</td><td>Read Order Data</td><td>Default "Content Modifier 1" is useless in logs</td></tr>
+        <tr><td>Message Header</td><td><strong>Action</strong></td><td>Create, Delete</td><td>Set or remove a header</td><td>Create</td><td>Older versions have no Action column; there a separate table or section handles deletion (label may differ by release)</td></tr>
+        <tr><td>Message Header</td><td><strong>Name</strong></td><td>Header name</td><td>Key of the header</td><td>SAP_ApplicationID</td><td>Case-sensitive in expressions; HTTP adapters may treat names case-insensitively</td></tr>
+        <tr><td>Message Header</td><td><strong>Source Type</strong></td><td>Constant, Header, Property, XPath, Expression, Global Variable, Local Variable, Number Range</td><td>Where the value comes from</td><td>XPath</td><td>See source type table below</td></tr>
+        <tr><td>Message Header</td><td><strong>Source Value</strong></td><td>Depends on source type</td><td>Input for the source</td><td>/abc:Orders/abc:Order/abc:OrderID</td><td>No surrounding quotes needed</td></tr>
+        <tr><td>Message Header</td><td><strong>Data Type</strong></td><td>Fully qualified Java class name</td><td>Type of the result</td><td>java.lang.String</td><td>Required for XPath; ignored or optional for most others</td></tr>
+        <tr><td>Message Header</td><td>Default value</td><td>Literal</td><td>Value used if the source returns nothing</td><td>UNKNOWN</td><td>Present in newer versions for some source types only; check your release</td></tr>
+        <tr><td>Exchange Property</td><td>Same columns as Message Header</td><td>Same</td><td>Set or remove properties</td><td>OrderID</td><td>Use properties for anything internal</td></tr>
+        <tr><td>Message Body</td><td><strong>Type</strong></td><td>Expression, Constant</td><td>Whether Simple expressions are evaluated</td><td>Expression</td><td>With Constant, <code>${...}</code> is written literally (labels may differ by release)</td></tr>
+        <tr><td>Message Body</td><td><strong>Body</strong></td><td>Text, XML, JSON, Simple</td><td>New body</td><td>&lt;OrderAck&gt;...</td><td>Empty field = body unchanged</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Every source type</h3>
+    <table>
+      <thead><tr><th>Source Type</th><th>Source Value means</th><th>Example</th><th>Result</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Constant</strong></td><td>A literal value</td><td><code>application/xml</code></td><td>application/xml</td><td>Simple expressions are not evaluated; use Expression for <code>${...}</code>. Externalized parameters <code>{{PARAM}}</code> work</td></tr>
+        <tr><td><strong>Header</strong></td><td>Name of an existing header</td><td><code>X-Partner-Ref</code></td><td>WH-2026-0042</td><td>Incoming HTTP headers exist only if listed in Allowed Header(s); missing header gives empty/null</td></tr>
+        <tr><td><strong>Property</strong></td><td>Name of an existing exchange property</td><td><code>OrderID</code></td><td>4500000101</td><td>The property must exist before this step (or, for header rows, it cannot come from this same step)</td></tr>
+        <tr><td><strong>XPath</strong></td><td>XPath expression on the XML body</td><td><code>/abc:Orders/abc:Order/abc:Country</code></td><td>IN</td><td>Needs Data Type; prefixes need Namespace Mapping; body must be well-formed XML</td></tr>
+        <tr><td><strong>Expression</strong></td><td>Camel Simple expression, optionally mixed with text</td><td><code>ACK-${date:now:yyyyMMdd}</code></td><td>ACK-20261202</td><td>A typo in <code>${...}</code> usually gives empty text or an error, depending on the expression</td></tr>
+        <tr><td><strong>Global Variable</strong></td><td>Name of a global variable</td><td><code>ABC_LastPartnerOrder</code></td><td>Last value written by any iFlow</td><td>Must have been written by a Write Variables step with global scope; otherwise empty</td></tr>
+        <tr><td><strong>Local Variable</strong></td><td>Name of a local variable of this iFlow</td><td><code>LastOrderID</code></td><td>Value written earlier by this iFlow</td><td>Another iFlow cannot read it</td></tr>
+        <tr><td><strong>Number Range</strong></td><td>Name of a number range object</td><td><code>ABC_NR_ACK</code></td><td>000001, 000002 ...</td><td>Every read consumes a number, also when the message later fails (gaps are normal)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Expression source type: values you will type most</h3>
+    <table>
+      <thead><tr><th>Source Value</th><th>Result</th><th>Typical name</th></tr></thead>
+      <tbody>
+        <tr><td><code>${date:now:yyyyMMddHHmmss}</code></td><td>20261202101542</td><td>Timestamp for file names</td></tr>
+        <tr><td><code>ABC_${property.OrderID}_${date:now:yyyyMMdd}.xml</code></td><td>ABC_4500000105_20261202.xml</td><td>CamelFileName for SFTP (Topic 29)</td></tr>
+        <tr><td><code>${property.SAP_MessageProcessingLogID}</code></td><td>MPL ID</td><td>X-Correlation-ID</td></tr>
+        <tr><td><code>${header.CamelHttpQuery}</code></td><td>orderId=4500000105</td><td>Raw query string</td></tr>
+        <tr><td><code>${in.body}</code></td><td>Whole body</td><td>OriginalPayload</td></tr>
+        <tr><td><code>Bearer ${property.AccessToken}</code></td><td>Bearer eyJ...</td><td>Authorization header built from a token fetched earlier</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Data types</h3>
+    <table>
+      <thead><tr><th>Data Type</th><th>Use with</th><th>What you get</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td><code>java.lang.String</code></td><td>XPath to an element or attribute</td><td>Text of the first matching node; empty string if nothing matches</td><td>/abc:Orders/abc:Order/abc:OrderID</td></tr>
+        <tr><td><code>java.lang.Integer</code>, <code>java.lang.Long</code>, <code>java.lang.Double</code></td><td>XPath to numeric text or numeric functions</td><td>A number object usable in comparisons</td><td>sum(//abc:Price)</td></tr>
+        <tr><td><code>java.lang.Boolean</code></td><td>XPath boolean expressions</td><td>true or false</td><td>boolean(//abc:Item)</td></tr>
+        <tr><td><code>org.w3c.dom.Node</code></td><td>XPath to one element</td><td>The DOM node itself (with children)</td><td>/abc:Orders/abc:Order[1]</td></tr>
+        <tr><td><code>org.w3c.dom.NodeList</code></td><td>XPath to several elements</td><td>A list of nodes, mostly for scripts</td><td>//abc:Item</td></tr>
+      </tbody>
+    </table>
+    <p>The field takes a Java class name; the list above is what projects use 99% of the time. Converting non-numeric text to a number type fails at runtime. When in doubt, use <code>java.lang.String</code> and convert later.</p>
+
+    <h3>iFlow Runtime Configuration fields that affect the Content Modifier</h3>
+    <table>
+      <thead><tr><th>Field</th><th>Format</th><th>Example</th><th>Effect</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Namespace Mapping</strong></td><td><code>xmlns:prefix=URI</code>, several separated by semicolons</td><td><code>xmlns:abc=http://abc-manufacturing.example.com/orders</code></td><td>Lets XPath in all steps of this iFlow use <code>abc:</code></td><td>The URI must match the payload exactly (trailing slash, http vs https). The prefix in the payload does not matter, only the URI</td></tr>
+        <tr><td><strong>Allowed Header(s)</strong></td><td>Header names separated by <code>|</code>, regular expressions or <code>*</code> (see SAP Help for the exact syntax)</td><td><code>X-Partner-Ref|X-Request-ID</code></td><td>These incoming transport headers become message headers; matching headers may also be returned to the caller</td><td><code>*</code> lets every header in (including ones you never expected); be specific in production</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Allowed Header(s) examples</h3>
+    <table>
+      <thead><tr><th>Value</th><th>Effect</th><th>When to use</th></tr></thead>
+      <tbody>
+        <tr><td>(empty)</td><td>No custom incoming HTTP headers become message headers (technical Camel headers such as <code>CamelHttpMethod</code> are still set)</td><td>Default; most secure</td></tr>
+        <tr><td><code>X-Partner-Ref</code></td><td>Only that header</td><td>One known header</td></tr>
+        <tr><td><code>X-Partner-Ref|X-Request-ID|SOAPAction</code></td><td>The listed headers</td><td>Typical production setting</td></tr>
+        <tr><td><code>X-ABC-.*</code></td><td>All headers matching a pattern (if regular expressions are supported in your release)</td><td>Families of your own headers</td></tr>
+        <tr><td><code>*</code></td><td>All headers</td><td>Quick debugging in dev only</td></tr>
+      </tbody>
+    </table>
+    <p>Header names in HTTP are case-insensitive, but CPI message header names are case-sensitive in expressions. If a client sends <code>x-partner-ref</code>, check in the trace which spelling arrives before writing <code>${header.X-Partner-Ref}</code>.</p>
+
+    <h3>Number range object fields (Manage Stores)</h3>
+    <table>
+      <thead><tr><th>Field</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Name</strong></td><td>Identifier used as Source Value</td><td>ABC_NR_ACK</td><td>Must match exactly, including case</td></tr>
+        <tr><td><strong>Description</strong></td><td>Free text</td><td>Acknowledgement numbers</td><td>Write the owner and purpose</td></tr>
+        <tr><td><strong>Minimum Value</strong> / <strong>Maximum Value</strong></td><td>Range of numbers</td><td>1 / 999999</td><td>Use different ranges per tenant</td></tr>
+        <tr><td><strong>Rotate</strong></td><td>Restart at minimum after maximum</td><td>Selected</td><td>Without Rotate, reaching the maximum makes the step fail; with Rotate, numbers repeat</td></tr>
+        <tr><td><strong>Field Length</strong></td><td>Pads with leading zeros</td><td>6 gives 000001</td><td>Must be at least the number of digits of the maximum</td></tr>
+      </tbody>
+    </table>
+    <p>Labels can differ slightly by release. Number ranges can also be read in Groovy and via APIs (Topic 22).</p>
+
+    <h3>Write Variables in one paragraph</h3>
+    <p>The Variable source types only read. Values are written by the <strong>Write Variables</strong> step (palette persistence group), which has a table with a variable name, a source (Constant, Header, Property, XPath, Expression and so on), a data type and a <strong>Global Scope</strong> checkbox. Without global scope the variable is local to the iFlow. Variables are visible in <span class="path">Monitor → Manage Stores → Variables</span>, where they can be downloaded or deleted, and they have a retention period after which unused variables are removed (check SAP Help for the current value). Topic 24 covers them in depth.</p>
+
+    <h3>Content Modifier vs similar steps</h3>
+    <table>
+      <thead><tr><th>Need</th><th>Best step</th><th>Why not Content Modifier?</th></tr></thead>
+      <tbody>
+        <tr><td>Set values, build a small body</td><td>Content Modifier</td><td>It is the right tool</td></tr>
+        <tr><td>Change one element inside a large XML</td><td>XML Modifier, XSLT or mapping (Topics 12, 19)</td><td>Body templates replace everything</td></tr>
+        <tr><td>Transform structure</td><td>Message Mapping or XSLT</td><td>No loops, no structure logic</td></tr>
+        <tr><td>Conditional values</td><td>Router plus two CMs, or Groovy</td><td>No if/else in the step</td></tr>
+        <tr><td>Persist data across messages</td><td>Write Variables, Data Store</td><td>The CM only reads variables</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Header vs property: scope</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Message header</th><th>Exchange property</th></tr></thead>
+      <tbody>
+        <tr><td>Sent to receivers</td><td>Possibly, depending on the adapter: HTTP receiver sends those configured in its request header setting; JMS stores headers with the message</td><td>Never</td></tr>
+        <tr><td>Returned to a synchronous sender</td><td>Possibly (if allowed)</td><td>Never</td></tr>
+        <tr><td>Across ProcessDirect</td><td>Passed to the called iFlow</td><td>Not passed</td></tr>
+        <tr><td>Across JMS queue</td><td>Stored with the message (size limits apply)</td><td>Lost</td></tr>
+        <tr><td>Overwritten by adapters</td><td>Receiver responses can add or replace headers (for example HTTP response headers, CamelHttpResponseCode)</td><td>Not touched by adapters</td></tr>
+        <tr><td>Size concern</td><td>Large headers can break HTTP calls (servers limit header size) and JMS (limits on header size)</td><td>Only memory</td></tr>
+        <tr><td>Security concern</td><td>Can leak to partners if forwarded</td><td>Internal only</td></tr>
+        <tr><td>Typical use</td><td>SAP_ApplicationID, Content-Type, SOAPAction, values the receiver needs</td><td>Order IDs, flags, intermediate values, saved payloads</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Rule of thumb</span>Default to <strong>properties</strong>. Use a <strong>header</strong> only when an adapter, a called iFlow or the Monitor (SAP_ headers) must see the value.</div>
+
+    <div class="callout s4"><span class="c-title">Content Modifier versions</span>The step has several versions. Newer versions show an <strong>Action</strong> column (Create/Delete) in one table per tab and may offer extra columns such as a default value; older versions had separate create and delete areas. When you add a step today you get the latest version; existing iFlows keep their version until you migrate the step (newer editors offer a version change or you replace the step). Behaviour of the core source types is the same. Neo and Cloud Foundry tenants share the same Content Modifier.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>You build <code>ABC_Partner_to_CPI_OrderAckV2</code> using every source type. Two Content Modifiers are needed because headers cannot use properties created in the same step.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  P["Partner"] -->|"HTTPS abc order ack v2"| S["Start"]
+  subgraph IP["Integration Process"]
+    S --> C1["CM 1: Read Order Data"]
+    C1 --> C2["CM 2: Headers and Ack Body"]
+    C2 --> W["Write Variables: Remember Order"]
+    W --> E["End"]
+  end
+</pre>
+      <div class="diagram-caption">Figure: CM 1 fills properties from XPath, headers, variables and the number range; CM 2 builds headers and the body; Write Variables stores the order for the next call.</div>
+    </div>
+
+    <h3>Input payload</h3>
+    <div class="code"><div class="code-head"><span>XML · order-ns.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;ns0:Orders xmlns:ns0="http://abc-manufacturing.example.com/orders"&gt;
+  &lt;ns0:Order&gt;
+    &lt;ns0:OrderID&gt;4500000105&lt;/ns0:OrderID&gt;
+    &lt;ns0:Customer&gt;500000&lt;/ns0:Customer&gt;
+    &lt;ns0:Country&gt;IN&lt;/ns0:Country&gt;
+    &lt;ns0:Item&gt;
+      &lt;ns0:Material&gt;FG100&lt;/ns0:Material&gt;
+      &lt;ns0:Quantity&gt;2&lt;/ns0:Quantity&gt;
+      &lt;ns0:Price&gt;15000&lt;/ns0:Price&gt;
+    &lt;/ns0:Item&gt;
+    &lt;ns0:Item&gt;
+      &lt;ns0:Material&gt;PACK01&lt;/ns0:Material&gt;
+      &lt;ns0:Quantity&gt;2&lt;/ns0:Quantity&gt;
+      &lt;ns0:Price&gt;45&lt;/ns0:Price&gt;
+    &lt;/ns0:Item&gt;
+  &lt;/ns0:Order&gt;
+&lt;/ns0:Orders&gt;</code></pre></div>
+    <p>HTTP header sent with the request: <code>X-Partner-Ref: WH-2026-0042</code>.</p>
+
+    <h3>Part A: Number range</h3>
+    <ol class="steps">
+      <li><strong>Open Number Ranges</strong> <span class="path">Monitor → Integrations and APIs → Manage Stores → Number Ranges</span>.</li>
+      <li><strong>Add</strong> Click <strong>Add</strong>. <strong>Name</strong>: <code>ABC_NR_ACK</code>. <strong>Description</strong>: <code>Acknowledgement numbers for partner orders</code>. <strong>Minimum Value</strong>: <code>1</code>. <strong>Maximum Value</strong>: <code>999999</code>. <strong>Rotate</strong>: selected. <strong>Field Length</strong>: <code>6</code>. Save (field labels may differ slightly by release).</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>A row <code>ABC_NR_ACK</code> with current value equal to the minimum (or empty until first use). Field Length 6 means numbers are padded with leading zeros: 000001.</div>
+
+    <h3>Part B: iFlow and runtime configuration</h3>
+    <ol class="steps" start="3">
+      <li><strong>Create the iFlow</strong> <span class="path">Design → Integrations and APIs → ABC_Order_Integration → Artifacts → Edit → Add → Integration Flow</span>. Name <code>ABC_Partner_to_CPI_OrderAckV2</code>. OK, open it, <strong>Edit</strong>.</li>
+      <li><strong>HTTPS sender</strong> Connect Sender (rename to <code>Partner</code>) to Start, adapter <strong>HTTPS</strong>. <strong>Address</strong> <code>/abc/order/ack/v2</code>, User Role <code>ESBMessaging.send</code>, clear <strong>CSRF Protected</strong>.</li>
+      <li><strong>Runtime Configuration</strong> Click an empty area of the canvas (outside the Integration Process). In the property sheet open <strong>Runtime Configuration</strong>.</li>
+      <li><strong>Namespace Mapping</strong> Enter <code>xmlns:abc=http://abc-manufacturing.example.com/orders</code>. Note: the payload uses <code>ns0</code>, you use <code>abc</code>. Only the URI must match.</li>
+      <li><strong>Allowed Header(s)</strong> Enter <code>X-Partner-Ref</code>. Without this, the partner's header never reaches your iFlow.</li>
+    </ol>
+
+    <h3>Part C: Content Modifier 1 "Read Order Data" (properties)</h3>
+    <ol class="steps" start="8">
+      <li><strong>Add the step</strong> Palette → Transformation → <strong>Content Modifier</strong>, drop on the Start-End arrow. <strong>Name</strong>: <code>Read Order Data</code>.</li>
+      <li><strong>Exchange Property rows</strong> Open <strong>Exchange Property</strong> and add the seven rows in the table below (Add, then fill Action, Name, Source Type, Source Value, Data Type).</li>
+      <li><strong>Leave Message Header and Message Body empty</strong> The body stays the order XML so CM 2 could still read it.</li>
+    </ol>
+    <table>
+      <thead><tr><th>Action</th><th>Name</th><th>Source Type</th><th>Source Value</th><th>Data Type</th><th>Expected value</th></tr></thead>
+      <tbody>
+        <tr><td>Create</td><td>OrderID</td><td>XPath</td><td><code>/abc:Orders/abc:Order/abc:OrderID</code></td><td>java.lang.String</td><td>4500000105</td></tr>
+        <tr><td>Create</td><td>Country</td><td>XPath</td><td><code>/abc:Orders/abc:Order/abc:Country</code></td><td>java.lang.String</td><td>IN</td></tr>
+        <tr><td>Create</td><td>ItemCount</td><td>XPath</td><td><code>count(/abc:Orders/abc:Order/abc:Item)</code></td><td>java.lang.String</td><td>2 (may be shown as 2 or 2.0 depending on conversion; test it)</td></tr>
+        <tr><td>Create</td><td>PartnerRef</td><td>Header</td><td><code>X-Partner-Ref</code></td><td></td><td>WH-2026-0042</td></tr>
+        <tr><td>Create</td><td>AckNumber</td><td>Number Range</td><td><code>ABC_NR_ACK</code></td><td></td><td>000001</td></tr>
+        <tr><td>Create</td><td>PreviousOrderLocal</td><td>Local Variable</td><td><code>LastOrderID</code></td><td></td><td>empty on first call</td></tr>
+        <tr><td>Create</td><td>PreviousOrderGlobal</td><td>Global Variable</td><td><code>ABC_LastPartnerOrder</code></td><td></td><td>empty on first call</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Part D: Content Modifier 2 "Headers and Ack Body"</h3>
+    <ol class="steps" start="11">
+      <li><strong>Add the step</strong> Drop a second Content Modifier after the first. <strong>Name</strong>: <code>Headers and Ack Body</code>.</li>
+      <li><strong>Message Header rows</strong> Add the rows in the table below, including the Delete row.</li>
+      <li><strong>Message Body</strong> <strong>Type</strong> <code>Expression</code>; paste the body template below.</li>
+    </ol>
+    <table>
+      <thead><tr><th>Action</th><th>Name</th><th>Source Type</th><th>Source Value</th><th>Data Type</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td>Create</td><td>SAP_ApplicationID</td><td>Property</td><td><code>OrderID</code></td><td></td><td>Searchable in Monitor (property created in CM 1, so allowed)</td></tr>
+        <tr><td>Create</td><td>Content-Type</td><td>Constant</td><td><code>application/xml</code></td><td></td><td>Reply format</td></tr>
+        <tr><td>Create</td><td>X-ABC-Ack</td><td>Expression</td><td><code>ACK-${property.AckNumber}</code></td><td></td><td>Demonstrates text plus Simple</td></tr>
+        <tr><td>Delete</td><td>X-Partner-Ref</td><td></td><td></td><td></td><td>Do not echo the partner header back or forward it</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Content Modifier 2 · Message Body (Type: Expression)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;OrderAck xmlns="http://abc-manufacturing.example.com/orders"&gt;
+  &lt;AckNumber&gt;ACK-${property.AckNumber}&lt;/AckNumber&gt;
+  &lt;OrderID&gt;${property.OrderID}&lt;/OrderID&gt;
+  &lt;PartnerRef&gt;${property.PartnerRef}&lt;/PartnerRef&gt;
+  &lt;Country&gt;${property.Country}&lt;/Country&gt;
+  &lt;ItemCount&gt;${property.ItemCount}&lt;/ItemCount&gt;
+  &lt;ProcessedOn&gt;${date:now:yyyy-MM-dd}&lt;/ProcessedOn&gt;
+  &lt;PreviousOrderThisFlow&gt;${property.PreviousOrderLocal}&lt;/PreviousOrderThisFlow&gt;
+  &lt;PreviousOrderAnyFlow&gt;${property.PreviousOrderGlobal}&lt;/PreviousOrderAnyFlow&gt;
+  &lt;MessageID&gt;${property.SAP_MessageProcessingLogID}&lt;/MessageID&gt;
+&lt;/OrderAck&gt;</code></pre></div>
+
+    <h3>Part E: Write Variables (so the variable sources have data)</h3>
+    <ol class="steps" start="14">
+      <li><strong>Add Write Variables</strong> From the palette's persistence group choose <strong>Write Variables</strong> and drop it between CM 2 and End. Name it <code>Remember Order</code>.</li>
+      <li><strong>Local variable row</strong> Add: <strong>Name</strong> <code>LastOrderID</code>, <strong>Type</strong> (source) <code>Property</code>, <strong>Value</strong> <code>OrderID</code>, Data Type <code>java.lang.String</code>, <strong>Global Scope</strong> cleared.</li>
+      <li><strong>Global variable row</strong> Add: <strong>Name</strong> <code>ABC_LastPartnerOrder</code>, Type <code>Property</code>, Value <code>OrderID</code>, <strong>Global Scope</strong> selected. (Column labels of Write Variables may differ by release; Topic 24 covers this step fully.)</li>
+      <li><strong>Save and Deploy</strong> Click <strong>Save</strong>, then <strong>Deploy</strong>; wait for <strong>Started</strong> in Manage Integration Content and copy the endpoint from the <strong>Endpoints</strong> tab.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>Start → Read Order Data → Headers and Ack Body → Remember Order → End, no error markers. If the editor marks an XPath row, check the Data Type and the prefix.</div>
+
+    <h3>Part F: Call it</h3>
+    <ol class="steps" start="18">
+      <li><strong>First call</strong> Run the curl below (or in Postman/Bruno: POST, OAuth 2.0 as in Topic 7, <strong>Headers</strong> tab add <code>X-Partner-Ref</code> = <code>WH-2026-0042</code>, body raw XML).</li>
+      <li><strong>Second call</strong> Change the OrderID in the file to <code>4500000106</code> and call again. Now <code>PreviousOrderThisFlow</code> shows 4500000105 and the AckNumber is 000002.</li>
+      <li><strong>Check variables</strong> <span class="path">Monitor → Manage Stores → Variables</span>: you see <code>LastOrderID</code> (with the iFlow name, local) and <code>ABC_LastPartnerOrder</code> (global).</li>
+      <li><strong>Check the number range</strong> <span class="path">Manage Stores → Number Ranges</span>: current value of ABC_NR_ACK has increased.</li>
+      <li><strong>Trace (optional)</strong> Set log level Trace (Topic 8), call again, and open each Content Modifier in the trace: properties after CM 1, headers after CM 2 (X-Partner-Ref gone).</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · call with the partner header</span></div><pre><code>ENDPOINT_V2='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/ack/v2'
+
+curl -i -X POST "$ENDPOINT_V2" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" \
+  -H "X-Partner-Ref: WH-2026-0042" \
+  --data-binary @order-ns.xml</code></pre></div>
+
+    <h3>Part G (optional): Prove header vs property scope with ProcessDirect</h3>
+    <p>Seeing is believing. Build two tiny iFlows and observe which values survive the hop.</p>
+    <ol class="steps" start="23">
+      <li><strong>Callee iFlow</strong> Create <code>ABC_Lab_ScopeCallee</code>. Sender adapter <strong>ProcessDirect</strong>, <strong>Address</strong> <code>/abc/lab/scope-callee</code>. One Content Modifier, body (Expression): <code>Header=${header.ScopeHeader} Property=${property.ScopeProperty}</code>. Deploy.</li>
+      <li><strong>Caller iFlow</strong> Create <code>ABC_Lab_ScopeCaller</code> with HTTPS sender <code>/abc/lab/scope</code> (CSRF cleared). Content Modifier: header <code>ScopeHeader</code> Constant <code>H1</code>, property <code>ScopeProperty</code> Constant <code>P1</code>.</li>
+      <li><strong>Call the callee</strong> Add a <strong>Request Reply</strong> step after the Content Modifier, add a Receiver participant, connect Request Reply to it with adapter <strong>ProcessDirect</strong>, Address <code>/abc/lab/scope-callee</code>. Deploy.</li>
+      <li><strong>Test</strong> Call the caller with curl (below). The reply is <code>Header=H1 Property=</code>: the header crossed the boundary, the property did not.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · scope experiment</span></div><pre><code>curl -s -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/lab/scope" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: text/plain" --data "ping"
+# Expected: Header=H1 Property=</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>Two MPLs in Monitor, one per iFlow, usually linked by the same Correlation ID. The callee trace shows <code>ScopeHeader</code> under Header and no <code>ScopeProperty</code> under Properties.</div>
+
+    <h3>Expected output (first call)</h3>
+    <div class="code"><div class="code-head"><span>HTTP · response</span></div><pre><code>HTTP/1.1 200 OK
+content-type: application/xml
+x-abc-ack: ACK-000001
+...
+
+&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;OrderAck xmlns="http://abc-manufacturing.example.com/orders"&gt;
+  &lt;AckNumber&gt;ACK-000001&lt;/AckNumber&gt;
+  &lt;OrderID&gt;4500000105&lt;/OrderID&gt;
+  &lt;PartnerRef&gt;WH-2026-0042&lt;/PartnerRef&gt;
+  &lt;Country&gt;IN&lt;/Country&gt;
+  &lt;ItemCount&gt;2&lt;/ItemCount&gt;
+  &lt;ProcessedOn&gt;2026-12-02&lt;/ProcessedOn&gt;
+  &lt;PreviousOrderThisFlow&gt;&lt;/PreviousOrderThisFlow&gt;
+  &lt;PreviousOrderAnyFlow&gt;&lt;/PreviousOrderAnyFlow&gt;
+  &lt;MessageID&gt;AGeZ...&lt;/MessageID&gt;
+&lt;/OrderAck&gt;</code></pre></div>
+    <p>Whether <code>x-abc-ack</code> appears in the HTTP response depends on whether response headers are passed to the caller in your setup (Allowed Header(s) also influences which headers are returned). If it is missing, add <code>X-ABC-Ack</code> to Allowed Header(s): <code>X-Partner-Ref|X-ABC-Ack</code>, redeploy and call again.</p>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>XPath expressions explained</h3>
+    <table>
+      <thead><tr><th>XPath</th><th>Meaning</th><th>Result on order-ns.xml</th></tr></thead>
+      <tbody>
+        <tr><td><code>/abc:Orders/abc:Order/abc:OrderID</code></td><td>Absolute path; each step needs the prefix because every element is in the namespace</td><td>4500000105</td></tr>
+        <tr><td><code>//abc:OrderID</code></td><td>Any OrderID anywhere (slower on big documents)</td><td>4500000105</td></tr>
+        <tr><td><code>count(/abc:Orders/abc:Order/abc:Item)</code></td><td>Number of items</td><td>2</td></tr>
+        <tr><td><code>sum(//abc:Item/abc:Quantity)</code></td><td>Total quantity</td><td>4</td></tr>
+        <tr><td><code>/abc:Orders/abc:Order/abc:Item[1]/abc:Material</code></td><td>First item's material (XPath counts from 1)</td><td>FG100</td></tr>
+        <tr><td><code>/abc:Orders/abc:Order/abc:Item[abc:Material='PACK01']/abc:Price</code></td><td>Predicate: price of the PACK01 item</td><td>45</td></tr>
+        <tr><td><code>/*[local-name()='Orders']/*[local-name()='Order']/*[local-name()='OrderID']</code></td><td>Namespace-agnostic alternative without mapping</td><td>4500000105</td></tr>
+        <tr><td><code>/Orders/Order/OrderID</code></td><td>No prefix: matches only elements without namespace</td><td>empty (common bug)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Test the XPath locally before configuring</h3>
+    <div class="code"><div class="code-head"><span>Bash · xmllint with a namespace prefix (xmllint 2.9+ shell)</span></div><pre><code># Interactive shell: register the namespace, then evaluate
+xmllint --shell order-ns.xml
+/ &gt; setns abc=http://abc-manufacturing.example.com/orders
+/ &gt; xpath string(/abc:Orders/abc:Order/abc:OrderID)
+Object is a string : 4500000105
+/ &gt; xpath count(/abc:Orders/abc:Order/abc:Item)
+Object is a number : 2
+/ &gt; exit
+
+# One-liner without namespace mapping (local-name)
+xmllint --xpath "string(/*[local-name()='Orders']/*[local-name()='Order']/*[local-name()='OrderID'])" order-ns.xml</code></pre></div>
+
+    <h3>Camel Simple expressions you will use in Content Modifiers</h3>
+    <div class="code"><div class="code-head"><span>Camel Simple · reference</span></div><pre><code>${header.OrderID}                       header value
+${property.OrderID}                     exchange property value
+${in.body}  or  ${body}                 current body
+${date:now:yyyy-MM-dd'T'HH:mm:ss.SSS}   current timestamp with milliseconds
+${date:now:yyyyMMdd}                    compact date
+${property.SAP_MessageProcessingLogID}  MPL ID
+${exchangeId}                           Camel exchange ID
+${camelId}                              Camel context name
+ACK-${property.AckNumber}               literal text plus a value
+${header.CamelHttpQuery}                query string from the HTTPS sender
+${bodyAs(String)}                       body converted to String</code></pre></div>
+    <table>
+      <thead><tr><th>Expression</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td><code>${header.X}</code> / <code>${property.X}</code></td><td>If X does not exist, the result is empty text in a body template. No error, so typos are silent. Check traces.</td></tr>
+        <tr><td><code>${date:now:...}</code></td><td>Server time, typically UTC. Converting to IST or another zone usually needs Groovy or a mapping function.</td></tr>
+        <tr><td><code>.SSS</code></td><td>Milliseconds. <code>S</code> letters are case-sensitive in Java date patterns.</td></tr>
+        <tr><td><code>${bodyAs(String)}</code></td><td>Standard Camel Simple function; useful when the body is a stream.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Simple functions vary by Camel version</span>CPI runs a specific Apache Camel version, and SAP documents a supported subset of Simple. Functions you find in the latest Camel docs (string operations, ternaries) may not be available or may behave differently. Stick to <code>${header}</code>, <code>${property}</code>, <code>${body}</code>, <code>${date}</code> and test anything else with a trace before relying on it.</div>
+
+    <h3>Variation 1: Same lab without namespaces</h3>
+    <p>For the Topic 7 payload (no namespace), leave Namespace Mapping empty and use <code>/Orders/Order/OrderID</code>. Adding a namespace mapping does no harm, but a prefix in the XPath that is not mapped causes a runtime error (an error that the prefix must resolve to a namespace; exact text varies).</p>
+
+    <h3>Variation 2: Two namespaces</h3>
+    <div class="code"><div class="code-head"><span>XML · order with an SAP-style item namespace</span></div><pre><code>&lt;ns0:Orders xmlns:ns0="http://abc-manufacturing.example.com/orders"
+             xmlns:it="http://abc-manufacturing.example.com/items"&gt;
+  &lt;ns0:Order&gt;
+    &lt;ns0:OrderID&gt;4500000110&lt;/ns0:OrderID&gt;
+    &lt;it:Item&gt;&lt;it:Material&gt;RAW001&lt;/it:Material&gt;&lt;/it:Item&gt;
+  &lt;/ns0:Order&gt;
+&lt;/ns0:Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>Runtime Configuration · Namespace Mapping and XPath</span></div><pre><code>Namespace Mapping:
+xmlns:abc=http://abc-manufacturing.example.com/orders;xmlns:itm=http://abc-manufacturing.example.com/items
+
+XPath (property FirstMaterial, java.lang.String):
+/abc:Orders/abc:Order/itm:Item[1]/itm:Material      result: RAW001</code></pre></div>
+
+    <h3>Variation 3: JSON body built with Expression</h3>
+    <div class="code"><div class="code-head"><span>Content Modifier · Message Body (Type: Expression)</span></div><pre><code>{
+  "ackNumber": "ACK-${property.AckNumber}",
+  "orderId": "${property.OrderID}",
+  "country": "${property.Country}",
+  "processedOn": "${date:now:yyyy-MM-dd}"
+}</code></pre></div>
+    <p>Set header <code>Content-Type</code> to <code>application/json</code>. Careful: if a value can contain a double quote or backslash, string templating produces invalid JSON. For untrusted values, build JSON in Groovy (Topic 22) or via XML to JSON conversion (Topic 10).</p>
+
+    <h3>Variation 4: Save the original payload, then restore it</h3>
+    <p>A classic pattern: before a step replaces the body (for example a Request Reply), save the original in a property, and restore it later.</p>
+    <div class="code"><div class="code-head"><span>Content Modifier A · Exchange Property / Content Modifier B · Body</span></div><pre><code>CM "Save Original"     Property  OriginalPayload   Expression   ${in.body}
+   ... steps that replace the body ...
+CM "Restore Original"  Body (Expression):  ${property.OriginalPayload}</code></pre></div>
+    <p>Memory warning: the property holds a full copy. For multi-MB payloads that doubles memory per message.</p>
+
+    <h3>Variation 5: Delete technical headers before calling a receiver</h3>
+    <p>Before an HTTP receiver, remove headers that should not leave the tenant (for example incoming partner headers or internal flags).</p>
+    <div class="code"><div class="code-head"><span>Content Modifier · Message Header</span></div><pre><code>Action   Name             Source Type   Source Value
+Delete   X-Partner-Ref
+Delete   InternalFlag
+Create   Content-Type     Constant      application/xml</code></pre></div>
+    <p>Whether wildcards (for example a name pattern ending in *) are supported in Delete rows depends on the Content Modifier version; check SAP Help before relying on patterns. A cleaner protection is to configure the receiver adapter to send only explicitly listed headers.</p>
+
+    <h3>Variation 6: Externalized constant</h3>
+    <p>Make the partner reference prefix configurable per tenant without editing the model.</p>
+    <div class="code"><div class="code-head"><span>Content Modifier · Exchange Property</span></div><pre><code>Name          Source Type   Source Value
+AckPrefix     Constant      {{ACK_PREFIX}}
+
+Body (Expression):
+&lt;AckNumber&gt;${property.AckPrefix}-${property.AckNumber}&lt;/AckNumber&gt;</code></pre></div>
+    <p>After saving, the iFlow's <strong>Configure</strong> dialog (in the package artifact list) shows <code>ACK_PREFIX</code> as a parameter. Set <code>ACK</code> in dev and <code>ABCACK</code> in prod, and deploy. Topic 39 covers externalization.</p>
+
+    <h3>Variation 7: A Node property consumed by a script</h3>
+    <p>With Data Type <code>org.w3c.dom.Node</code>, the property holds the XML element itself, which a later script can process without reparsing the whole body.</p>
+    <div class="code"><div class="code-head"><span>Content Modifier · Exchange Property</span></div><pre><code>Name          Source Type   Source Value                          Data Type
+FirstItem     XPath         /abc:Orders/abc:Order/abc:Item[1]     org.w3c.dom.Node</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · read the node</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import org.w3c.dom.Node
+
+def Message processData(Message message) {
+    Node item = message.getProperty("FirstItem") as Node
+    // getTextContent() concatenates all text inside the element
+    message.setProperty("FirstItemText", item?.getTextContent()?.trim())
+    return message
+}</code></pre></div>
+    <p>Using a Node property directly in a body template (<code>${property.FirstItem}</code>) does not reliably give XML markup; use it in scripts, or select text with <code>java.lang.String</code> instead.</p>
+
+    <h3>Variation 8: Wrap the current body in a SOAP envelope</h3>
+    <p>Some receivers expect a full SOAP envelope over plain HTTP. A body template can wrap the mapped payload.</p>
+    <div class="code"><div class="code-head"><span>Content Modifier · Message Body (Type: Expression)</span></div><pre><code>&lt;soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"&gt;
+  &lt;soapenv:Header/&gt;
+  &lt;soapenv:Body&gt;
+    ${in.body}
+  &lt;/soapenv:Body&gt;
+&lt;/soapenv:Envelope&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>Content Modifier · Message Header</span></div><pre><code>Action   Name           Source Type   Source Value
+Create   Content-Type   Constant      text/xml; charset=utf-8
+Create   SOAPAction     Constant      "urn:abc:CreateDispatch"</code></pre></div>
+    <table>
+      <thead><tr><th>Point</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td>XML declaration</td><td>If <code>${in.body}</code> starts with <code>&lt;?xml ...?&gt;</code>, the result is invalid XML (a declaration is only allowed at the very start). Remove it in the mapping or with a converter setting before wrapping.</td></tr>
+        <tr><td>SOAP adapter</td><td>When you use the SOAP receiver adapter instead, it builds the envelope for you; do not wrap twice.</td></tr>
+        <tr><td>SOAPAction quotes</td><td>Some services require the quotes, some reject them; follow the WSDL.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>The same in Groovy (for comparison)</h3>
+    <div class="code"><div class="code-head"><span>Groovy · equivalent of a small Content Modifier</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    message.setHeader("Content-Type", "application/xml")          // header, Constant
+    message.setProperty("ProcessedOn", java.time.LocalDate.now().toString()) // property, Expression (yyyy-MM-dd; Date.format() needs groovy-dateutil on Groovy 4)
+    message.setProperty("PartnerRef", message.getHeaders().get("X-Partner-Ref")) // property, Header
+    message.getHeaders().remove("X-Partner-Ref")                    // header, Delete
+    message.setBody("&lt;Ack/&gt;")                                     // body
+    return message
+}</code></pre></div>
+    <p>Use the Content Modifier whenever it can do the job: it is visible in the model, needs no code review and is easier for support teams. Use Groovy when you need logic (conditions, loops, parsing, formatting).</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>ABC sends sales orders from S/4HANA (<code>S4D</code>, client 100) to the warehouse partner's REST API. The partner requires: a header <code>X-Api-Version: 2</code>, a header <code>X-Correlation-ID</code> unique per message, a JSON-free XML body in their own namespace, and a dispatch reference <code>ABC-DSP-&lt;6 digits&gt;</code> that never repeats. Internally, ABC routes NZ and US orders to a different partner endpoint, and support must find every message by order number.</p>
+
+    <h3>Design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  S4["S4D sends order XML"] --> CM1["CM Read Order Data: properties OrderID, Country"]
+  CM1 --> R{"Router on property Country"}
+  R -->|"IN or DE"| CMA["CM Partner Request: headers and body"]
+  R -->|"NZ or US"| CMB["CM Overseas Request: headers and body"]
+  CMA --> H1["HTTP receiver: warehouse API"]
+  CMB --> H2["HTTP receiver: overseas API"]
+</pre>
+      <div class="diagram-caption">Figure: Facts are extracted once into properties; each branch builds its own headers and body right before the receiver.</div>
+    </div>
+
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Need</th><th>Content Modifier setting</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Order number for routing and monitoring</td><td>Property <code>OrderID</code>, XPath, String; header <code>SAP_ApplicationID</code> from Property in the next CM</td><td>Property for internal use, header only for Monitor</td></tr>
+        <tr><td>Country for Router</td><td>Property <code>Country</code>, XPath, String</td><td>Router condition <code>${property.Country} in 'NZ,US'</code> (Topic 11)</td></tr>
+        <tr><td>X-Api-Version</td><td>Header, Constant <code>{{PARTNER_API_VERSION}}</code></td><td>Externalized so it changes without editing the iFlow</td></tr>
+        <tr><td>X-Correlation-ID</td><td>Header, Expression <code>${property.SAP_MessageProcessingLogID}</code></td><td>Unique and searchable in Monitor</td></tr>
+        <tr><td>Dispatch reference</td><td>Property from Number Range <code>ABC_NR_DISPATCH</code> (field length 6), used in the body as <code>ABC-DSP-${property.DispatchNo}</code></td><td>Tenant-wide unique counter, survives redeployments</td></tr>
+        <tr><td>Header hygiene</td><td>Delete rows for S/4-specific headers before the receiver; HTTP receiver configured to send only <code>X-Api-Version|X-Correlation-ID|Content-Type</code></td><td>No internal data leaks to partners</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Test data in, result out</h3>
+    <div class="code"><div class="code-head"><span>XML · from S4D (simplified)</span></div><pre><code>&lt;Orders&gt;&lt;Order&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;NZ&lt;/Country&gt;
+&lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;5&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;&lt;/Order&gt;&lt;/Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>HTTP · request sent to the overseas partner API</span></div><pre><code>POST /api/orders HTTP/1.1
+Host: overseas-api.abc-warehouse.example.com
+Content-Type: application/xml
+X-Api-Version: 2
+X-Correlation-ID: AGeZ7f...
+
+&lt;wh:Dispatch xmlns:wh="http://abc-warehouse.example.com/dispatch"&gt;
+  &lt;wh:Reference&gt;ABC-DSP-000417&lt;/wh:Reference&gt;
+  &lt;wh:CustomerOrder&gt;4500000102&lt;/wh:CustomerOrder&gt;
+  &lt;wh:Country&gt;NZ&lt;/wh:Country&gt;
+&lt;/wh:Dispatch&gt;</code></pre></div>
+    <p>To reproduce the partner side locally, run WireMock (<a href="https://wiremock.org" target="_blank" rel="noopener">wiremock.org</a>) behind Cloud Connector, or point the receiver temporarily at a public echo service approved by your security team, and inspect the received headers.</p>
+
+    <h3>Content Modifier inventory of the scenario</h3>
+    <table>
+      <thead><tr><th>Step</th><th>Headers</th><th>Properties</th><th>Body</th></tr></thead>
+      <tbody>
+        <tr><td>Read Order Data</td><td>none</td><td>OrderID, Country, Customer (XPath); DispatchNo (Number Range)</td><td>unchanged</td></tr>
+        <tr><td>Partner Request (IN, DE)</td><td>SAP_ApplicationID, X-Api-Version, X-Correlation-ID, Content-Type; Delete S/4 headers</td><td>none</td><td>Dispatch XML in partner namespace</td></tr>
+        <tr><td>Overseas Request (NZ, US)</td><td>Same as above with overseas API version</td><td>none</td><td>Dispatch XML in partner namespace</td></tr>
+        <tr><td>Response Handling</td><td>Delete partner response headers</td><td>PartnerStatus (Header CamelHttpResponseCode)</td><td>unchanged</td></tr>
+      </tbody>
+    </table>
+    <p>Four Content Modifiers, each with one purpose. A reviewer understands the iFlow from the step names alone.</p>
+
+    <h3>Monitoring in production</h3>
+    <ul>
+      <li>Application ID = order number in every MPL; X-Correlation-ID equals the MPL ID, so partner logs map 1:1 to CPI messages.</li>
+      <li>Number range gaps are expected (failed messages consume numbers); this is documented for the partner so nobody opens tickets about missing references.</li>
+      <li>Weekly check of Manage Stores → Number Ranges to see how close the counter is to the maximum.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>Request template</h3>
+    <table>
+      <thead><tr><th>Part</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Method / URL</td><td>POST <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/ack/v2</code></td></tr>
+        <tr><td>Headers</td><td><code>Authorization: Bearer &lt;token&gt;</code>, <code>Content-Type: application/xml</code>, <code>X-Partner-Ref: WH-2026-0042</code></td></tr>
+        <tr><td>Body</td><td>order-ns.xml</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Sending the custom header from Postman and Bruno</h3>
+    <ol class="steps">
+      <li><strong>Duplicate</strong> the Topic 7 request and change the URL to <code>.../http/abc/order/ack/v2</code>.</li>
+      <li><strong>Headers tab</strong> Add key <code>X-Partner-Ref</code>, value <code>WH-2026-0042</code>. In Bruno the tab is also called <strong>Headers</strong>.</li>
+      <li><strong>Body</strong> raw XML (Postman) or XML (Bruno), paste order-ns.xml.</li>
+      <li><strong>Send</strong> and compare with the expected output in Chapter 4. Look at the response <strong>Headers</strong> tab for <code>x-abc-ack</code>.</li>
+      <li><strong>Negative test</strong> Untick (disable) the X-Partner-Ref header and send: PartnerRef must be empty.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · only show response headers</span></div><pre><code>curl -s -D - -o /dev/null -X POST "$ENDPOINT_V2" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" \
+  -H "X-Partner-Ref: WH-2026-0042" --data-binary @order-ns.xml</code></pre></div>
+
+    <h3>Verifying with Trace</h3>
+    <ol>
+      <li>Set log level Trace for the iFlow (Topic 8).</li>
+      <li>Send the request.</li>
+      <li>Open the MPL → Trace → click <code>Read Order Data</code> → Message Content → <strong>Properties</strong>: all seven properties with values.</li>
+      <li>Click <code>Headers and Ack Body</code> → <strong>Header</strong>: <code>SAP_ApplicationID</code>, <code>Content-Type</code>, <code>X-ABC-Ack</code> present, <code>X-Partner-Ref</code> absent.</li>
+    </ol>
+
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>#</th><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>All sources work</td><td>order-ns.xml with X-Partner-Ref</td><td>Ack with OrderID 4500000105, PartnerRef, AckNumber 000001</td><td>Response body</td></tr>
+        <tr><td>2</td><td>Number range increments</td><td>Same request again</td><td>AckNumber 000002</td><td>Response; Manage Stores → Number Ranges</td></tr>
+        <tr><td>3</td><td>Variables persist</td><td>Second call with OrderID 4500000106</td><td>PreviousOrderThisFlow = 4500000105</td><td>Response; Manage Stores → Variables</td></tr>
+        <tr><td>4</td><td>Allowed Header(s) missing</td><td>Remove X-Partner-Ref from Allowed Header(s), redeploy</td><td>PartnerRef empty</td><td>Response; trace shows no header</td></tr>
+        <tr><td>5</td><td>Namespace mapping missing</td><td>Empty Namespace Mapping, redeploy</td><td>500, MPL Failed with namespace prefix error</td><td>MPL error details</td></tr>
+        <tr><td>6</td><td>Payload without namespace</td><td>order.xml from Topic 7</td><td>200 but OrderID and Country empty</td><td>Response body (silent mismatch)</td></tr>
+        <tr><td>7</td><td>Malformed XML</td><td><code>&lt;ns0:Orders&gt;</code> unclosed</td><td>500, MPL Failed at Read Order Data</td><td>MPL error details</td></tr>
+        <tr><td>8</td><td>Header deleted</td><td>Normal request</td><td>No X-Partner-Ref in response headers</td><td><code>curl -i</code> output</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · tests 2 and 3 in a loop</span></div><pre><code>for id in 4500000105 4500000106 4500000107; do
+  sed "s/4500000105/$id/" order-ns.xml &gt; /tmp/order-$id.xml
+  curl -s -X POST "$ENDPOINT_V2" -H "Authorization: Bearer $TOKEN" \
+    -H "Content-Type: application/xml" -H "X-Partner-Ref: WH-$id" \
+    --data-binary @/tmp/order-$id.xml | grep -E "AckNumber|OrderID|PreviousOrderThisFlow"
+done</code></pre></div>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h3>Problem 1: XPath returns empty</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Property or header empty, message Completed</td><td>Response, trace</td><td>Payload has a namespace but XPath has no prefix; wrong case; wrong path</td><td>Add Namespace Mapping and prefixes, or use <code>local-name()</code>; test with xmllint</td><td>Agree XSD with sender; test with real samples</td></tr></tbody>
+    </table>
+
+    <h3>Problem 2: Namespace prefix error</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>MPL Failed; error says the prefix cannot be resolved to a namespace (wording varies)</td><td>MPL error details</td><td>XPath uses a prefix that is not declared in Runtime Configuration → Namespace Mapping (or typo in mapping)</td><td>Add <code>xmlns:abc=&lt;URI&gt;</code>; check separators between several mappings</td><td>Copy the URI from the payload, never retype it</td></tr></tbody>
+    </table>
+
+    <h3>Problem 3: Incoming HTTP header not available</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Header source returns empty although the client sends it</td><td>Trace: header missing after Start</td><td>Header not listed in Allowed Header(s)</td><td>Add it to Allowed Header(s), redeploy</td><td>List required headers in the interface spec and in Allowed Header(s) together</td></tr></tbody>
+    </table>
+
+    <h3>Problem 4: Property referenced in the same step is empty</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Header with Source Type Property is empty</td><td>Trace</td><td>Header rows run before property rows in the same Content Modifier</td><td>Move the header to a second Content Modifier, or source it directly (XPath)</td><td>Remember the order: Header → Property → Body</td></tr></tbody>
+    </table>
+
+    <h3>Problem 5: Data type conversion failure</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>MPL Failed with a conversion or class error</td><td>MPL error details</td><td>Non-numeric text into <code>java.lang.Integer</code>; misspelt class (<code>java.lang.string</code>); Node type where text is expected</td><td>Use <code>java.lang.String</code> or correct the class name</td><td>Copy class names from a reference list</td></tr></tbody>
+    </table>
+
+    <h3>Problem 6: Number range problems</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>MPL Failed at the step reading the number range, or numbers restart</td><td>MPL error details; Manage Stores</td><td>Number range not created on this tenant (after transport); maximum reached without Rotate; Rotate selected unexpectedly</td><td>Create it in Manage Stores → Number Ranges on each tenant; increase maximum</td><td>Add number ranges to the transport checklist (they are tenant objects)</td></tr></tbody>
+    </table>
+
+    <h3>Problem 7: Body shows ${...} literally</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Response contains <code>${property.OrderID}</code> as text</td><td>Response body</td><td>Body Type is Constant, or source type Constant used for a header with an expression</td><td>Switch to Expression</td><td>Use Constant only for literals</td></tr></tbody>
+    </table>
+
+    <h3>Problem 8: Header name case mismatch</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Header allowed and sent, but <code>${header.X-Partner-Ref}</code> is empty</td><td>Trace shows the header with different capitalisation (for example all lowercase)</td><td>HTTP clients or proxies may change header-name case; CPI message headers are case-sensitive in expressions</td><td>Use the spelling seen in the trace, or normalise in Groovy</td><td>Agree header spelling in the interface spec; test through the real network path (proxies, API Management)</td></tr></tbody>
+    </table>
+
+    <h3>Decision tree</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Wrong or missing value"] --> B{"Message Failed?"}
+  B -->|"Yes"| C{"Error mentions namespace or prefix?"}
+  C -->|"Yes"| C1["Fix Namespace Mapping"]
+  C -->|"No"| C2["Check XML well-formed, data type, number range exists"]
+  B -->|"No, value empty"| D{"Source Type?"}
+  D -->|"XPath"| D1["Namespace and path, test with xmllint"]
+  D -->|"Header"| D2["Allowed Header(s) and header name"]
+  D -->|"Property"| D3["Created earlier, not in same step"]
+  D -->|"Variable"| D4["Written before and right scope"]
+  B -->|"No, shows dollar text"| E["Switch Constant to Expression"]
+</pre>
+      <div class="diagram-caption">Figure: Separate failures (exceptions) from silent empties; the source type points to the cause.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>Properties by default, headers by intent.</strong> Every header you create may leak to a receiver, a JMS queue or a called iFlow. Many "mysterious" partner errors (HTTP 400 or 431 for too large headers) come from dozens of internal headers being forwarded.</li>
+      <li><strong>Never put payloads in headers.</strong> A header holding a 200 KB XML snippet will break HTTP calls and JMS limits. Large data belongs in properties (and only if needed).</li>
+      <li><strong>Extract once, early.</strong> One Content Modifier near the start that extracts all facts into properties beats ten scattered XPath rows. It parses the body once and documents the iFlow's inputs.</li>
+      <li><strong>Silent empties are worse than failures.</strong> XPath and missing headers return empty, not errors. If a value is mandatory, validate it (Router to an Error End, XML Validator in Topic 23) instead of sending an empty field to a partner.</li>
+      <li><strong>Allowed Header(s) is a security boundary.</strong> <code>*</code> lets any client inject headers that steps or adapters may honour (for example Camel or SAP control headers). Whitelist exactly what you need.</li>
+      <li><strong>Number ranges are tenant objects.</strong> They are not transported with the package. Create them in each tenant, decide independent ranges per tenant (dev and prod must not produce the same references), and document gaps.</li>
+      <li><strong>Global variables are shared state.</strong> Any iFlow can overwrite them. Prefix names (<code>ABC_</code>) and document ownership. For real state, prefer Data Stores (Topic 24).</li>
+      <li><strong>Externalize constants.</strong> Endpoint-specific constants (<code>X-Api-Version</code>, partner IDs) belong in externalized parameters <code>{{PARAM}}</code> so QA and prod can differ without editing the model.</li>
+      <li><strong>Content Modifier versus Groovy.</strong> Teams that put everything in Groovy create iFlows support cannot read. Teams that chain fifteen Content Modifiers create unreadable models too. Rule: Content Modifier for assignment, Groovy for logic.</li>
+    </ul>
+
+    <h3>Code review checklist for Content Modifiers</h3>
+    <table>
+      <thead><tr><th>Check</th><th>Good sign</th><th>Red flag</th></tr></thead>
+      <tbody>
+        <tr><td>Step name</td><td>Describes purpose</td><td>"Content Modifier 2"</td></tr>
+        <tr><td>Header count</td><td>Only what receivers or Monitor need</td><td>Ten headers that are only used internally</td></tr>
+        <tr><td>XPath rows</td><td>Prefixed, absolute, String type</td><td><code>//</code> everywhere, unprefixed paths on namespaced payloads</td></tr>
+        <tr><td>Constants</td><td>Externalized where environment-specific</td><td>Hard-coded URLs, partner IDs, versions</td></tr>
+        <tr><td>Body templates</td><td>Small, with Content-Type header set</td><td>Huge templates that should be mappings</td></tr>
+        <tr><td>Clean-up</td><td>Delete rows before receivers</td><td>Inbound headers forwarded unchanged</td></tr>
+        <tr><td>Mandatory values</td><td>Validated after extraction</td><td>No check; empty values flow on</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Name every Content Modifier by purpose ("Read Order Data")</td><td>Leave "Content Modifier 3"</td></tr>
+        <tr><td>Use properties for internal values</td><td>Create headers for everything "because it works"</td></tr>
+        <tr><td>Whitelist specific headers in Allowed Header(s)</td><td>Use <code>*</code> in production</td></tr>
+        <tr><td>Use Namespace Mapping with meaningful prefixes</td><td>Hard-code <code>ns0</code> assumptions or use <code>//</code> everywhere on big payloads</td></tr>
+        <tr><td>Delete headers before receivers that should not see them</td><td>Forward partner or S/4 technical headers to third parties</td></tr>
+        <tr><td>Externalize environment-specific constants</td><td>Edit constants directly in production</td></tr>
+        <tr><td>Validate mandatory values after extraction</td><td>Trust that XPath "always finds it"</td></tr>
+        <tr><td>Create number ranges on every tenant with distinct ranges</td><td>Assume transport brings them along</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story: the 431 from the bank</span>An iFlow called a bank API and suddenly got HTTP 431 (request header fields too large) after a change. A developer had stored the full original payload in a header (instead of a property) to restore it later, and the HTTP receiver was configured to send all headers. Fix: property instead of header, and the receiver's request headers restricted to an explicit list.</div>
+    <div class="callout warn"><span class="c-title">War story: duplicated invoice numbers</span>Two tenants (QA and prod) both used number range objects starting at 1 to create partner document references. A QA test accidentally sent to the partner's production endpoint created references that collided with real ones. Fix: different number ranges per tenant (prod 100000 to 499999, QA 900000 to 999999) and QA receivers pointing only to partner test systems.</div>
+    <div class="callout warn"><span class="c-title">War story: the namespace URI with a trailing slash</span>A partner changed their namespace from <code>.../orders</code> to <code>.../orders/</code> in a "minor" release. All XPath values became empty, messages were Completed, and empty orders went to the warehouse for half a day. Fix: mandatory-field validation after extraction, and an XSD validation step on the inbound message.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What are the tabs of a Content Modifier and what does each change?</summary><div class="answer"><p>General (step name), Message Header (create/delete headers), Exchange Property (create/delete properties), Message Body (replace the body).</p></div></details>
+    <details class="qa"><summary>Q2. List all source types.</summary><div class="answer"><p>Constant, Header, Property, XPath, Expression, Global Variable, Local Variable, Number Range.</p></div></details>
+    <details class="qa"><summary>Q3. What is the difference between a header and an exchange property?</summary><div class="answer"><p>Headers can be transferred to receivers by adapters, are passed over ProcessDirect and stored in JMS; properties live only inside the current exchange and are never sent out.</p></div></details>
+    <details class="qa"><summary>Q4. Why is Data Type required for XPath?</summary><div class="answer"><p>XPath can return text, numbers, booleans, a node or a node list; the data type tells CPI which Java type to produce, for example <code>java.lang.String</code> for text or <code>org.w3c.dom.NodeList</code> for multiple nodes.</p></div></details>
+    <details class="qa"><summary>Q5. How do you use an XPath on a payload with a default namespace?</summary><div class="answer"><p>Declare a prefix for the namespace URI in Runtime Configuration → Namespace Mapping (<code>xmlns:abc=URI</code>) and prefix every element in the XPath (<code>/abc:Orders/abc:Order</code>), or use <code>local-name()</code>.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. The partner sends an HTTP header with their reference. Your Header source returns empty. Why?</summary><div class="answer"><p>Incoming HTTP headers only become message headers if listed in the iFlow's Allowed Header(s). Add the header name and redeploy.</p></div></details>
+    <details class="qa"><summary>Q7. You need a unique, gap-tolerant document number across all messages and deployments. Which source type?</summary><div class="answer"><p>Number Range: a tenant object with min, max, rotate and field length. It survives redeployments; failed messages leave gaps.</p></div></details>
+    <details class="qa"><summary>Q8. Your header uses Source Type Property with a property set in the same Content Modifier and is empty. Explain.</summary><div class="answer"><p>Header rows are evaluated before property rows, so the property does not exist yet. Use two Content Modifiers or derive the header directly from the original source.</p></div></details>
+    <details class="qa"><summary>Q9. How do you keep the original payload while calling a lookup service?</summary><div class="answer"><p>Before the call, create a property with Expression <code>${in.body}</code>; after the call, restore it with a body Expression <code>${property.OriginalPayload}</code> or use a Content Enricher. Mind memory for large payloads.</p></div></details>
+    <details class="qa"><summary>Q10. A receiver must get header X-Api-Version that differs between QA and prod. How?</summary><div class="answer"><p>Header with Source Type Constant and value <code>{{X_API_VERSION}}</code> as an externalized parameter, configured per tenant; and the HTTP receiver allowed to send that header.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. Values are empty, message Completed, payload looks correct. Top causes?</summary><div class="answer"><p>Namespace mismatch (no prefix or wrong URI), case mismatch in element names, wrong path, or header not allowed. Trace the step and test the XPath locally.</p></div></details>
+    <details class="qa"><summary>Q12. After transport to production, messages fail at the number range step. Why?</summary><div class="answer"><p>Number ranges are tenant objects and were not created in production. Create them in Manage Stores → Number Ranges with production ranges.</p></div></details>
+    <details class="qa"><summary>Q13. The body contains the literal text ${property.OrderID}. What happened?</summary><div class="answer"><p>The body Type (or the row's Source Type) is Constant, so Simple is not evaluated. Switch to Expression.</p></div></details>
+
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. When do you choose Content Modifier over Groovy, and vice versa?</summary><div class="answer"><p>Content Modifier for declarative assignments (constants, XPath, expressions, variables, number ranges, body templates) because it is visible and maintainable. Groovy for logic: conditions, loops, parsing JSON, complex formatting, calculations, safe JSON construction.</p></div></details>
+    <details class="qa"><summary>Q15. How do you prevent internal headers from leaking to partners?</summary><div class="answer"><p>Prefer properties for internal data; whitelist Allowed Header(s) inbound; delete unneeded headers before receivers; configure receiver adapters to send only an explicit list of headers; review traces before go-live.</p></div></details>
+
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Design the Content Modifiers for an order flow that routes by country, calls a partner with two required headers and replies with an ack number.</summary><div class="answer"><p>CM1 "Read Order Data": properties OrderID, Country, Customer (XPath, String), AckNo (Number Range). Router on <code>${property.Country}</code>. Per branch CM "Partner Request": headers SAP_ApplicationID (Property OrderID), X-Api-Version (Constant externalized), X-Correlation-ID (Expression MPL ID), Content-Type; Delete rows for inbound headers; body template in partner namespace. After the call, CM "Ack Reply": body with <code>ACK-${property.AckNo}</code>, OrderID and partner response status. Runtime Configuration: namespace mapping and narrow Allowed Header(s).</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">C-H-P-X-E-G-L-N</div>
+      <p><strong>"Cool Header People eXtract Every Good Little Number"</strong>: Constant, Header, Property, XPath, Expression, Global Variable, Local Variable, Number Range.</p>
+      <p><strong>One-line trick:</strong> Headers are labels on the box (they travel), properties are notes on your clipboard (they stay), the body is what is in the box.</p>
+      <p><strong>Real-life analogy:</strong> the Content Modifier is a form with three sections filled top to bottom; you cannot copy from section 2 into section 1 of the same form.</p>
+      <div class="flow-line"><span>Message Header</span><i>→</i><span>Exchange Property</span><i>→</i><span>Message Body</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Remember</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Processing order</td><td>Header → Property → Body</td></tr>
+        <tr><td>XPath needs</td><td>Data Type, Namespace Mapping for prefixes</td></tr>
+        <tr><td>Namespace Mapping format</td><td><code>xmlns:abc=http://...</code></td></tr>
+        <tr><td>Incoming HTTP headers</td><td>Need Allowed Header(s)</td></tr>
+        <tr><td>Constant vs Expression</td><td>Constant = literal; Expression evaluates <code>${...}</code></td></tr>
+        <tr><td>Common data type</td><td><code>java.lang.String</code></td></tr>
+        <tr><td>Number range location</td><td>Monitor → Manage Stores → Number Ranges</td></tr>
+        <tr><td>Variables written by</td><td>Write Variables step (local or global scope)</td></tr>
+        <tr><td>Across ProcessDirect</td><td>Headers survive, properties do not</td></tr>
+        <tr><td>Number range per tenant</td><td>Not transported; distinct ranges for dev, QA, prod</td></tr>
+        <tr><td>Empty body field</td><td>Body unchanged</td></tr>
+        <tr><td>Delete row</td><td>Action Delete, name only</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Content Modifier: 3-minute revision</span><span>Topic 9</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Declarative step that creates/deletes headers and properties and replaces the body.</td></tr>
+          <tr><td>Why it exists</td><td>To prepare facts for routing, adapters and monitoring, and to build small payloads without code.</td></tr>
+          <tr><td>Key settings</td><td>Action, Name, Source Type, Source Value, Data Type; Body Type and Body; iFlow Namespace Mapping and Allowed Header(s).</td></tr>
+          <tr><td>Expressions to remember</td><td><code>${header.X}</code>, <code>${property.X}</code>, <code>${in.body}</code>, <code>${date:now:yyyy-MM-dd}</code>, <code>/abc:Orders/abc:Order/abc:OrderID</code>, <code>count(...)</code>.</td></tr>
+          <tr><td>Typical errors</td><td>Empty XPath (namespace), prefix not mapped, header not allowed, property from same step, wrong data type, missing number range, Constant instead of Expression.</td></tr>
+          <tr><td>Performance tip</td><td>Extract once early; avoid many XPath rows and body copies on large payloads.</td></tr>
+          <tr><td>Security tip</td><td>Properties by default; whitelist Allowed Header(s); delete headers before receivers.</td></tr>
+          <tr><td>Interview one-liner</td><td>"Headers travel, properties stay; the step runs header, then property, then body."</td></tr>
+          <tr><td>Memory trick</td><td>C-H-P-X-E-G-L-N for the eight source types.</td></tr>
+          <tr><td>Senior tip</td><td>Validate mandatory extracted values; empty XPath results are silent and dangerous.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. What does an XPath with Data Type java.lang.String return when nothing matches?</summary><div class="answer"><p>An empty string; the message does not fail.</p></div></details>
+    <details class="qa"><summary>2. Where do you declare namespace prefixes for XPath?</summary><div class="answer"><p>iFlow Runtime Configuration → Namespace Mapping, as <code>xmlns:prefix=URI</code>.</p></div></details>
+    <details class="qa"><summary>3. Which source type reads a value written by the Write Variables step of another iFlow?</summary><div class="answer"><p>Global Variable (written with global scope).</p></div></details>
+    <details class="qa"><summary>4. What happens to the body if the Message Body field is empty?</summary><div class="answer"><p>Nothing: the body is unchanged.</p></div></details>
+    <details class="qa"><summary>5. Why might a header you created not reach the HTTP receiver?</summary><div class="answer"><p>The HTTP receiver sends only headers configured in its request header setting; also, later steps or adapters may overwrite or remove it.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Material availability request builder</span>
+      <p><strong>Goal:</strong> Build <code>ABC_Partner_to_CPI_StockQuery</code> that receives a namespaced stock query, extracts values with every relevant source type and returns a JSON request ready for a warehouse API.</p>
+      <p><strong>Input file:</strong></p>
+      <div class="code"><div class="code-head"><span>XML · stock-query.xml</span></div><pre><code>&lt;sq:StockQuery xmlns:sq="http://abc-manufacturing.example.com/stock"&gt;
+  &lt;sq:Plant&gt;1000&lt;/sq:Plant&gt;
+  &lt;sq:Material&gt;RAW001&lt;/sq:Material&gt;
+  &lt;sq:Material&gt;PACK01&lt;/sq:Material&gt;
+  &lt;sq:Material&gt;FG100&lt;/sq:Material&gt;
+&lt;/sq:StockQuery&gt;</code></pre></div>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>Address <code>/abc/stock/query/v1</code>; Namespace Mapping for the stock namespace; Allowed Header(s) <code>X-Requested-By</code>.</li>
+        <li>Properties: Plant (XPath, String), FirstMaterial (XPath with <code>[1]</code>), MaterialCount (count), RequestedBy (Header X-Requested-By), QueryNo (Number Range <code>ABC_NR_STOCKQ</code>, length 8).</li>
+        <li>Headers: SAP_ApplicationID = QueryNo (Property, in a second CM), Content-Type application/json.</li>
+        <li>Body JSON with queryNo, plant, firstMaterial, materialCount, requestedBy, date.</li>
+        <li>Delete header X-Requested-By before the reply.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> reply JSON contains plant 1000, firstMaterial RAW001, materialCount 3, the requester, and a QueryNo padded to 8 digits that increases per call; Monitor finds the message by QueryNo.</p>
+      <p><strong>Stretch goal:</strong> store the last query number in a local variable and return it as previousQueryNo; then make materialCount a <code>java.lang.Integer</code> and compare behaviour.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Create number range <code>ABC_NR_STOCKQ</code> (min 1, max 99999999, field length 8).</li>
+          <li>iFlow with HTTPS sender <code>/abc/stock/query/v1</code>, CSRF cleared; Runtime Configuration: <code>xmlns:stk=http://abc-manufacturing.example.com/stock</code>, Allowed Header(s) <code>X-Requested-By</code>.</li>
+          <li>CM 1 properties: <code>/stk:StockQuery/stk:Plant</code>, <code>/stk:StockQuery/stk:Material[1]</code>, <code>count(/stk:StockQuery/stk:Material)</code>, Header <code>X-Requested-By</code>, Number Range <code>ABC_NR_STOCKQ</code>.</li>
+          <li>CM 2 headers: SAP_ApplicationID (Property QueryNo), Content-Type (Constant application/json), Delete X-Requested-By; body Expression: <code>{"queryNo":"${property.QueryNo}","plant":"${property.Plant}","firstMaterial":"${property.FirstMaterial}","materialCount":"${property.MaterialCount}","requestedBy":"${property.RequestedBy}","date":"${date:now:yyyy-MM-dd}"}</code>.</li>
+          <li>Deploy; call with <code>curl -i -X POST "$ENDPOINT" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" -H "X-Requested-By: planner01" --data-binary @stock-query.xml</code>.</li>
+          <li>Stretch: Write Variables step (local, LastQueryNo from Property QueryNo) after CM 2; read it in CM 1 as Local Variable into previousQueryNo.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

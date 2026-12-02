@@ -1,0 +1,1215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Persist &amp; Change Detection · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="25-persist-message-digest.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 25 · Phase 2 · Production Readiness</div>
+    <h1>Persist &amp; Change Detection</h1>
+    <p>Keep a deliberate, auditable copy of a message with the Persist step, choose correctly between Persist, Data Store, MPL attachments and trace, detect changed records with a SHA-256 message digest so that only real changes reach the receiver, and inspect persisted messages and data stores through the OData API with curl and Bruno.</p>
+    <div class="hero-chips"><span>Persist step</span><span>Step ID</span><span>MessageStoreEntries</span><span>Data Store Get / Write</span><span>SHA-256 digest</span><span>java.security.MessageDigest</span><span>Canonicalization</span><span>Delta processing</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>This topic joins two ideas that appear in almost every mature CPI landscape:</p>
+    <ol>
+      <li><strong>Persisting a message for audit.</strong> The <strong>Persist</strong> step writes a copy of the current message into the tenant's message store, labelled with a <strong>Step ID</strong> and linked to the message processing log (MPL). Weeks later you (or an auditor, or a support colleague) can download exactly what CPI received or sent, even though trace data was deleted long ago.</li>
+      <li><strong>Detecting changes.</strong> Many senders send <em>full snapshots</em> (all 20,000 materials every night) although only a handful changed. A <strong>message digest</strong> (a hash such as SHA-256) is a short fingerprint of the relevant fields of a record. If today's fingerprint equals the one stored yesterday, the record did not change and you skip it. Only real changes travel on to the receiver.</li>
+    </ol>
+    <p>Why do these problems exist? Monitoring data in CPI is <em>temporary by design</em>: trace content disappears after about an hour, MPLs after a retention period (commonly 30 days, see <a href="08-monitoring-debugging.html">Topic 8</a>). Business, however, asks questions like "what exactly did we send to the warehouse on 3 November?" And receivers often pay a price for every message: API rate limits, licence fees per transaction, slow batch jobs, or users who see "changed" notifications for records nobody touched. Persist answers the first question, digests solve the second.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span><strong>Persist</strong> is the photocopier in the post room: before (or after) the letter is processed, a clerk makes a copy, stamps it with a label ("copy at incoming desk") and files it in a cabinet that is emptied after three months. <strong>Change detection</strong> is the clerk who keeps a list of fingerprints of every customer address card. When a new pile of cards arrives, he fingerprints each card; if the fingerprint matches the list, the card goes straight into the bin, only cards with a new fingerprint are forwarded. He does not compare the whole card letter by letter; he compares the fingerprints.</div>
+
+    <h3>What projects use it for</h3>
+    <div class="card-grid">
+      <div class="card"><h4>Audit trail</h4><p>Keep the inbound IDoc or the outbound file exactly as exchanged, retrievable by MPL ID.</p></div>
+      <div class="card"><h4>Dispute resolution</h4><p>"Your file had the wrong price": download the persisted outbound payload and prove what was sent.</p></div>
+      <div class="card"><h4>Delta from snapshots</h4><p>Nightly full material, customer or price lists reduced to the changed records only.</p></div>
+      <div class="card"><h4>Noise reduction</h4><p>Stop "updated" events in CRM when only a timestamp changed.</p></div>
+      <div class="card"><h4>Reprocessing support</h4><p>Persisted input lets support see the original message after a mapping bug.</p></div>
+      <div class="card"><h4>Cost control</h4><p>Fewer calls to pay-per-call SaaS APIs and fewer messages counted against message-based licences.</p></div>
+    </div>
+
+    <h3>Where it sits</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  S["S4D: full material snapshot"] --> P1["Persist: ABC_MAT_IN"]
+  P1 --> SP["Iterating Splitter: one material"]
+  SP --> H["Groovy: SHA-256 of relevant fields"]
+  H --> G["Data Store Get: old hash"]
+  G --> C{"Hash changed?"}
+  C -->|"Yes"| P2["Persist: ABC_MAT_SENT"]
+  P2 --> R["Receiver: warehouse WMS"]
+  R --> W["Data Store Write: new hash"]
+  C -->|"No"| K["Skip record"]
+</pre>
+      <div class="diagram-caption">Figure: Persist captures audit copies at chosen points; the digest plus a Data Store decides which records go through.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Persist step</td><td>Integration step (palette group Persistence) that stores the current message in the tenant database's message store.</td></tr>
+        <tr><td>Step ID</td><td>Mandatory label you give a Persist step, for example <code>ABC_MAT_IN</code>. It identifies which copy you are looking at when one message is persisted at several points.</td></tr>
+        <tr><td>Message store</td><td>Tenant storage area holding persisted messages. Read through the OData entity set <code>MessageStoreEntries</code> (name per SAP API documentation; verify on the SAP Business Accelerator Hub).</td></tr>
+        <tr><td>Message store entry</td><td>One persisted copy: entry ID, the MPL/message GUID it belongs to, the Step ID, a timestamp and the payload (plus attachments if any).</td></tr>
+        <tr><td>Data Store</td><td>Named key/value store on the tenant (Topic 24). You choose the entry ID, can read it back inside iFlows (Get, Select) and overwrite or delete it.</td></tr>
+        <tr><td>MPL attachment</td><td>A document attached to the message processing log, usually from Groovy with <code>addAttachmentAsString</code>. Lives as long as the MPL.</td></tr>
+        <tr><td>Trace</td><td>Log level that records headers, properties and payload at every step. Short-lived: for debugging only.</td></tr>
+        <tr><td>Retention</td><td>How long the tenant keeps the data before deleting it automatically.</td></tr>
+        <tr><td>Message digest / hash</td><td>A fixed-length fingerprint computed from any input. Same input gives the same digest; a one-character change gives a completely different digest.</td></tr>
+        <tr><td>SHA-256</td><td>A widely used cryptographic hash algorithm (part of the SHA-2 family). Output: 32 bytes, shown as 64 hexadecimal characters.</td></tr>
+        <tr><td>Hex encoding</td><td>Writing bytes as characters 0 to 9 and a to f, two characters per byte.</td></tr>
+        <tr><td><code>java.security.MessageDigest</code></td><td>Standard Java class that computes hashes; available in CPI Groovy scripts without extra libraries.</td></tr>
+        <tr><td>Canonicalization</td><td>Turning data into one standard form before hashing (trim spaces, fixed field order, normalised numbers) so that "the same data written differently" produces the same digest.</td></tr>
+        <tr><td>Relevant fields</td><td>The fields whose change matters to the receiver. Technical fields such as <code>LastChangedAt</code> are usually excluded.</td></tr>
+        <tr><td>Delta / change detection</td><td>Sending only records that are new or changed since the last run.</td></tr>
+        <tr><td>Entry ID</td><td>Key of a Data Store entry. Here the material number, for example <code>RAW001</code>.</td></tr>
+        <tr><td>OData API</td><td>The tenant's REST interface under <code>/api/v1</code>, used here to read persisted messages and data stores.</td></tr>
+        <tr><td>Personal data</td><td>Data about an identifiable person (name, e-mail, phone, address of a sole trader). Persisting it brings legal duties (GDPR in the EU, India's Digital Personal Data Protection Act, 2023).</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>Every night at 01:00, S/4HANA <code>S4D</code> sends the <em>complete</em> material master extract for plant 1000 to CPI: about 18,000 materials. The warehouse partner's WMS API accepts material updates one at a time and throttles at 5 calls per second, so a full load takes an hour and often hits the limit. Typically fewer than 200 materials change per day. Audit (ISO 9001 and the customer's quality team) requires that ABC can show what master data was sent to the warehouse for 90 days. The new iFlow <code>ABC_S4_to_WMS_MaterialDelta</code> persists the inbound snapshot, computes a SHA-256 digest per material from the fields the warehouse cares about, compares it with the digest stored after the last successful send, sends only changed materials, and persists each sent record.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">iFlow</div><div class="v">ABC_S4_to_WMS_MaterialDelta</div></div>
+      <div class="data-card"><div class="k">Address</div><div class="v">/abc/material/delta</div></div>
+      <div class="data-card"><div class="k">Data Store</div><div class="v">ABC_DS_MaterialHash</div></div>
+      <div class="data-card"><div class="k">Persist Step IDs</div><div class="v">ABC_MAT_IN, ABC_MAT_SENT</div></div>
+      <div class="data-card"><div class="k">Hash fields</div><div class="v">ID, Description, Type, Unit, Weight</div></div>
+      <div class="data-card"><div class="k">Algorithm</div><div class="v">SHA-256, hex lower case</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Tenant to build and run the lab</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite via booster (<a href="05-integration-suite-setup.html">Topic 5</a>)</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Same lab on a project tenant with production-like retention</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Database quota depends on the plan; check entitlements</td></tr>
+        <tr><td>SAP Help Portal</td><td>Reference for Persist, Data Store and the OData API</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Define Persist" and "Data Store Operations"</td></tr>
+        <tr><td>SAP Business Accelerator Hub</td><td>Exact entity names and fields of the Message Store and Data Store APIs</td><td><a href="https://api.sap.com" target="_blank" rel="noopener">api.sap.com</a></td><td>Free with SAP account</td><td><a href="https://wiremock.org" target="_blank" rel="noopener">WireMock</a> to mock an API locally</td><td>Search "Cloud Integration" and open the Message Stores API package</td></tr>
+        <tr><td>Postman</td><td>Call the iFlow and the OData API</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a> (open source)</td><td>This page shows Bruno in detail</td></tr>
+        <tr><td>Bruno</td><td>Open-source API client; collections stored as plain files you can commit to Git</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">usebruno.com</a></td><td>Open source (paid editions exist)</td><td>Itself open source</td><td>Reuse collection <code>ABC CPI Labs</code> from Topic 7</td></tr>
+        <tr><td>curl</td><td>Every HTTP call on this page</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td>Type <code>curl.exe</code> in Windows PowerShell</td></tr>
+        <tr><td>jq</td><td>Extract tokens and fields from JSON responses</td><td><a href="https://jqlang.org" target="_blank" rel="noopener">jqlang.org</a></td><td>Open source</td><td>Itself open source</td><td>Optional, but the scripts below use it</td></tr>
+        <tr><td>Apache Groovy + JDK</td><td>Test the digest script and canonicalization rules locally</td><td><a href="https://groovy-lang.org/download.html" target="_blank" rel="noopener">groovy-lang.org</a>, JDK: <a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td><td>Open source</td><td>Itself open source</td><td>Groovy 4 with JDK 17 or 21 is fine for local tests</td></tr>
+        <tr><td>OpenSSL or sha256sum</td><td>Verify a SHA-256 value independently of CPI</td><td><a href="https://www.openssl.org" target="_blank" rel="noopener">openssl.org</a></td><td>Open source</td><td>Itself open source; <code>sha256sum</code> (GNU coreutils) ships with Git Bash and Linux</td><td>PowerShell alternative: <code>Get-FileHash -Algorithm SHA256</code></td></tr>
+        <tr><td>Code editor</td><td>Edit payloads and scripts</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>Groovy and XML extensions</td></tr>
+        <tr><td>Apache Camel (optional)</td><td>See the Idempotent Consumer and digest ideas in plain Camel</td><td><a href="https://camel.apache.org" target="_blank" rel="noopener">camel.apache.org</a></td><td>Open source</td><td>Itself open source</td><td>Conceptual practice only</td></tr>
+        <tr><td>PostgreSQL (optional)</td><td>Variation 4: keep hashes in a database table instead of a Data Store</td><td><a href="https://www.postgresql.org" target="_blank" rel="noopener">postgresql.org</a></td><td>Open source</td><td>Itself open source</td><td>Reach it from CPI only via Cloud Connector (Topic 34)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection / authorization</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Build and deploy the iFlow</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Same as Topic 7</td></tr>
+        <tr><td>View and delete Data Store entries in Monitor</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Manage Stores tile; exact authorization depends on setup</td></tr>
+        <tr><td>Read payloads (trace, persisted messages, data store content)</td><td><code>PI_Business_Expert</code> or <code>PI_Administrator</code></td><td>Payload access is deliberately separated from developer access in many companies</td></tr>
+        <tr><td>Call the iFlow</td><td>Process Integration Runtime instance, plan <code>integration-flow</code>, role <code>ESBMessaging.send</code></td><td>Reuse <code>abc-iflow-client</code> from Topic 7</td></tr>
+        <tr><td>Call the OData API</td><td>Process Integration Runtime instance, plan <code>api</code></td><td>Select roles that allow reading monitoring data and message payloads (names such as <code>MonitoringDataRead</code> and <code>MessagePayloadsRead</code> in current setups; check SAP Help for the exact list and for the role needed to delete data store entries). Reuse <code>abc-monitoring-api-client</code> from Topic 8 and add roles if needed</td></tr>
+      </tbody>
+    </table>
+    <p>Persist, Data Store operations and Groovy all work in the BTP trial. The trial tenant has a small database quota and may be reset; never treat it as an archive.</p>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="08-monitoring-debugging.html">Topic 8</a>: MPL, trace, attachments, the OData API and the <code>api</code> service key.</li>
+      <li><a href="11-router-filter.html">Topic 11</a>: Router with non-XML conditions.</li>
+      <li><a href="12-splitters.html">Topic 12</a>: Iterating Splitter.</li>
+      <li><a href="13-multicast-join-gather.html">Topic 13</a>: Gather with XML (Same Format).</li>
+      <li><a href="21-groovy-basics.html">Topic 21</a> and <a href="22-groovy-advanced.html">Topic 22</a>: Groovy Message API, XmlSlurper, logging.</li>
+      <li><a href="24-data-stores-variables.html">Topic 24</a>: Data Store Write, Get, Select, Delete, visibility and expiration.</li>
+    </ul>
+
+    <h3>4. Sample files</h3>
+    <p>You use <code>materials-run1.xml</code> (first load: three materials) and <code>materials-run2.xml</code> (second load: same three materials, only one really changed). Both are shown in Chapter 4. Save them in <code>C:\cpi-labs\topic25\</code>.</p>
+
+    <h3>5. Readiness checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Package ABC_Order_Integration exists</td><td>Design → Integrations and APIs</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>iFlow credentials from Topic 7</td><td>curl call to the Topic 7 iFlow returns 200</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Access to Manage Stores</td><td>Monitor shows the Data Stores tile</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>API service key (plan api) with payload-read role</td><td><code>GET /api/v1/MessageProcessingLogs?$top=1</code> returns 200</td><td><span class="badge mandatory">Mandatory</span> for Chapter 7</td></tr>
+        <tr><td>Groovy CLI and JDK</td><td><code>groovy --version</code></td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>sha256sum or OpenSSL</td><td><code>sha256sum --version</code> or <code>openssl version</code></td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>jq</td><td><code>jq --version</code></td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 Persist: runtime behaviour</h3>
+    <ol>
+      <li><strong>Snapshot of the message at that point.</strong> When the exchange reaches the Persist step, the current message (the body and, if present, its attachments) is written to the message store in the tenant database. The entry is linked to the message GUID of the MPL and carries the Step ID you configured. Exchange properties are not part of the persisted message; if you need a value in the audit copy, put it into the body before persisting. Whether headers are included can depend on the step version; download one entry and check before you rely on it.</li>
+      <li><strong>Processing continues unchanged.</strong> Persist does not change body, headers or properties. It is a pure side effect, like a tee in a pipe.</li>
+      <li><strong>Transaction.</strong> The write is part of the iFlow's processing. If the message later fails, the persisted entry from an earlier step may still exist (behaviour depends on the transaction handling configured on the integration process; see <a href="27-exception-handling-jms-retry.html">Topic 27</a>). Never read "a persisted copy exists" as "the message was delivered".</li>
+      <li><strong>Retention.</strong> Persisted messages are deleted automatically after a fixed period, documented by SAP as 90 days at the time of writing. You cannot extend it per step. If you must keep data longer, export it (API job) or use the tenant's archiving feature for external storage where available (check SAP Help, "Archiving data").</li>
+      <li><strong>Storage cost.</strong> Every persisted byte uses the tenant database quota shared with data stores, JMS-related storage and MPLs. Persisting a 20 MB snapshot nightly is 1.8 GB over 90 days. Monitor database usage (Monitor shows storage usage tiles in many releases; labels differ) and persist only what audit really needs.</li>
+      <li><strong>Inside a splitter.</strong> Each split message that passes the Persist step creates its own entry, all under the same parent processing. 18,000 materials with a Persist inside the splitter means 18,000 entries: design for it.</li>
+      <li><strong>Where to see it.</strong> Programmatically via the OData API (<code>MessageProcessingLogs('&lt;MPL ID&gt;')/MessageStoreEntries</code> and <code>MessageStoreEntries('&lt;entry ID&gt;')/$value</code>). Some newer Monitor UIs show persisted messages on the message details page; label and availability may differ by release, so the API is the reliable path.</li>
+    </ol>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Exchange arrives at Persist step"] --> B["Read current body and attachments"]
+  B --> C["Write entry to message store"]
+  C --> D["Entry: entry ID, message GUID, Step ID, timestamp, payload"]
+  D --> E["Processing continues, message unchanged"]
+  D --> F["Kept for retention period, about 90 days"]
+  F --> G["Read via OData MessageStoreEntries"]
+  F --> H["Automatic deletion after retention"]
+</pre>
+      <div class="diagram-caption">Figure: The Persist step writes a labelled copy and lets the message continue untouched.</div>
+    </div>
+
+    <h3>3.2 Persist: configuration reference</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example value</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step name in model, MPL and trace</td><td>Persist inbound snapshot</td><td>Keep the default "Persist 1" and nobody knows which copy is which</td></tr>
+        <tr><td>Processing</td><td><strong>Step ID</strong></td><td>Free text, mandatory</td><td>Label stored with the entry; shown as the store/step identifier in the API</td><td><code>ABC_MAT_IN</code></td><td>Use a stable naming convention (<code>&lt;prefix&gt;_&lt;object&gt;_&lt;point&gt;</code>); changing it later breaks support scripts that filter by it. Must be unique within the iFlow</td></tr>
+        <tr><td>Processing</td><td>Encryption option (for example <strong>Encrypt Stored Message</strong>)</td><td>Checkbox</td><td>Encrypts the stored copy with tenant-managed keys</td><td>Selected</td><td>Present only in newer step versions (label may differ by release; check SAP Help). Encryption protects the storage, not against users who hold payload-read roles</td></tr>
+      </tbody>
+    </table>
+    <p>That is the whole step: Persist is intentionally simple. All the design work is in <em>where</em> you place it and <em>what</em> the body contains at that moment.</p>
+
+    <h3>3.3 Persist vs Data Store vs MPL attachment vs trace</h3>
+    <table>
+      <thead><tr><th>Criterion</th><th>Persist</th><th>Data Store (Write)</th><th>MPL attachment (Groovy)</th><th>Trace</th><th>Variables</th></tr></thead>
+      <tbody>
+        <tr><td>Main purpose</td><td>Audit copy of the message at a point</td><td>Business state to read back later, by key</td><td>Support info attached to one log</td><td>Debugging a problem now</td><td>Single values such as last run timestamp</td></tr>
+        <tr><td>Who chooses the key</td><td>CPI (entry ID), you set Step ID</td><td>You (Entry ID)</td><td>You (attachment name)</td><td>CPI</td><td>You (variable name)</td></tr>
+        <tr><td>Readable inside iFlows</td><td>No</td><td>Yes (Get, Select)</td><td>No</td><td>No</td><td>Yes (Content Modifier, Write Variables)</td></tr>
+        <tr><td>Readable via API</td><td>Yes (MessageStoreEntries)</td><td>Yes (DataStores, DataStoreEntries)</td><td>Yes (MPL Attachments)</td><td>Yes, while it exists</td><td>Yes (Variables)</td></tr>
+        <tr><td>Visible in Monitor UI</td><td>Release dependent</td><td>Manage Stores → Data Stores</td><td>MPL details, Attachments</td><td>MPL details, trace view</td><td>Manage Stores → Variables</td></tr>
+        <tr><td>Retention</td><td>Fixed, about 90 days</td><td>Expiration Period per write (default 90 days, maximum documented as 180 days; verify)</td><td>Same as MPL (commonly 30 days)</td><td>About 1 hour</td><td>Removed if not updated for a period (check SAP Help)</td></tr>
+        <tr><td>Overwrite / delete</td><td>No overwrite; deleted by retention</td><td>Overwrite option, Delete step, Monitor, API</td><td>No</td><td>No</td><td>Overwritten by each write</td></tr>
+        <tr><td>Encryption</td><td>Option in newer versions</td><td>Encrypt Stored Message (default selected)</td><td>No dedicated option</td><td>No dedicated option</td><td>No dedicated option</td></tr>
+        <tr><td>Who can read payload</td><td>Payload-read roles</td><td>Users who can open Manage Stores content</td><td>Anyone who can view the MPL attachments</td><td>Payload-read roles</td><td>Users with Manage Stores access</td></tr>
+        <tr><td>Size guidance</td><td>Any, but counts against database quota</td><td>Small to medium entries; quota applies</td><td>Small; large attachments slow the monitor and are restricted by limits</td><td>Truncated for large payloads in some releases</td><td>Tiny values only</td></tr>
+        <tr><td>Typical misuse</td><td>Persisting every step of every message</td><td>Using it as a log or archive</td><td>Attaching full payloads with personal data in production</td><td>Leaving trace on in production</td><td>Storing payloads</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Decision rule</span>Need to <strong>read it back in a flow</strong>? Data Store or Variable. Need <strong>proof of what was exchanged</strong>? Persist. Need to <strong>help support with this one message</strong>? A small MPL attachment or custom header property. Need to <strong>debug now</strong>? Trace, then switch it off.</div>
+
+    <h3>3.4 Audit use cases and data privacy</h3>
+    <table>
+      <thead><tr><th>Use case</th><th>Where to persist</th><th>What to persist</th><th>Privacy consideration</th></tr></thead>
+      <tbody>
+        <tr><td>Prove what the sender delivered</td><td>Right after the sender adapter, before any mapping</td><td>Raw inbound payload</td><td>May contain personal data you never forward; ask whether audit really needs it</td></tr>
+        <tr><td>Prove what was sent to a partner</td><td>Just before the receiver adapter</td><td>Final outbound payload</td><td>Often the minimum the partner needs anyway; best audit point</td></tr>
+        <tr><td>Explain a mapping result</td><td>Before and after the mapping, temporarily</td><td>Both versions</td><td>Remove the extra Persist once the issue is closed</td></tr>
+        <tr><td>Financial documents (invoices)</td><td>Outbound, after signature/encryption if the legal copy is the signed one</td><td>Signed payload</td><td>90 days is not a legal archive; archive externally if law needs years</td></tr>
+        <tr><td>Change detection</td><td>Not Persist; store only the digest</td><td>64-character hash per record</td><td>A hash of non-personal fields is not personal data; a hash of an e-mail address can still be personal data (it can be matched)</td></tr>
+      </tbody>
+    </table>
+    <ul>
+      <li><strong>Data minimisation.</strong> Persist the smallest payload that answers the audit question. Consider a Content Modifier or XSLT that builds an audit body (keys, amounts, status) before the Persist step instead of the full message.</li>
+      <li><strong>Access.</strong> Restrict payload-read role collections to a named support group; review membership quarterly.</li>
+      <li><strong>Retention statement.</strong> Document in the interface specification: "Inbound payload persisted for 90 days (tenant default), then deleted automatically." Auditors and data protection officers ask for exactly this sentence.</li>
+      <li><strong>Deletion requests.</strong> You cannot selectively delete one persisted message from the iFlow; know this before promising "right to erasure" handling. Persisting less is the only real control.</li>
+      <li><strong>Trial and dev tenants.</strong> Never persist production personal data in dev or trial.</li>
+    </ul>
+
+    <h3>3.5 Change detection: how a digest works</h3>
+    <ol>
+      <li><strong>Pick relevant fields.</strong> Only fields whose change matters to the receiver: here MaterialID, Description, MaterialType, BaseUnit, NetWeight. Exclude <code>LastChangedAt</code>, <code>ChangedBy</code>, sequence counters and anything generated at extraction time.</li>
+      <li><strong>Canonicalize.</strong> Trim, collapse inner whitespace, normalise case where the receiver does not care, normalise numbers (<code>45.000</code> and <code>45</code> are the same weight), fix the field order and join with a separator that cannot occur in the data.</li>
+      <li><strong>Hash.</strong> Encode the canonical string as UTF-8 bytes, compute SHA-256, encode as lower-case hex (64 characters).</li>
+      <li><strong>Look up the previous hash</strong> by business key (Data Store entry ID = MaterialID).</li>
+      <li><strong>Compare.</strong> No previous hash: new record, send. Different hash: changed, send. Same hash: unchanged, skip.</li>
+      <li><strong>Store the new hash only after the receiver confirmed success.</strong> If you store first and the send fails, the next run thinks the record is unchanged and the change is lost forever.</li>
+    </ol>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Record XML"] --> B["Select relevant fields"]
+  B --> C["Canonicalize: trim, normalise, fixed order"]
+  C --> D["UTF-8 bytes"]
+  D --> E["SHA-256, hex lower case"]
+  E --> F{"Previous hash in Data Store?"}
+  F -->|"None"| S["Send: new record"]
+  F -->|"Different"| S2["Send: changed record"]
+  F -->|"Equal"| K["Skip: unchanged"]
+  S --> W["After success: write new hash"]
+  S2 --> W
+</pre>
+      <div class="diagram-caption">Figure: The digest pipeline. The order "send, then write hash" is what makes it safe.</div>
+    </div>
+
+    <h3>3.6 Data Store operations used in the lab (recap of Topic 24)</h3>
+    <table>
+      <thead><tr><th>Step</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Lab value</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Data Store Get</td><td><strong>Data Store Name</strong></td><td>Text, can use <code>${...}</code> in newer versions</td><td>Store to read from</td><td><code>ABC_DS_MaterialHash</code></td><td>Must match the Write step exactly, including case</td></tr>
+        <tr><td>Data Store Get</td><td><strong>Visibility</strong></td><td>Integration Flow, Global</td><td>Scope of the store</td><td>Integration Flow</td><td>Get and Write must use the same visibility, otherwise they talk to different stores</td></tr>
+        <tr><td>Data Store Get</td><td><strong>Entry ID</strong></td><td>Constant or <code>${...}</code></td><td>Key to read</td><td><code>${property.MaterialID}</code></td><td>Empty Entry ID fails the step</td></tr>
+        <tr><td>Data Store Get</td><td><strong>Delete On Completion</strong></td><td>Checkbox</td><td>Deletes the entry after successful processing</td><td>Not selected</td><td>Selected here would delete the hash and every run would send everything</td></tr>
+        <tr><td>Data Store Get</td><td><strong>Throw Exception on Missing Entry</strong></td><td>Checkbox</td><td>Fail if the key does not exist</td><td>Not selected</td><td>First run has no entries; selected would fail every new material. The script in Chapter 5 copes with whatever body the step leaves when nothing is found</td></tr>
+        <tr><td>Data Store Write</td><td><strong>Data Store Name</strong>, <strong>Visibility</strong>, <strong>Entry ID</strong></td><td>As above</td><td>Where to write</td><td><code>ABC_DS_MaterialHash</code>, Integration Flow, <code>${property.MaterialID}</code></td><td>Same as Get</td></tr>
+        <tr><td>Data Store Write</td><td><strong>Retention Threshold for Alerting (in d)</strong></td><td>Days</td><td>Entry older than this is flagged in Monitor</td><td>170</td><td>Only a visual warning; must be lower than expiration</td></tr>
+        <tr><td>Data Store Write</td><td><strong>Expiration Period (in d)</strong></td><td>Days (default 90; documented maximum 180, verify)</td><td>Entry deleted after this time</td><td>180</td><td>Expired hash means the material is sent again: harmless, but plan for the volume spike</td></tr>
+        <tr><td>Data Store Write</td><td><strong>Encrypt Stored Message</strong></td><td>Checkbox</td><td>Encrypt entry at rest</td><td>Selected</td><td>Hashes are not secret, but keep the default</td></tr>
+        <tr><td>Data Store Write</td><td><strong>Overwrite Existing Message</strong></td><td>Checkbox</td><td>Replace an entry with the same ID</td><td>Selected</td><td>Not selected: the second write for the same material fails</td></tr>
+        <tr><td>Data Store Write</td><td><strong>Include Message Headers</strong></td><td>Checkbox</td><td>Store headers with the entry</td><td>Not selected</td><td>Headers waste space; we need only the hash body</td></tr>
+      </tbody>
+    </table>
+    <p>(Labels may differ slightly by release; check SAP Help "Define Data Store Operations".)</p>
+
+    <h3>3.7 What about a built-in digest step?</h3>
+    <p>Cloud Integration's security palette contains signer steps (for example XML Digital Signer, Simple Signer, PKCS#7/CMS Signer). XML signatures internally compute digests over canonicalized XML, but they also sign with a private key and change the message; they are meant for integrity towards a partner (<a href="30-security-essentials.html">Topic 30</a>), not for change detection. Newer releases also offer a message digest capability that computes a hash of the XML body or of an XPath-filtered part and writes it to a header; if you want to use it, check SAP Help for its exact name, fields and availability in your tenant. This page uses Groovy because it works for XML, JSON and CSV alike, lets you choose and normalise exactly the fields that matter, and is easy to test locally.</p>
+
+    <div class="callout s4"><span class="c-title">Release and Neo differences</span>Persist, Data Store and the <code>/api/v1</code> OData APIs exist on Neo and Cloud Foundry; on Cloud Foundry you call the APIs with an OAuth client from a Process Integration Runtime <code>api</code> service key, on Neo with tenant users. Newer Persist versions add an encryption option, newer Data Store versions allow expressions in the store name, and the Monitor UI for persisted messages changed between releases. Retention values are set by SAP and have changed in the past: re-check them before writing them into a specification.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>Lab goal: send the ABC material master <strong>twice</strong>. In run 1 all three materials are new and go through. In run 2 the payload looks different in many places (extra spaces, <code>7.850</code> instead of <code>7.85</code>, lower-case unit, new timestamps) but only <code>PACK01</code> really changed, so only <code>PACK01</code> goes through. Both inbound snapshots and every sent record are persisted for audit.</p>
+    <p>To keep the lab self-contained, "sending to the warehouse" is represented by the Persist step <code>ABC_MAT_SENT</code>; Variation 5 in Chapter 5 replaces it with a real HTTP call to a WireMock mock. The design is identical.</p>
+
+    <h3>iFlow design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["HTTPS /abc/material/delta"] --> B["Persist ABC_MAT_IN"]
+  B --> C["Iterating Splitter //Material"]
+  C --> D["CM: keep original"]
+  D --> E["Groovy: ComputeDigest"]
+  E --> F["DS Get old hash"]
+  F --> G["Groovy: CompareDigest"]
+  G --> H{"Router IsChanged"}
+  H -->|"true"| I["CM restore, Persist ABC_MAT_SENT"]
+  I --> J["CM hash body, DS Write"]
+  J --> K["CM result SENT"]
+  H -->|"false"| L["CM result SKIPPED"]
+  K --> M["Gather"]
+  L --> M
+</pre>
+      <div class="diagram-caption">Figure: ABC_S4_to_WMS_MaterialDelta. One integration process, no local processes.</div>
+    </div>
+
+    <h3>Input payloads</h3>
+    <div class="code"><div class="code-head"><span>XML · materials-run1.xml (first load)</span></div><pre><code>&lt;Materials&gt;
+  &lt;Material&gt;
+    &lt;MaterialID&gt;RAW001&lt;/MaterialID&gt;
+    &lt;Description&gt;Steel Sheet 2mm&lt;/Description&gt;
+    &lt;MaterialType&gt;ROH&lt;/MaterialType&gt;
+    &lt;BaseUnit&gt;KG&lt;/BaseUnit&gt;
+    &lt;NetWeight&gt;7.85&lt;/NetWeight&gt;
+    &lt;Plant&gt;1000&lt;/Plant&gt;
+    &lt;LastChangedAt&gt;2026-12-01T01:00:05Z&lt;/LastChangedAt&gt;
+  &lt;/Material&gt;
+  &lt;Material&gt;
+    &lt;MaterialID&gt;PACK01&lt;/MaterialID&gt;
+    &lt;Description&gt;Carton Box 600x400&lt;/Description&gt;
+    &lt;MaterialType&gt;VERP&lt;/MaterialType&gt;
+    &lt;BaseUnit&gt;EA&lt;/BaseUnit&gt;
+    &lt;NetWeight&gt;0.45&lt;/NetWeight&gt;
+    &lt;Plant&gt;1000&lt;/Plant&gt;
+    &lt;LastChangedAt&gt;2026-12-01T01:00:05Z&lt;/LastChangedAt&gt;
+  &lt;/Material&gt;
+  &lt;Material&gt;
+    &lt;MaterialID&gt;FG100&lt;/MaterialID&gt;
+    &lt;Description&gt;Steel Cabinet&lt;/Description&gt;
+    &lt;MaterialType&gt;FERT&lt;/MaterialType&gt;
+    &lt;BaseUnit&gt;EA&lt;/BaseUnit&gt;
+    &lt;NetWeight&gt;45&lt;/NetWeight&gt;
+    &lt;Plant&gt;1000&lt;/Plant&gt;
+    &lt;LastChangedAt&gt;2026-12-01T01:00:05Z&lt;/LastChangedAt&gt;
+  &lt;/Material&gt;
+&lt;/Materials&gt;</code></pre></div>
+
+    <div class="code"><div class="code-head"><span>XML · materials-run2.xml (second load, next night)</span></div><pre><code>&lt;Materials&gt;
+  &lt;Material&gt;
+    &lt;MaterialID&gt;RAW001&lt;/MaterialID&gt;
+    &lt;Description&gt;  Steel  Sheet 2mm &lt;/Description&gt;
+    &lt;MaterialType&gt;ROH&lt;/MaterialType&gt;
+    &lt;BaseUnit&gt;KG&lt;/BaseUnit&gt;
+    &lt;NetWeight&gt;7.850&lt;/NetWeight&gt;
+    &lt;Plant&gt;1000&lt;/Plant&gt;
+    &lt;LastChangedAt&gt;2026-12-02T01:00:07Z&lt;/LastChangedAt&gt;
+  &lt;/Material&gt;
+  &lt;Material&gt;
+    &lt;MaterialID&gt;PACK01&lt;/MaterialID&gt;
+    &lt;Description&gt;Carton Box 600x400 Double Wall&lt;/Description&gt;
+    &lt;MaterialType&gt;VERP&lt;/MaterialType&gt;
+    &lt;BaseUnit&gt;EA&lt;/BaseUnit&gt;
+    &lt;NetWeight&gt;0.45&lt;/NetWeight&gt;
+    &lt;Plant&gt;1000&lt;/Plant&gt;
+    &lt;LastChangedAt&gt;2026-12-02T01:00:07Z&lt;/LastChangedAt&gt;
+  &lt;/Material&gt;
+  &lt;Material&gt;
+    &lt;MaterialID&gt;FG100&lt;/MaterialID&gt;
+    &lt;Description&gt;Steel Cabinet&lt;/Description&gt;
+    &lt;MaterialType&gt;FERT&lt;/MaterialType&gt;
+    &lt;BaseUnit&gt;ea&lt;/BaseUnit&gt;
+    &lt;NetWeight&gt;45.000&lt;/NetWeight&gt;
+    &lt;Plant&gt;1000&lt;/Plant&gt;
+    &lt;LastChangedAt&gt;2026-12-02T01:00:07Z&lt;/LastChangedAt&gt;
+  &lt;/Material&gt;
+&lt;/Materials&gt;</code></pre></div>
+    <p>Differences between the runs: RAW001 has extra spaces, <code>7.850</code> and a new timestamp (no real change). PACK01 has a new description (real change). FG100 has <code>ea</code> and <code>45.000</code> and a new timestamp (no real change).</p>
+
+    <h3>Part A: Create the iFlow</h3>
+    <ol class="steps">
+      <li><strong>Open the package</strong> <span class="path">Integration Suite → Design → Integrations and APIs → ABC_Order_Integration</span>. Click <strong>Edit</strong> (top right) if the package is in display mode.</li>
+      <li><strong>Add the iFlow</strong> On the <strong>Artifacts</strong> tab choose <span class="path">Add → Integration Flow</span>. <strong>Name</strong> <code>ABC_S4_to_WMS_MaterialDelta</code>, <strong>ID</strong> same, description "Topic 25: material delta with SHA-256 and Persist". Click <strong>OK</strong> (or <strong>Add and Open in Editor</strong>, label depends on release).</li>
+      <li><strong>Sender</strong> In the editor click <strong>Edit</strong>. Connect the <strong>Sender</strong> participant to <strong>Start</strong>, choose adapter <strong>HTTPS</strong>. On the <strong>Connection</strong> tab: <strong>Address</strong> <code>/abc/material/delta</code>, <strong>Authorization</strong> User Role, <strong>User Role</strong> <code>ESBMessaging.send</code>, clear <strong>CSRF Protected</strong> for the lab.</li>
+      <li><strong>Runtime configuration</strong> Click an empty area of the canvas, open <strong>Processing</strong> (Runtime Configuration) and leave Namespace Mapping empty (no namespaces in this payload). Leave <strong>Allowed Header(s)</strong> empty.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>Sender, HTTPS line, Start and End, no warnings. The Address field shows <code>/abc/material/delta</code>.</div>
+
+    <h3>Part B: Persist the inbound snapshot</h3>
+    <ol class="steps" start="5">
+      <li><strong>Add Persist</strong> From the palette open <strong>Persistence</strong> and drag <strong>Persist</strong> onto the line between Start and End.</li>
+      <li><strong>Configure Persist</strong> <strong>General</strong> tab: <strong>Name</strong> <code>Persist inbound snapshot</code>. <strong>Processing</strong> tab: <strong>Step ID</strong> <code>ABC_MAT_IN</code>. If your version shows an encryption checkbox, select it.</li>
+    </ol>
+
+    <h3>Part C: Split and fingerprint each material</h3>
+    <ol class="steps" start="7">
+      <li><strong>Add Iterating Splitter</strong> <span class="path">Palette → Routing → Splitter → Iterating Splitter</span>, after Persist. Name <code>One material</code>. <strong>Expression Type</strong> XPath, <strong>XPath Expression</strong> <code>//Material</code>, <strong>Streaming</strong> off, <strong>Parallel Processing</strong> off, <strong>Stop On Exception</strong> on.</li>
+      <li><strong>Keep the original record</strong> Add a <strong>Content Modifier</strong> named <code>Keep original</code>. <strong>Exchange Property</strong> tab, <strong>Add</strong>: Name <code>OriginalPayload</code>, Source Type <strong>Expression</strong>, Source Value <code>${in.body}</code>, Data Type <code>java.lang.String</code>.</li>
+      <li><strong>Create the script</strong> Add <span class="path">Palette → Message Transformers → Script → Groovy Script</span> after the Content Modifier. Click the script icon on the step and choose <strong>Create</strong>. Paste <code>ComputeDigest.groovy</code> from Chapter 5. Click <strong>OK</strong>. Rename the step <code>Compute digest</code>.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>The script file appears under <span class="path">Resources → script → ComputeDigest.groovy</span> (the name the editor proposes may be <code>script1.groovy</code>; rename it on the Resources tab for readability).</div>
+
+    <h3>Part D: Read and compare the old hash</h3>
+    <ol class="steps" start="10">
+      <li><strong>Add Data Store Get</strong> <span class="path">Palette → Persistence → Data Store Operations → Get</span>. Name <code>Get old hash</code>. <strong>Data Store Name</strong> <code>ABC_DS_MaterialHash</code>, <strong>Visibility</strong> Integration Flow, <strong>Entry ID</strong> <code>${property.MaterialID}</code>, <strong>Delete On Completion</strong> not selected, <strong>Throw Exception on Missing Entry</strong> not selected.</li>
+      <li><strong>Add the compare script</strong> Another Groovy Script step after Get, named <code>Compare digest</code>, with <code>CompareDigest.groovy</code> from Chapter 5.</li>
+      <li><strong>Add Router</strong> <span class="path">Palette → Routing → Router</span> after Compare digest. Name <code>Changed?</code>.</li>
+      <li><strong>Route "Changed"</strong> Draw the first branch. Select the branch arrow: <strong>Name</strong> <code>Changed</code>, <strong>Expression Type</strong> Non-XML, <strong>Condition</strong> <code>${property.IsChanged} = 'true'</code>.</li>
+      <li><strong>Route "Unchanged"</strong> Draw the second branch, Name <code>Unchanged</code>, select <strong>Default Route</strong>.</li>
+    </ol>
+
+    <h3>Part E: Changed branch: deliver, persist, store hash</h3>
+    <ol class="steps" start="15">
+      <li><strong>Restore the record</strong> Content Modifier <code>Restore record</code> on the Changed branch. <strong>Message Body</strong> tab: Type Expression, Body <code>${property.OriginalPayload}</code>.</li>
+      <li><strong>Persist the sent record</strong> Persist step <code>Persist sent record</code>, <strong>Step ID</strong> <code>ABC_MAT_SENT</code>. (In production a Request Reply to the WMS follows here; see Variation 5.)</li>
+      <li><strong>Hash as body</strong> Content Modifier <code>Hash as body</code>, Message Body Expression <code>${property.NewHash}</code>.</li>
+      <li><strong>Write the new hash</strong> <span class="path">Palette → Persistence → Data Store Operations → Write</span>, name <code>Write new hash</code>. <strong>Data Store Name</strong> <code>ABC_DS_MaterialHash</code>, <strong>Visibility</strong> Integration Flow, <strong>Entry ID</strong> <code>${property.MaterialID}</code>, <strong>Retention Threshold for Alerting</strong> 170, <strong>Expiration Period</strong> 180, <strong>Encrypt Stored Message</strong> selected, <strong>Overwrite Existing Message</strong> selected, <strong>Include Message Headers</strong> not selected.</li>
+      <li><strong>Result SENT</strong> Content Modifier <code>Result sent</code>, body (Expression): see "Result bodies" in Chapter 5.</li>
+    </ol>
+    <div class="callout warn"><span class="c-title">Order matters</span>The Write step is <em>after</em> the delivery. If you place it before and the receiver call fails, the hash says "already sent" and the change is silently lost.</div>
+
+    <h3>Part F: Unchanged branch and Gather</h3>
+    <ol class="steps" start="20">
+      <li><strong>Result SKIPPED</strong> On the Unchanged branch add Content Modifier <code>Result skipped</code> with the SKIPPED body from Chapter 5.</li>
+      <li><strong>Add Gather</strong> <span class="path">Palette → Routing → Gather</span>. Connect <strong>both</strong> <code>Result sent</code> and <code>Result skipped</code> to it, then Gather to End. <strong>Incoming Format</strong> XML (Same Format), <strong>Aggregation Algorithm</strong> Combine at XPath, <strong>Combine from Source (XPath)</strong> <code>//Result</code>, <strong>Combine to Target (XPath)</strong> <code>/DeltaResults</code>.</li>
+      <li><strong>Reply header</strong> Content Modifier <code>Reply header</code> before End: header <code>Content-Type</code>, Constant <code>application/xml</code>.</li>
+      <li><strong>Check, save, deploy</strong> Click <strong>Save</strong>, then <strong>Deploy</strong>. Confirm the dialog. Open <span class="path">Monitor → Integrations and APIs → Manage Integration Content</span> and wait for status <strong>Started</strong>. Copy the endpoint URL from the <strong>Endpoints</strong> tab.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>Status Started, endpoint <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/material/delta</code> (your host differs). If the status is Error, open the error details: a typical cause is a missing Default Route on the Router.</div>
+
+    <h3>Part G: Run 1 (everything is new)</h3>
+    <ol class="steps" start="24">
+      <li><strong>Enable trace (optional)</strong> In Manage Integration Content set <strong>Log Level</strong> to Trace for this iFlow so you can inspect each step (Topic 8).</li>
+      <li><strong>Send run 1</strong> Use curl (below) or Bruno with the token from Topic 7.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · run 1</span></div><pre><code>ENDPOINT='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/material/delta'
+TOKEN='&lt;access_token from the integration-flow key, see Topic 7&gt;'
+
+curl -s -X POST "$ENDPOINT" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" \
+  --data-binary @materials-run1.xml</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · expected reply, run 1</span></div><pre><code>&lt;DeltaResults&gt;
+  &lt;Result&gt;&lt;MaterialID&gt;RAW001&lt;/MaterialID&gt;&lt;Status&gt;SENT&lt;/Status&gt;&lt;Reason&gt;NEW&lt;/Reason&gt;&lt;Hash&gt;9306d54325cb63bd1ae57d0a0c3bf659908af8cfca5296703fe569f54e61162c&lt;/Hash&gt;&lt;/Result&gt;
+  &lt;Result&gt;&lt;MaterialID&gt;PACK01&lt;/MaterialID&gt;&lt;Status&gt;SENT&lt;/Status&gt;&lt;Reason&gt;NEW&lt;/Reason&gt;&lt;Hash&gt;91a76ea64175ed781029346ec98f518aa888b1d16f8a303a30061a88b5deaf26&lt;/Hash&gt;&lt;/Result&gt;
+  &lt;Result&gt;&lt;MaterialID&gt;FG100&lt;/MaterialID&gt;&lt;Status&gt;SENT&lt;/Status&gt;&lt;Reason&gt;NEW&lt;/Reason&gt;&lt;Hash&gt;9a312d027164580a9936511c12c76cfd38e1d629f5720714ac3869d4761fe15e&lt;/Hash&gt;&lt;/Result&gt;
+&lt;/DeltaResults&gt;</code></pre></div>
+    <p>(Gather may add an XML declaration or format the output differently; the content is what matters.)</p>
+    <ol class="steps" start="26">
+      <li><strong>Check the Data Store</strong> <span class="path">Monitor → Manage Stores → Data Stores</span>. You see <code>ABC_DS_MaterialHash</code> with three entries <code>RAW001</code>, <code>PACK01</code>, <code>FG100</code>. Select one and download it: the content is the 64-character hash.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>Three entries, each with the iFlow name as owner, a due date about 180 days ahead and a retention warning date 170 days ahead.</div>
+
+    <h3>Part H: Run 2 (only PACK01 goes through)</h3>
+    <ol class="steps" start="27">
+      <li><strong>Send run 2</strong> Same command with <code>@materials-run2.xml</code>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · expected reply, run 2</span></div><pre><code>&lt;DeltaResults&gt;
+  &lt;Result&gt;&lt;MaterialID&gt;RAW001&lt;/MaterialID&gt;&lt;Status&gt;SKIPPED&lt;/Status&gt;&lt;Reason&gt;UNCHANGED&lt;/Reason&gt;&lt;Hash&gt;9306d54325cb63bd1ae57d0a0c3bf659908af8cfca5296703fe569f54e61162c&lt;/Hash&gt;&lt;/Result&gt;
+  &lt;Result&gt;&lt;MaterialID&gt;PACK01&lt;/MaterialID&gt;&lt;Status&gt;SENT&lt;/Status&gt;&lt;Reason&gt;CHANGED&lt;/Reason&gt;&lt;Hash&gt;906e7fbf1bcb7c60f68275b26d4b53956baf4950328e147ee76747c76f34bfcb&lt;/Hash&gt;&lt;/Result&gt;
+  &lt;Result&gt;&lt;MaterialID&gt;FG100&lt;/MaterialID&gt;&lt;Status&gt;SKIPPED&lt;/Status&gt;&lt;Reason&gt;UNCHANGED&lt;/Reason&gt;&lt;Hash&gt;9a312d027164580a9936511c12c76cfd38e1d629f5720714ac3869d4761fe15e&lt;/Hash&gt;&lt;/Result&gt;
+&lt;/DeltaResults&gt;</code></pre></div>
+    <ol class="steps" start="28">
+      <li><strong>Verify the store</strong> In Manage Stores the entry <code>PACK01</code> now has a newer timestamp and contains <code>906e7fbf...</code>; the other two are unchanged.</li>
+      <li><strong>Verify persisted messages</strong> Note the MPL ID of run 2 in <span class="path">Monitor → Monitor Message Processing</span>. Use the API calls from Chapter 7: you find one entry with Step ID <code>ABC_MAT_IN</code> (the whole snapshot) and exactly one with <code>ABC_MAT_SENT</code> (PACK01).</li>
+      <li><strong>Reset for re-testing</strong> To repeat the lab from scratch, delete the three entries in Manage Stores (select, <strong>Delete</strong>) or with the API DELETE call in Chapter 7. Switch the log level back to Info.</li>
+    </ol>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 ComputeDigest.groovy</h3>
+    <div class="code"><div class="code-head"><span>Groovy · script/ComputeDigest.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import java.security.MessageDigest
+import java.nio.charset.StandardCharsets
+
+def Message processData(Message message) {
+    def mat = new XmlSlurper().parseText(message.getBody(String))
+
+    // 1. relevant fields only, in a FIXED order, canonicalized
+    def fields = [
+        clean(mat.MaterialID.text()).toUpperCase(),
+        clean(mat.Description.text()),
+        clean(mat.MaterialType.text()).toUpperCase(),
+        clean(mat.BaseUnit.text()).toUpperCase(),
+        decimal(mat.NetWeight.text())
+    ]
+    // 2. join with a separator that cannot occur in the data
+    String canonical = fields.collect { it.replace('|', '\\|') }.join('|')
+
+    // 3. SHA-256 over UTF-8 bytes, lower-case hex
+    byte[] digest = MessageDigest.getInstance('SHA-256')
+                                 .digest(canonical.getBytes(StandardCharsets.UTF_8))
+    String hex = digest.encodeHex().toString()
+
+    message.setProperty('MaterialID', fields[0])
+    message.setProperty('CanonicalString', canonical)
+    message.setProperty('NewHash', hex)
+    return message
+}
+
+// trim and collapse inner whitespace (spaces, tabs, line breaks)
+String clean(String s) {
+    return (s ?: '').trim().replaceAll(/\s+/, ' ')
+}
+
+// 45, 45.0 and 45.000 become "45"; 7.850 becomes "7.85"; empty stays empty
+String decimal(String s) {
+    String t = clean(s)
+    if (!t) return ''
+    return new BigDecimal(t).stripTrailingZeros().toPlainString()
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line(s)</th><th>What it does</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td><code>import java.security.MessageDigest</code></td><td>Standard JDK hashing class</td><td>No external library or upload needed</td></tr>
+        <tr><td><code>new XmlSlurper().parseText(...)</code></td><td>Parses the split record (root <code>Material</code>)</td><td>Records are small after the splitter, so parsing to a tree is fine</td></tr>
+        <tr><td><code>fields = [...]</code></td><td>Lists relevant fields in a fixed order</td><td>The order is part of the fingerprint; never build it from a map whose order can change</td></tr>
+        <tr><td><code>clean(...)</code></td><td>Trim and collapse whitespace</td><td>"&nbsp;&nbsp;Steel&nbsp;&nbsp;Sheet 2mm&nbsp;" and "Steel Sheet 2mm" must give the same hash</td></tr>
+        <tr><td><code>.toUpperCase()</code></td><td>Case-normalises codes</td><td>Unit <code>ea</code> vs <code>EA</code> is the same for the WMS; descriptions keep their case because a case change there is a visible change</td></tr>
+        <tr><td><code>decimal(...)</code></td><td><code>BigDecimal.stripTrailingZeros().toPlainString()</code></td><td>Numeric equality, not text equality; <code>toPlainString</code> avoids "4.5E+1" style output</td></tr>
+        <tr><td><code>replace('|', '\\|')</code> then <code>join('|')</code></td><td>Escapes the separator, then joins</td><td>Without escaping, fields "A|B","C" and "A","B|C" would produce the same string</td></tr>
+        <tr><td><code>getBytes(StandardCharsets.UTF_8)</code></td><td>Explicit character encoding</td><td>Relying on the platform default can give different bytes for umlauts or the rupee sign</td></tr>
+        <tr><td><code>digest.encodeHex().toString()</code></td><td>Groovy helper: byte array to lower-case hex</td><td>64 characters, easy to store, compare and verify with <code>sha256sum</code></td></tr>
+        <tr><td><code>setProperty(...)</code></td><td>Stores key, canonical string and hash</td><td>Properties stay inside the iFlow; <code>CanonicalString</code> helps debugging in trace</td></tr>
+      </tbody>
+    </table>
+    <p>Canonical strings and hashes of the lab (verify them yourself with the command below):</p>
+    <table>
+      <thead><tr><th>Run</th><th>Canonical string</th><th>SHA-256</th></tr></thead>
+      <tbody>
+        <tr><td>1 and 2</td><td><code>RAW001|Steel Sheet 2mm|ROH|KG|7.85</code></td><td><code>9306d54325cb63bd1ae57d0a0c3bf659908af8cfca5296703fe569f54e61162c</code></td></tr>
+        <tr><td>1</td><td><code>PACK01|Carton Box 600x400|VERP|EA|0.45</code></td><td><code>91a76ea64175ed781029346ec98f518aa888b1d16f8a303a30061a88b5deaf26</code></td></tr>
+        <tr><td>2</td><td><code>PACK01|Carton Box 600x400 Double Wall|VERP|EA|0.45</code></td><td><code>906e7fbf1bcb7c60f68275b26d4b53956baf4950328e147ee76747c76f34bfcb</code></td></tr>
+        <tr><td>1 and 2</td><td><code>FG100|Steel Cabinet|FERT|EA|45</code></td><td><code>9a312d027164580a9936511c12c76cfd38e1d629f5720714ac3869d4761fe15e</code></td></tr>
+        <tr><td>Without number normalisation (run 2)</td><td><code>RAW001|Steel Sheet 2mm|ROH|KG|7.850</code></td><td><code>60ed2f4145ff1b9b7b3d354cd10d7f65fcd4a85b5e16e1f0d1a01468eb4fb29e</code> (a false "change")</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · verify a hash locally (Git Bash, Linux, macOS)</span></div><pre><code>printf '%s' 'RAW001|Steel Sheet 2mm|ROH|KG|7.85' | sha256sum
+# 9306d54325cb63bd1ae57d0a0c3bf659908af8cfca5296703fe569f54e61162c  -
+
+printf '%s' 'RAW001|Steel Sheet 2mm|ROH|KG|7.85' | openssl dgst -sha256
+# SHA2-256(stdin)= 9306d543...  (label format depends on the OpenSSL version)</code></pre></div>
+    <div class="callout warn"><span class="c-title">printf, not echo</span><code>echo</code> appends a line break, which changes the hash. In PowerShell, <code>Get-FileHash</code> works on files: save the string without a trailing newline (for example <code>Set-Content -NoNewline -Encoding utf8</code> in PowerShell 7, since Windows PowerShell 5.1 writes a byte order mark that also changes the hash).</div>
+
+    <h3>5.2 CompareDigest.groovy</h3>
+    <div class="code"><div class="code-head"><span>Groovy · script/CompareDigest.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    // After Data Store Get the body is the stored hash, or (entry missing) not a hash
+    String stored  = (message.getBody(String) ?: '').trim()
+    String newHash = message.getProperty('NewHash') as String
+
+    boolean hasOld  = stored ==~ /[0-9a-f]{64}/
+    boolean changed = !hasOld || stored != newHash
+
+    message.setProperty('OldHash', hasOld ? stored : 'NONE')
+    message.setProperty('IsChanged', changed.toString())
+    message.setProperty('ChangeReason', !hasOld ? 'NEW' : (changed ? 'CHANGED' : 'UNCHANGED'))
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>stored ==~ /[0-9a-f]{64}/</code></td><td>Groovy "match whole string" operator. True only for a valid lower-case SHA-256 hex. This makes the script robust whatever body the Get step leaves when no entry exists (empty body or the unchanged record), so you do not depend on release behaviour.</td></tr>
+        <tr><td><code>changed = !hasOld || stored != newHash</code></td><td>New record or different fingerprint means "send".</td></tr>
+        <tr><td><code>IsChanged</code> as String</td><td>The Router compares strings: <code>${property.IsChanged} = 'true'</code>.</td></tr>
+        <tr><td><code>ChangeReason</code></td><td>NEW, CHANGED or UNCHANGED for the reply and for monitoring.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.3 Expressions used</h3>
+    <table>
+      <thead><tr><th>Where</th><th>Expression</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Splitter</td><td><code>//Material</code></td><td>Each Material element becomes one split message</td></tr>
+        <tr><td>CM Keep original</td><td><code>${in.body}</code></td><td>Copy the split record into property <code>OriginalPayload</code></td></tr>
+        <tr><td>DS Get / Write Entry ID</td><td><code>${property.MaterialID}</code></td><td>Business key, set by ComputeDigest</td></tr>
+        <tr><td>Router</td><td><code>${property.IsChanged} = 'true'</code></td><td>Non-XML condition</td></tr>
+        <tr><td>CM Hash as body</td><td><code>${property.NewHash}</code></td><td>Body that the Write step stores</td></tr>
+        <tr><td>Gather</td><td><code>//Result</code> into <code>/DeltaResults</code></td><td>Collect all result lines</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>XML · Result bodies (Content Modifier, Type Expression)</span></div><pre><code>&lt;!-- Result sent --&gt;
+&lt;Result&gt;&lt;MaterialID&gt;${property.MaterialID}&lt;/MaterialID&gt;&lt;Status&gt;SENT&lt;/Status&gt;&lt;Reason&gt;${property.ChangeReason}&lt;/Reason&gt;&lt;Hash&gt;${property.NewHash}&lt;/Hash&gt;&lt;/Result&gt;
+
+&lt;!-- Result skipped --&gt;
+&lt;Result&gt;&lt;MaterialID&gt;${property.MaterialID}&lt;/MaterialID&gt;&lt;Status&gt;SKIPPED&lt;/Status&gt;&lt;Reason&gt;${property.ChangeReason}&lt;/Reason&gt;&lt;Hash&gt;${property.NewHash}&lt;/Hash&gt;&lt;/Result&gt;</code></pre></div>
+
+    <h3>5.4 Test the digest logic locally with Groovy</h3>
+    <p>You cannot run the CPI <code>Message</code> class locally without SAP libraries, but you can test the pure logic. Save this as <code>DigestTest.groovy</code> and run <code>groovy DigestTest.groovy</code>.</p>
+    <p>Groovy 4 moved <code>XmlSlurper</code> to the package <code>groovy.xml</code>, so the local test imports it explicitly. Inside CPI, check which Groovy version your runtime offers (Topic 21); the CPI scripts on this page use the class name without import, as in earlier topics.</p>
+    <div class="code"><div class="code-head"><span>Groovy · DigestTest.groovy (local, no CPI classes)</span></div><pre><code>import groovy.xml.XmlSlurper
+import java.security.MessageDigest
+import java.nio.charset.StandardCharsets
+
+String clean(String s) { (s ?: '').trim().replaceAll(/\s+/, ' ') }
+String decimal(String s) {
+    String t = clean(s)
+    t ? new BigDecimal(t).stripTrailingZeros().toPlainString() : ''
+}
+String sha256(String s) {
+    MessageDigest.getInstance('SHA-256').digest(s.getBytes(StandardCharsets.UTF_8)).encodeHex().toString()
+}
+String canonical(mat) {
+    [clean(mat.MaterialID.text()).toUpperCase(), clean(mat.Description.text()),
+     clean(mat.MaterialType.text()).toUpperCase(), clean(mat.BaseUnit.text()).toUpperCase(),
+     decimal(mat.NetWeight.text())].collect { it.replace('|', '\\|') }.join('|')
+}
+
+['materials-run1.xml', 'materials-run2.xml'].each { f -&gt;
+    println "== $f"
+    new XmlSlurper().parse(new File(f)).Material.each { m -&gt;
+        String c = canonical(m)
+        println "${c.padRight(48)} ${sha256(c)}"
+    }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Text · expected output</span></div><pre><code>== materials-run1.xml
+RAW001|Steel Sheet 2mm|ROH|KG|7.85               9306d54325cb63bd1ae57d0a0c3bf659908af8cfca5296703fe569f54e61162c
+PACK01|Carton Box 600x400|VERP|EA|0.45           91a76ea64175ed781029346ec98f518aa888b1d16f8a303a30061a88b5deaf26
+FG100|Steel Cabinet|FERT|EA|45                   9a312d027164580a9936511c12c76cfd38e1d629f5720714ac3869d4761fe15e
+== materials-run2.xml
+RAW001|Steel Sheet 2mm|ROH|KG|7.85               9306d54325cb63bd1ae57d0a0c3bf659908af8cfca5296703fe569f54e61162c
+PACK01|Carton Box 600x400 Double Wall|VERP|EA|0.45 906e7fbf1bcb7c60f68275b26d4b53956baf4950328e147ee76747c76f34bfcb
+FG100|Steel Cabinet|FERT|EA|45                   9a312d027164580a9936511c12c76cfd38e1d629f5720714ac3869d4761fe15e</code></pre></div>
+
+    <h3>5.5 Canonicalization pitfalls</h3>
+    <table>
+      <thead><tr><th>Pitfall</th><th>Example</th><th>Effect</th><th>Fix</th></tr></thead>
+      <tbody>
+        <tr><td>Hashing the whole XML text</td><td>Pretty-printed today, single line tomorrow</td><td>Every record "changed" every night</td><td>Hash selected field values, never raw markup</td></tr>
+        <tr><td>Volatile fields included</td><td><code>LastChangedAt</code>, extraction timestamp, sequence number</td><td>Every record "changed"</td><td>Exclude them explicitly; document the field list</td></tr>
+        <tr><td>Leading, trailing, double spaces</td><td><code>"&nbsp;&nbsp;Steel&nbsp;&nbsp;Sheet "</code></td><td>False change</td><td>Trim and collapse whitespace</td></tr>
+        <tr><td>Number formatting</td><td><code>45</code>, <code>45.0</code>, <code>45.000</code>, <code>4.5E1</code></td><td>False change</td><td><code>BigDecimal</code> plus <code>stripTrailingZeros().toPlainString()</code></td></tr>
+        <tr><td>Field order</td><td>Fields collected from a JSON object or HashMap</td><td>Random false changes</td><td>Fixed list of fields in code</td></tr>
+        <tr><td>Repeating elements in varying order</td><td>Plant list <code>1000,2000</code> vs <code>2000,1000</code></td><td>False change if order does not matter</td><td>Sort the values before joining (only if order is not meaningful)</td></tr>
+        <tr><td>Separator collision</td><td>Description contains <code>|</code></td><td>Two different records give the same string</td><td>Escape the separator or prefix each field with its length</td></tr>
+        <tr><td>Encoding</td><td>Platform default charset</td><td>Different bytes for non-ASCII text</td><td>Always UTF-8 explicitly</td></tr>
+        <tr><td>Case</td><td><code>ea</code> vs <code>EA</code></td><td>False change</td><td>Upper-case codes; keep descriptions as is</td></tr>
+        <tr><td>Empty vs missing element</td><td><code>&lt;NetWeight/&gt;</code> vs no element</td><td>Usually the same for the receiver</td><td>Map both to empty string (XmlSlurper <code>.text()</code> already does)</td></tr>
+        <tr><td>Changing the rules later</td><td>Adding a field to the list</td><td>Every record "changes" once</td><td>Plan a one-time full send, or version the store name (<code>ABC_DS_MaterialHash_V2</code>)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Variation 1: JSON input</h3>
+    <p>If S/4HANA (or an API) sends JSON, split with a JSON-aware approach (convert to XML first, Topic 10) or compute all hashes in one script. Field access changes, the digest stays identical, so XML and JSON records with the same data produce the same hash.</p>
+    <div class="code"><div class="code-head"><span>Groovy · script/ComputeDigestJson.groovy (one JSON record per message)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonSlurper
+import java.security.MessageDigest
+import java.nio.charset.StandardCharsets
+
+def Message processData(Message message) {
+    def m = new JsonSlurper().parseText(message.getBody(String))
+    def norm = { v -&gt; (v == null ? '' : v.toString()).trim().replaceAll(/\s+/, ' ') }
+    def dec  = { v -&gt; String t = norm(v); t ? new BigDecimal(t).stripTrailingZeros().toPlainString() : '' }
+    String canonical = [norm(m.materialId).toUpperCase(), norm(m.description),
+                        norm(m.materialType).toUpperCase(), norm(m.baseUnit).toUpperCase(),
+                        dec(m.netWeight)].collect { it.replace('|', '\\|') }.join('|')
+    String hex = MessageDigest.getInstance('SHA-256')
+                              .digest(canonical.getBytes(StandardCharsets.UTF_8)).encodeHex().toString()
+    message.setProperty('MaterialID', norm(m.materialId).toUpperCase())
+    message.setProperty('NewHash', hex)
+    return message
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · sample record</span></div><pre><code>{ "materialId": "RAW001", "description": "Steel Sheet 2mm", "materialType": "ROH",
+  "baseUnit": "KG", "netWeight": 7.850, "lastChangedAt": "2026-12-02T01:00:07Z" }</code></pre></div>
+    <p>Note: <code>7.850</code> as a JSON number may arrive as <code>7.85</code> already; the <code>BigDecimal</code> step makes the result identical either way (hash <code>9306d543...</code>).</p>
+
+    <h3>Variation 2: one hash for a whole small table</h3>
+    <p>For a small reference list (for example 40 plant-storage location combinations) a single hash over the whole sorted list in a <strong>local variable</strong> is enough: if the list hash changed, send the whole list; else skip the run.</p>
+    <div class="code"><div class="code-head"><span>Groovy · script/ListDigest.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import java.security.MessageDigest
+import java.nio.charset.StandardCharsets
+
+def Message processData(Message message) {
+    def root = new XmlSlurper().parseText(message.getBody(String))
+    List&lt;String&gt; lines = root.Location.collect { l -&gt;
+        [l.Plant.text().trim(), l.StorageLocation.text().trim(), l.Name.text().trim()].join('|')
+    }.sort()                                  // order of rows does not matter
+    String hex = MessageDigest.getInstance('SHA-256')
+        .digest(lines.join('\n').getBytes(StandardCharsets.UTF_8)).encodeHex().toString()
+    message.setProperty('ListHash', hex)
+    return message
+}</code></pre></div>
+    <p>Then: Content Modifier reads <strong>Local Variable</strong> <code>ABC_LastLocationHash</code> into property <code>OldListHash</code>; Router <code>${property.ListHash} != ${property.OldListHash}</code> (or compare in Groovy); after a successful send, <strong>Write Variables</strong> stores <code>ListHash</code> into <code>ABC_LastLocationHash</code>.</p>
+
+    <h3>Variation 3: persist only an audit extract</h3>
+    <p>Data minimisation: instead of persisting the full snapshot (with fields you never send), persist a compact audit body.</p>
+    <div class="code"><div class="code-head"><span>XML · Content Modifier body before Persist ABC_MAT_AUDIT (Type Expression)</span></div><pre><code>&lt;Audit&gt;
+  &lt;Interface&gt;ABC_S4_to_WMS_MaterialDelta&lt;/Interface&gt;
+  &lt;MPL&gt;${property.SAP_MessageProcessingLogID}&lt;/MPL&gt;
+  &lt;Material&gt;${property.MaterialID}&lt;/Material&gt;
+  &lt;Hash&gt;${property.NewHash}&lt;/Hash&gt;
+  &lt;Reason&gt;${property.ChangeReason}&lt;/Reason&gt;
+  &lt;At&gt;${date:now:yyyy-MM-dd'T'HH:mm:ss}&lt;/At&gt;
+&lt;/Audit&gt;</code></pre></div>
+    <p>Restore the real body from <code>OriginalPayload</code> afterwards. The hash proves which version was sent, and you can re-compute it from S/4HANA change documents if ever needed.</p>
+
+    <h3>Variation 4: hashes in a database (local practice with PostgreSQL)</h3>
+    <p>For very large catalogues (hundreds of thousands of records) a database table is easier to query and report on than a Data Store. Practise the SQL locally with PostgreSQL; in CPI the JDBC adapter would run it (Topic 34).</p>
+    <div class="code"><div class="code-head"><span>SQL · PostgreSQL</span></div><pre><code>CREATE TABLE material_hash (
+  material_id  VARCHAR(40) PRIMARY KEY,
+  hash         CHAR(64)    NOT NULL,
+  sent_at      TIMESTAMP   NOT NULL DEFAULT now()
+);
+
+-- upsert after a successful send
+INSERT INTO material_hash (material_id, hash) VALUES ('PACK01', '906e7fbf1bcb7c60f68275b26d4b53956baf4950328e147ee76747c76f34bfcb')
+ON CONFLICT (material_id) DO UPDATE SET hash = EXCLUDED.hash, sent_at = now();
+
+-- which materials were sent in the last 7 days?
+SELECT material_id, sent_at FROM material_hash WHERE sent_at &gt; now() - INTERVAL '7 days';
+
+-- PostgreSQL can compute SHA-256 itself (version 11 or later) to cross-check
+SELECT encode(sha256(convert_to('RAW001|Steel Sheet 2mm|ROH|KG|7.85', 'UTF8')), 'hex');</code></pre></div>
+
+    <h3>Variation 5: real delivery to a mock WMS (WireMock)</h3>
+    <p>Replace the "sent" Persist with a real call. Run WireMock locally and expose it to CPI through Cloud Connector (Topic 31), virtual host <code>wms-mock:8080</code>.</p>
+    <div class="code"><div class="code-head"><span>JSON · WireMock mapping mappings/wms-material.json</span></div><pre><code>{
+  "request":  { "method": "POST", "urlPath": "/wms/api/materials" },
+  "response": { "status": 200, "headers": { "Content-Type": "application/json" },
+                "jsonBody": { "status": "ACCEPTED" } }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · start WireMock standalone and test it</span></div><pre><code>java -jar wiremock-standalone-&lt;version&gt;.jar --port 8080
+curl -i -X POST http://localhost:8080/wms/api/materials -H "Content-Type: application/xml" --data-binary @materials-run1.xml</code></pre></div>
+    <p>In the iFlow: after <code>Persist sent record</code> add <strong>Request Reply</strong> with an HTTP receiver: Address <code>http://wms-mock:8080/wms/api/materials</code>, Proxy Type On-Premise, Location ID <code>ABC_PUNE</code>, Method POST. Because the Data Store Write comes after the Request Reply, a WireMock HTTP 500 (change the mapping status) makes the message fail and the hash is not written: the next run sends PACK01 again. Test this deliberately.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+
+    <h3>Business requirement</h3>
+    <ul>
+      <li>S/4HANA <code>S4D</code> (later <code>S4P</code>) sends the full material master for plant 1000 nightly at 01:00 via a report that calls the CPI endpoint through Cloud Connector in reverse, or via an SFTP drop (both seen in projects; here HTTPS).</li>
+      <li>The warehouse partner's WMS must receive only new or changed materials, one call per material, at most 5 calls per second.</li>
+      <li>Fields relevant to the WMS: material number, description, material type, base unit, net weight. Price, MRP and purchasing fields are irrelevant to the WMS.</li>
+      <li>Quality audit: for 90 days ABC must be able to show the snapshot received and every record sent.</li>
+      <li>Data protection officer: no personal data may be persisted (material data contains none, but the <code>ChangedBy</code> user ID in the extract is personal data, so it must not be persisted).</li>
+      <li>Support needs a daily count: received, sent, skipped, failed.</li>
+    </ul>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant S4 as S4D material extract
+  participant CPI as CPI ABC_S4_to_WMS_MaterialDelta
+  participant DS as Data Store ABC_DS_MaterialHash
+  participant WMS as Warehouse WMS API
+  S4->>CPI: Full snapshot, 18000 materials
+  CPI->>CPI: Remove ChangedBy, Persist ABC_MAT_IN
+  CPI->>CPI: Split, SHA-256 per material
+  CPI->>DS: Get old hash by MaterialID
+  DS-->>CPI: Old hash or none
+  CPI->>WMS: Only new or changed materials
+  WMS-->>CPI: 200 ACCEPTED
+  CPI->>CPI: Persist ABC_MAT_SENT
+  CPI->>DS: Write new hash
+  CPI-->>S4: Summary received, sent, skipped
+</pre>
+      <div class="diagram-caption">Figure: Production design. The hash is written only after the WMS accepted the record.</div>
+    </div>
+
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Where to persist inbound</td><td>After an XSLT that removes <code>ChangedBy</code></td><td>Audit needs the material data, not who changed it; data minimisation</td></tr>
+        <tr><td>Persist per sent record</td><td>Yes, Step ID <code>ABC_MAT_SENT</code></td><td>Volume is about 200 per day: about 18,000 entries over 90 days, acceptable</td></tr>
+        <tr><td>Hash store</td><td>Data Store, visibility Integration Flow, expiration 180 days</td><td>Readable by key; expiry causes only a harmless resend</td></tr>
+        <tr><td>Hash algorithm</td><td>SHA-256</td><td>Standard, collision risk negligible, available in the JDK; MD5 and SHA-1 are discouraged by security reviews even when not used for security</td></tr>
+        <tr><td>Splitter</td><td>Iterating, streaming on, parallel off</td><td>18,000 records; parallel processing would break the WMS rate limit and complicate data store writes</td></tr>
+        <tr><td>Rate limit</td><td>Throttling at receiver side or a small delay script is avoided; the WMS sees about 200 calls per run</td><td>The delta itself solves the throttling problem</td></tr>
+        <tr><td>Error handling</td><td>Exception subprocess per split record logs MaterialID and continues (Stop On Exception off in production)</td><td>One bad material must not block 199 good ones; the failed one is resent next night because its hash was not written</td></tr>
+        <tr><td>Reply to S/4</td><td>Counts only, not the per-material list</td><td>A list with 18,000 results is useless to the caller</td></tr>
+        <tr><td>Full resync</td><td>Externalized parameter <code>FORCE_FULL</code>; when <code>true</code>, CompareDigest returns changed for all</td><td>Business can request a full reload after WMS data loss</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build summary</h3>
+    <ol>
+      <li>Lab iFlow from Chapter 4 as base.</li>
+      <li>XSLT <code>RemovePersonalData.xsl</code> before Persist ABC_MAT_IN (identity transform with an empty template for <code>ChangedBy</code>).</li>
+      <li>Request Reply to the WMS (HTTP receiver, OAuth2 client credentials <code>ABC_WMS_OAUTH</code>) between Persist ABC_MAT_SENT and the hash write.</li>
+      <li>Groovy <code>CountResults.groovy</code> after Gather that counts SENT and SKIPPED and sets custom header properties for Monitor search.</li>
+      <li>Externalized parameter <code>{{FORCE_FULL}}</code> read into a property; CompareDigest checks it.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XSLT · RemovePersonalData.xsl</span></div><pre><code>&lt;xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"&gt;
+  &lt;xsl:mode on-no-match="shallow-copy"/&gt;
+  &lt;!-- drop the user who changed the material: personal data, not needed --&gt;
+  &lt;xsl:template match="ChangedBy"/&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <p><code>xsl:mode</code> is XSLT 3.0; if your runtime or tool runs XSLT 2.0 only, use the classic identity template instead:</p>
+    <div class="code"><div class="code-head"><span>XSLT · identity template (XSLT 1.0/2.0 compatible)</span></div><pre><code>&lt;xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"&gt;
+  &lt;xsl:template match="@*|node()"&gt;
+    &lt;xsl:copy&gt;&lt;xsl:apply-templates select="@*|node()"/&gt;&lt;/xsl:copy&gt;
+  &lt;/xsl:template&gt;
+  &lt;xsl:template match="ChangedBy"/&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · script/CountResults.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    def res = new XmlSlurper().parseText(message.getBody(String))
+    int sent    = res.Result.findAll { it.Status.text() == 'SENT' }.size()
+    int skipped = res.Result.findAll { it.Status.text() == 'SKIPPED' }.size()
+    def log = messageLogFactory.getMessageLog(message)
+    if (log != null) {
+        log.addCustomHeaderProperty('MaterialsSent', sent.toString())
+        log.addCustomHeaderProperty('MaterialsSkipped', skipped.toString())
+    }
+    message.setBody("&lt;DeltaSummary&gt;&lt;Received&gt;${sent + skipped}&lt;/Received&gt;&lt;Sent&gt;${sent}&lt;/Sent&gt;&lt;Skipped&gt;${skipped}&lt;/Skipped&gt;&lt;/DeltaSummary&gt;")
+    return message
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · CompareDigest with FORCE_FULL (changed lines only)</span></div><pre><code>boolean force   = (message.getProperty('ForceFull') as String) == 'true'   // set from {{FORCE_FULL}}
+boolean changed = force || !hasOld || stored != newHash
+message.setProperty('ChangeReason', force ? 'FORCED' : (!hasOld ? 'NEW' : (changed ? 'CHANGED' : 'UNCHANGED')))</code></pre></div>
+
+    <h3>Test data in, result out</h3>
+    <table>
+      <thead><tr><th>Night</th><th>Input</th><th>Reply to S/4</th><th>WMS calls</th><th>Persisted entries</th></tr></thead>
+      <tbody>
+        <tr><td>Go-live night</td><td>18,000 materials, empty store</td><td><code>&lt;Received&gt;18000&lt;/Received&gt;&lt;Sent&gt;18000&lt;/Sent&gt;</code></td><td>18,000 (planned initial load, agreed with the WMS team)</td><td>1 snapshot + 18,000 sent</td></tr>
+        <tr><td>Normal night</td><td>18,000 materials, 170 changed</td><td>Sent 170, Skipped 17,830</td><td>170</td><td>1 + 170</td></tr>
+        <tr><td>Night after a WMS outage</td><td>18,000, 150 changed, 40 of yesterday's failed</td><td>Sent 190</td><td>190 (failed ones automatically retried)</td><td>1 + 190</td></tr>
+        <tr><td>FORCE_FULL = true</td><td>18,000</td><td>Sent 18,000, reason FORCED</td><td>18,000</td><td>1 + 18,000</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Monitoring in production</h3>
+    <ul>
+      <li>Custom tile "ABC material delta, failed, past 24 hours" on the Monitor overview.</li>
+      <li>Custom header properties <code>MaterialsSent</code> and <code>MaterialsSkipped</code> searchable in the MPL; a sudden "Sent 18000" on a normal night means the canonicalization broke (for example S/4 changed number format) and must be investigated before the WMS team complains.</li>
+      <li>Weekly check of database usage in Monitor (storage tiles; label differs by release) because of the persisted records.</li>
+      <li>Support runbook: "partner says material X has wrong weight" → API query for <code>ABC_MAT_SENT</code> entries of the night → download → compare with S/4 (Chapter 7).</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+
+    <h3>7.1 Calling the iFlow</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Method</td><td>POST</td></tr>
+        <tr><td>URL</td><td><code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/material/delta</code></td></tr>
+        <tr><td>Headers</td><td><code>Content-Type: application/xml</code>, <code>Authorization: Bearer &lt;token&gt;</code></td></tr>
+        <tr><td>Auth</td><td>OAuth 2.0 client credentials from the <code>integration-flow</code> key (or basic auth with clientid/clientsecret)</td></tr>
+        <tr><td>Body</td><td><code>materials-run1.xml</code> or <code>materials-run2.xml</code></td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.2 Expected results</h3>
+    <table>
+      <thead><tr><th>#</th><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>First load</td><td>run1, empty store</td><td>3 SENT, reason NEW</td><td>Reply; 3 entries in Manage Stores</td></tr>
+        <tr><td>2</td><td>Identical resend</td><td>run1 again</td><td>3 SKIPPED</td><td>Reply; store timestamps unchanged</td></tr>
+        <tr><td>3</td><td>Cosmetic differences only</td><td>run2 parts for RAW001 and FG100</td><td>SKIPPED</td><td>Trace: <code>CanonicalString</code> identical to run 1</td></tr>
+        <tr><td>4</td><td>Real change</td><td>run2</td><td>PACK01 SENT, reason CHANGED</td><td>Store entry PACK01 = <code>906e7fbf...</code></td></tr>
+        <tr><td>5</td><td>Volatile field only</td><td>run1 with a new <code>LastChangedAt</code></td><td>SKIPPED</td><td>Reply</td></tr>
+        <tr><td>6</td><td>New material</td><td>run1 plus <code>RAW002</code></td><td>RAW002 SENT NEW, others SKIPPED</td><td>Reply; 4 entries</td></tr>
+        <tr><td>7 (negative)</td><td>Malformed XML</td><td><code>&lt;Materials&gt;&lt;Material&gt;</code></td><td>HTTP 500, MPL Failed, no hash written</td><td>Monitor error details; store unchanged</td></tr>
+        <tr><td>8 (negative)</td><td>Non-numeric weight</td><td><code>&lt;NetWeight&gt;abc&lt;/NetWeight&gt;</code></td><td>Message fails in Compute digest (<code>NumberFormatException</code>)</td><td>MPL error; decide whether to validate first (Topic 23)</td></tr>
+        <tr><td>9 (negative)</td><td>Receiver down (Variation 5)</td><td>run2 with WireMock returning 500</td><td>Failed; PACK01 hash still old</td><td>Next run sends PACK01 again</td></tr>
+        <tr><td>10</td><td>Persist entries</td><td>run2</td><td>One ABC_MAT_IN, one ABC_MAT_SENT</td><td>API calls below</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.3 Inspecting persisted messages and data stores with the OData API</h3>
+    <p>The tenant API is the reliable way to read what Persist and Data Store Write stored. Entity names below follow SAP's published Cloud Integration APIs (Message Processing Logs, Message Stores, Data Stores); field names and supported filters can vary between versions, so open the API reference on the SAP Business Accelerator Hub (package "Cloud Integration") and compare once before automating.</p>
+    <table>
+      <thead><tr><th>Purpose</th><th>Method and path (under <code>&lt;API_URL&gt;/api/v1</code>)</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td>Find the run</td><td><code>GET /MessageProcessingLogs?$filter=IntegrationFlowName eq '...'&amp;$orderby=LogEnd desc&amp;$top=5</code></td><td>Returns <code>MessageGuid</code> (the MPL ID)</td></tr>
+        <tr><td>Persisted entries of one MPL</td><td><code>GET /MessageProcessingLogs('&lt;MessageGuid&gt;')/MessageStoreEntries</code></td><td>Each entry has an <code>Id</code>, the message GUID, the Step ID (field typically named <code>MessageStoreId</code>), a timestamp</td></tr>
+        <tr><td>Download one persisted payload</td><td><code>GET /MessageStoreEntries('&lt;Id&gt;')/$value</code></td><td>Raw payload; needs payload-read role</td></tr>
+        <tr><td>Attachments of a persisted entry</td><td><code>GET /MessageStoreEntries('&lt;Id&gt;')/Attachments</code></td><td>Only if the message had attachments</td></tr>
+        <tr><td>List data stores</td><td><code>GET /DataStores</code></td><td>Name, owning iFlow, number of entries</td></tr>
+        <tr><td>List entries</td><td><code>GET /DataStoreEntries</code> (filter by <code>DataStoreName</code>)</td><td>Key fields typically <code>Id</code>, <code>DataStoreName</code>, <code>IntegrationFlow</code>, <code>Type</code></td></tr>
+        <tr><td>Download one entry</td><td><code>GET /DataStoreEntries(Id='RAW001',DataStoreName='ABC_DS_MaterialHash',IntegrationFlow='ABC_S4_to_WMS_MaterialDelta',Type='')/$value</code></td><td>Composite key; for global stores the IntegrationFlow part differs (check the API reference)</td></tr>
+        <tr><td>Delete one entry</td><td><code>DELETE /DataStoreEntries(...same key...)</code></td><td>Needs a role that allows deletion and usually an <code>X-CSRF-Token</code></td></tr>
+        <tr><td>Variables (Variation 2)</td><td><code>GET /Variables</code></td><td>Local and global variables</td></tr>
+      </tbody>
+    </table>
+
+    <h4>curl</h4>
+    <div class="code"><div class="code-head"><span>Bash · token for the api key (same as Topic 8)</span></div><pre><code>API_URL='https://&lt;tenant&gt;.it-cpi0XX.cfapps.eu10.hana.ondemand.com'   # url from the api key (no -rt)
+API_TOKEN_URL='&lt;tokenurl from the api key&gt;'
+API_CLIENT_ID='&lt;clientid from the api key&gt;'
+API_CLIENT_SECRET='&lt;clientsecret from the api key&gt;'
+API_TOKEN=$(curl -s -X POST "$API_TOKEN_URL" -u "$API_CLIENT_ID:$API_CLIENT_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · 1. last runs of the iFlow</span></div><pre><code>curl -s -G "$API_URL/api/v1/MessageProcessingLogs" \
+  -H "Authorization: Bearer $API_TOKEN" -H "Accept: application/json" \
+  --data-urlencode "\$filter=IntegrationFlowName eq 'ABC_S4_to_WMS_MaterialDelta'" \
+  --data-urlencode "\$orderby=LogEnd desc" \
+  --data-urlencode "\$top=5" \
+  --data-urlencode "\$select=MessageGuid,Status,LogStart,LogEnd" | jq '.d.results'</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · 2. persisted entries of one run</span></div><pre><code>MPL='&lt;MessageGuid from call 1&gt;'
+curl -s "$API_URL/api/v1/MessageProcessingLogs('$MPL')/MessageStoreEntries" \
+  -H "Authorization: Bearer $API_TOKEN" -H "Accept: application/json" | jq '.d.results'</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · typical response (shortened, field names may vary by version)</span></div><pre><code>[
+  { "Id": "sap-it-res:msg:...:ABC_MAT_IN...", "MessageGuid": "AGd...", "MessageStoreId": "ABC_MAT_IN",
+    "TimeStamp": "/Date(1764637205000)/", "HasAttachments": false },
+  { "Id": "sap-it-res:msg:...:ABC_MAT_SENT...", "MessageGuid": "AGd...", "MessageStoreId": "ABC_MAT_SENT",
+    "TimeStamp": "/Date(1764637206000)/", "HasAttachments": false }
+]</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · 3. download a persisted payload</span></div><pre><code>ENTRY='&lt;Id from call 2&gt;'
+curl -s "$API_URL/api/v1/MessageStoreEntries('$ENTRY')/\$value" \
+  -H "Authorization: Bearer $API_TOKEN" -o persisted-ABC_MAT_SENT.xml
+cat persisted-ABC_MAT_SENT.xml</code></pre></div>
+    <p>If the entry ID contains characters such as <code>:</code> or <code>/</code> and curl returns 404, URL-encode the ID part (for example with <code>jq -rn --arg v "$ENTRY" '$v|@uri'</code>).</p>
+    <div class="code"><div class="code-head"><span>Bash · 4. data stores and entries</span></div><pre><code>curl -s "$API_URL/api/v1/DataStores" \
+  -H "Authorization: Bearer $API_TOKEN" -H "Accept: application/json" | jq '.d.results[] | {DataStoreName, IntegrationFlow, NumberOfMessages}'
+
+curl -s -G "$API_URL/api/v1/DataStoreEntries" \
+  -H "Authorization: Bearer $API_TOKEN" -H "Accept: application/json" \
+  --data-urlencode "\$filter=DataStoreName eq 'ABC_DS_MaterialHash'" | jq '.d.results[] | {Id, DueAt, CreatedAt}'
+
+curl -s "$API_URL/api/v1/DataStoreEntries(Id='PACK01',DataStoreName='ABC_DS_MaterialHash',IntegrationFlow='ABC_S4_to_WMS_MaterialDelta',Type='')/\$value" \
+  -H "Authorization: Bearer $API_TOKEN"
+# 906e7fbf1bcb7c60f68275b26d4b53956baf4950328e147ee76747c76f34bfcb</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · 5. delete one entry (reset the lab)</span></div><pre><code>CSRF=$(curl -s -D - -o /dev/null "$API_URL/api/v1/" \
+  -H "Authorization: Bearer $API_TOKEN" -H "X-CSRF-Token: Fetch" | grep -i '^x-csrf-token' | cut -d' ' -f2 | tr -d '\r')
+
+curl -i -X DELETE "$API_URL/api/v1/DataStoreEntries(Id='PACK01',DataStoreName='ABC_DS_MaterialHash',IntegrationFlow='ABC_S4_to_WMS_MaterialDelta',Type='')" \
+  -H "Authorization: Bearer $API_TOKEN" -H "X-CSRF-Token: $CSRF"
+# expect HTTP 202 or 204</code></pre></div>
+    <p>If a filter or a property in <code>jq</code> returns nothing, print the raw JSON first (<code>| jq .</code>) and adapt to the field names your tenant returns.</p>
+
+    <h4>Bruno</h4>
+    <ol class="steps">
+      <li><strong>Environment</strong> In collection <code>ABC CPI Labs</code> open <span class="path">Environments → Configure → abc-dev</span> and add <code>apiUrl</code>, <code>apiTokenUrl</code>, <code>apiClientId</code>, <code>apiClientSecret</code> (mark the secret as secret).</li>
+      <li><strong>Folder</strong> Right-click the collection, <strong>New Folder</strong> <code>Stores API</code>. In folder settings set <strong>Auth</strong> to OAuth 2.0, Client Credentials, Access Token URL <code>{{apiTokenUrl}}</code>, Client ID and Secret from the environment (labels vary by Bruno version).</li>
+      <li><strong>Requests</strong> Create five requests named after the curl calls above, each with auth <strong>inherit</strong> and header <code>Accept: application/json</code>.</li>
+      <li><strong>Chaining</strong> In "Last runs" add a post-response variable <code>mplId</code> = <code>res.body.d.results[0].MessageGuid</code> (Vars tab, Post Response), then use <code>{{mplId}}</code> in "Persisted entries".</li>
+      <li><strong>Commit</strong> Bruno stores each request as a <code>.bru</code> text file; commit the folder to Git (secrets stay in the local environment).</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bruno · Stores API/Persisted entries.bru</span></div><pre><code>meta {
+  name: Persisted entries
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{apiUrl}}/api/v1/MessageProcessingLogs('{{mplId}}')/MessageStoreEntries
+  body: none
+  auth: inherit
+}
+
+headers {
+  Accept: application/json
+}</code></pre></div>
+
+    <h3>7.4 What to check in Monitor</h3>
+    <ul>
+      <li>MPL status Completed; with Trace, open <code>Compute digest</code> and check property <code>CanonicalString</code> per split.</li>
+      <li>Data Store Get: body after the step shows the old hash (or not) for each material.</li>
+      <li>Router: the chosen route per split message.</li>
+      <li>Manage Stores → Data Stores: entry count equals the number of distinct materials ever sent.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h4>Problem 1: every material is sent every night</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Sent count equals received count on a normal night</td><td>Reply, custom header properties</td><td>(a) a volatile field in the hash; (b) number or whitespace formatting changed in the source; (c) Get and Write use different store names or visibility; (d) Delete On Completion selected on Get</td><td>Trace one split: compare <code>CanonicalString</code> of two nights; check Get and Write settings side by side</td><td>Unit-test the canonical function locally with two real extracts</td></tr></tbody>
+    </table>
+
+    <h4>Problem 2: a real change never reached the receiver</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Warehouse has old description; CPI says SKIPPED</td><td>Reply, WMS data</td><td>(a) Hash written before the send and the send failed once; (b) the changed field is not in the hash field list</td><td>Move Data Store Write after the receiver call; add the field; delete the entry to force a resend</td><td>Review the "send, then write" order in code reviews; agree field list with receiver team</td></tr></tbody>
+    </table>
+
+    <h4>Problem 3: Data Store Get fails on new materials</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>First run fails at <code>Get old hash</code> with an error that the entry was not found (exact text varies)</td><td>MPL error details</td><td><strong>Throw Exception on Missing Entry</strong> selected</td><td>Clear the checkbox, redeploy</td><td>Template iFlow with the correct defaults</td></tr></tbody>
+    </table>
+
+    <h4>Problem 4: second write fails</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Run 2 fails at <code>Write new hash</code> with a duplicate entry error</td><td>MPL error details</td><td><strong>Overwrite Existing Message</strong> not selected</td><td>Select it, redeploy</td><td>Same</td></tr></tbody>
+    </table>
+
+    <h4>Problem 5: API returns 403 or empty payload</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td><code>MessageStoreEntries</code> list works, <code>$value</code> returns 403</td><td>curl / Bruno</td><td>API client has monitoring-read but not payload-read role</td><td>BTP cockpit: update the <code>api</code> instance roles (or create a new instance), create a new key, fetch a new token</td><td>Document the API client roles in the operations handbook</td></tr></tbody>
+    </table>
+
+    <h4>Problem 6: no persisted entries found</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>MessageStoreEntries list is empty</td><td>API response</td><td>(a) Wrong MPL ID (split child vs parent); (b) message failed before the Persist step; (c) older than retention; (d) wrong tenant or API host (runtime <code>-rt</code> host used)</td><td>Use MessageGuid from the MPL list; check the MPL steps; use the <code>api</code> key url</td><td>Put Persist right after the sender for inbound audit</td></tr></tbody>
+    </table>
+
+    <h4>Problem 7: database quota warning</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Storage usage high, alerts from SAP or failing writes</td><td>Monitor storage tiles, SAP notifications</td><td>Large payloads persisted inside a splitter, data stores never cleaned</td><td>Remove unnecessary Persist steps; delete obsolete stores; persist audit extracts instead of full payloads</td><td>Volume estimate (size x count x 90 days) in every design document</td></tr></tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Delta result looks wrong"] --> B{"Too many SENT?"}
+  B -->|"Yes"| C["Compare CanonicalString of two runs in trace"]
+  C --> C1["Remove volatile field or normalise format"]
+  B -->|"No"| D{"Change missing?"}
+  D -->|"Yes"| E{"Field in hash list?"}
+  E -->|"No"| E1["Add field, plan full resend"]
+  E -->|"Yes"| F["Check Write is after successful send"]
+  D -->|"No"| G{"Step error?"}
+  G -->|"Get fails"| G1["Clear Throw Exception on Missing Entry"]
+  G -->|"Write fails"| G2["Select Overwrite Existing Message"]
+  G -->|"API 403"| G3["Add payload-read role to api client"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshooting decision tree for change detection and persistence.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>The initial load is a project, not a run.</strong> On go-live the store is empty, so every record is "new". Agree with the receiver team when and how fast the initial load runs; sometimes you pre-fill the store with hashes of what the receiver already has (a one-off iFlow that computes and writes hashes without sending).</li>
+      <li><strong>Change detection is per receiver.</strong> Two receivers interested in different fields need two hash field lists and two stores (<code>ABC_DS_MaterialHash_WMS</code>, <code>ABC_DS_MaterialHash_CRM</code>). One shared hash makes one receiver get noise or miss changes.</li>
+      <li><strong>Deletions are invisible.</strong> A snapshot without RAW001 does not mean RAW001 was deleted; it might have been filtered. If the receiver needs deletions, the source must send a deletion flag, or you compare the list of keys (Data Store Select all keys and diff; expensive for big stores).</li>
+      <li><strong>Prefer source-side deltas when available.</strong> Change pointers, CDS views with change data capture, OData delta tokens and event-driven integration (Topic 35) are better than snapshots plus hashes. Use digests when the source cannot do deltas.</li>
+      <li><strong>Data Store size.</strong> One entry per record is fine for tens of thousands. For millions, use a database (JDBC) and compute deltas in SQL, or partition by store name.</li>
+      <li><strong>Data Store access inside a splitter costs time.</strong> 18,000 Get operations take noticeably longer than a single bulk lookup. If runtime matters, consider one Select of all entries into a map in a script (only if the store is small), or a database join.</li>
+      <li><strong>Persist is not a backup of the business process.</strong> It does not resend anything. Reprocessing means downloading and posting again, manually or with a tool, with all the idempotency questions of Topic 26.</li>
+      <li><strong>Transport and environments.</strong> Data stores and persisted messages are tenant data, not design content: they do not travel with transports (Topic 38). QA starts with an empty hash store: expect a full send on the first QA run.</li>
+      <li><strong>Hash rule versioning.</strong> Put the rule version into the store name or into the hash input (<code>V1|RAW001|...</code>). When the field list changes you know which hashes are comparable.</li>
+      <li><strong>MD5 and SHA-1.</strong> For change detection they would technically work, but security scanners and reviewers flag them. SHA-256 costs nothing extra on small records.</li>
+    </ul>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Write the hash after the receiver confirmed success</td><td>Write it before sending "to save a step"</td></tr>
+        <tr><td>Hash a fixed, documented list of relevant fields</td><td>Hash the raw XML or JSON text</td></tr>
+        <tr><td>Normalise whitespace, case of codes and numbers</td><td>Assume the source always formats the same way</td></tr>
+        <tr><td>Use a separate hash store per receiver</td><td>Share one hash store between receivers with different interests</td></tr>
+        <tr><td>Persist the final outbound payload or a lean audit extract</td><td>Persist every step "just in case"</td></tr>
+        <tr><td>Name Step IDs consistently (<code>ABC_&lt;OBJ&gt;_IN</code>, <code>_SENT</code>)</td><td>Leave "Persist 1" and an unexplained Step ID</td></tr>
+        <tr><td>Restrict payload-read roles and document retention</td><td>Give every developer payload access in production</td></tr>
+        <tr><td>Offer a FORCE_FULL switch</td><td>Make support delete thousands of entries by hand to force a resend</td></tr>
+        <tr><td>Estimate storage: size x count x retention</td><td>Discover the quota limit in production</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story 1: the timestamp that sent everything</span>A distribution company introduced hash-based deltas for customer master to a marketing cloud. In test it worked perfectly. In production every customer was sent every night. The extract in production contained an <code>ExtractedAt</code> element that the test extract did not have, and the developer hashed "all elements except LastChangedAt". Fix: an explicit allow-list of fields instead of a deny-list. Lesson: always list the fields you <em>include</em>, never the ones you exclude.</div>
+    <div class="callout warn"><span class="c-title">War story 2: the change that was lost</span>A project wrote the new hash in the same Content Modifier block that prepared the receiver call, before the Request Reply. During a two-hour receiver outage, 300 product changes failed. The next night they were all "unchanged". The business noticed weeks later when the online shop showed old prices. Fix: hash written after the successful call, plus a one-time full resend. Lesson: "send then remember" is the only safe order.</div>
+    <div class="callout warn"><span class="c-title">War story 3: the audit nobody could read</span>An auditor asked for six-month-old outbound invoices. The team pointed to Persist steps, but persisted messages had been deleted after the retention period. Fix: a scheduled iFlow that exports outbound invoices daily to the company's document archive over SFTP. Lesson: Persist covers operational audit for weeks, not legal archiving for years.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What does the Persist step do?</summary><div class="answer"><p>It stores a copy of the current message (body and attachments) in the tenant's message store, labelled with a Step ID and linked to the MPL. The message itself continues unchanged. Persisted messages are kept for a fixed retention period (documented as 90 days) and read via the OData API (<code>MessageStoreEntries</code>).</p></div></details>
+    <details class="qa"><summary>Q2. What is the Step ID for?</summary><div class="answer"><p>It labels the persisted copy so that you can tell copies from different points of the same message apart (for example inbound vs sent) and filter them in support scripts.</p></div></details>
+    <details class="qa"><summary>Q3. Can an iFlow read a persisted message later?</summary><div class="answer"><p>No. Persisted messages are for audit and analysis through the API. If a flow must read data back, use a Data Store (Get/Select) or variables.</p></div></details>
+    <details class="qa"><summary>Q4. What is a message digest?</summary><div class="answer"><p>A fixed-length fingerprint (hash) of data, for example SHA-256 giving 64 hex characters. Same input, same digest; any change gives a different digest. Comparing digests tells you if data changed without storing the full data.</p></div></details>
+    <details class="qa"><summary>Q5. Name four ways to keep message content in CPI and their retention.</summary><div class="answer"><p>Trace (about 1 hour), MPL attachment (with the MPL, commonly 30 days), Persist (about 90 days), Data Store (expiration per write, default 90 days, maximum documented as 180 days). Verify current values in SAP Help.</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. A sender sends a full price list of 50,000 rows daily; the receiver wants only changes. Design it.</summary><div class="answer"><p>Split per row (streaming), compute SHA-256 over the canonicalized relevant fields, Data Store Get by key, compare, route changed rows to the receiver, write the new hash after success. Handle the initial load, a FORCE_FULL switch, per-receiver stores, and consider a database for large volumes. Better still, ask whether the source can deliver deltas.</p></div></details>
+    <details class="qa"><summary>Q7. The auditor wants proof of what was sent to the bank 10 days ago. Where do you persist?</summary><div class="answer"><p>Right before the receiver adapter (after mapping, encryption or signing if the legal copy is the signed file). Retrieve via <code>MessageProcessingLogs('id')/MessageStoreEntries</code> and <code>$value</code>. For longer than about 90 days, add an export or archive process.</p></div></details>
+    <details class="qa"><summary>Q8. Your delta sends RAW001 every night although nothing changed. How do you analyse?</summary><div class="answer"><p>Trace two runs, compare the canonical string property. Typical causes: volatile field included, formatting differences (numbers, whitespace, case), different store names or visibility between Get and Write, Delete On Completion selected.</p></div></details>
+    <details class="qa"><summary>Q9. The payload contains customer e-mail addresses. Can you persist it?</summary><div class="answer"><p>Technically yes, but data protection requires purpose and minimisation. Persist only what audit needs (an extract without personal data, or the outbound payload the partner gets anyway), restrict payload-read roles, document retention, and never persist production personal data in non-production tenants.</p></div></details>
+    <details class="qa"><summary>Q10. Two receivers, WMS and CRM, need deltas of the same material extract. One hash store?</summary><div class="answer"><p>No. Each receiver has its own relevant fields and its own success history. Use two field lists and two stores; otherwise a failure at one receiver or a field relevant to only one leads to lost or unnecessary updates.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. The API lists persisted entries but downloading <code>$value</code> gives 403. Why?</summary><div class="answer"><p>The API client lacks the payload-read role. Add it to the <code>api</code> plan instance (or create a new instance with it), create a new key and token.</p></div></details>
+    <details class="qa"><summary>Q12. A changed material never arrived at the WMS and CPI reports it as unchanged. Cause?</summary><div class="answer"><p>The hash was written although the delivery failed (Write before the send, or an exception subprocess that ends successfully after the Write), or the changed field is not in the hash field list.</p></div></details>
+    <details class="qa"><summary>Q13. The first run fails at Data Store Get. Why?</summary><div class="answer"><p>Throw Exception on Missing Entry is selected; new keys have no entry. Clear it and make the compare logic handle "no entry".</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. Persist vs Data Store vs MPL attachment: when do you use which?</summary><div class="answer"><p>Persist for audit copies at defined points (not readable by flows). Data Store for state read back by key (hashes, correlation data, documents to pick up later). MPL attachments for small support information on one log, short-lived, visible to monitor users. Trace only for debugging.</p></div></details>
+    <details class="qa"><summary>Q15. When is hash-based change detection the wrong tool?</summary><div class="answer"><p>When the source can deliver deltas (change pointers, CDC, OData delta, events), when deletions must be detected, when volumes are in the millions per run without a database, or when receivers need every version for history anyway.</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw an iFlow: SFTP delivers a nightly CSV of 30,000 customers; CRM wants only changed customers; audit wants the sent records for 90 days; no personal data may be persisted beyond what CRM receives.</summary><div class="answer"><p>SFTP sender → CSV to XML converter → Iterating Splitter (streaming) per customer → Groovy canonical string + SHA-256 (customer ID, name, address, payment terms; exclude timestamps) → Data Store Get (<code>ABC_DS_CustomerHash_CRM</code>, no exception on missing) → compare script → Router → changed: mapping to CRM format → Request Reply CRM → Persist <code>ABC_CUST_SENT</code> (outbound payload only) → Data Store Write hash → unchanged: skip. Exception subprocess per record logs the customer ID. Summary counts as custom header properties. Discuss initial load, FORCE_FULL, deletions, database alternative, and roles for payload access.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">S-C-H-L-C-S-W</div>
+      <p><strong>Memory trick:</strong> "<strong>S</strong>elect, <strong>C</strong>lean, <strong>H</strong>ash, <strong>L</strong>ook up, <strong>C</strong>ompare, <strong>S</strong>end, <strong>W</strong>rite": the seven steps of change detection, with Write always last.</p>
+      <p><strong>One-line trick:</strong> "Persist proves, Data Store remembers, Trace debugs."</p>
+      <p><strong>Real-life analogy:</strong> a photographer at a factory gate (Persist) takes a photo of every outgoing truck for the security log, which is shredded after three months. The gatekeeper keeps a fingerprint card per supplier (hash store); a truck whose cargo fingerprint matches yesterday's is waved through without paperwork.</p>
+      <div class="flow-line"><span>Select fields</span><i>→</i><span>Canonicalize</span><i>→</i><span>SHA-256</span><i>→</i><span>Get old</span><i>→</i><span>Compare</span><i>→</i><span>Send</span><i>→</i><span>Write new</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Artifact / setting</th><th>Remember</th></tr></thead>
+      <tbody>
+        <tr><td>Persist</td><td>Step ID mandatory; about 90 days; read via <code>MessageStoreEntries</code></td></tr>
+        <tr><td>Data Store Get</td><td>Throw Exception on Missing Entry off; Delete On Completion off</td></tr>
+        <tr><td>Data Store Write</td><td>Overwrite on; expiration up to 180 days; after the send</td></tr>
+        <tr><td>Digest code</td><td><code>MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString()</code></td></tr>
+        <tr><td>Canonicalize</td><td>Trim, collapse spaces, upper-case codes, BigDecimal numbers, fixed order, escaped separator, UTF-8</td></tr>
+        <tr><td>Router</td><td><code>${property.IsChanged} = 'true'</code></td></tr>
+        <tr><td>API</td><td><code>MessageProcessingLogs('id')/MessageStoreEntries</code>, <code>MessageStoreEntries('id')/$value</code>, <code>DataStores</code>, <code>DataStoreEntries</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Persist &amp; Change Detection: 3-minute revision</span><span>Topic 25</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Persist stores a labelled audit copy of the message; a SHA-256 digest of relevant fields compared with a stored digest detects real changes.</td></tr>
+          <tr><td>Why it exists</td><td>Monitoring data is temporary; receivers should not get unchanged records from full snapshots.</td></tr>
+          <tr><td>Key settings</td><td>Persist: Step ID (encryption option in newer versions). DS Get: name, visibility, Entry ID, no exception on missing. DS Write: overwrite, expiration, after the send.</td></tr>
+          <tr><td>Code to remember</td><td><code>MessageDigest.getInstance('SHA-256')</code>, <code>getBytes(StandardCharsets.UTF_8)</code>, <code>encodeHex()</code>, <code>BigDecimal.stripTrailingZeros().toPlainString()</code>, <code>${property.IsChanged} = 'true'</code>.</td></tr>
+          <tr><td>Typical errors</td><td>Everything sent (volatile field, formatting), changes lost (write before send), Get fails on new key, Write fails without overwrite, API 403 on payload.</td></tr>
+          <tr><td>Performance tip</td><td>Streaming splitter, no parallel writes; database instead of Data Store for millions of records; do not persist inside large splits without a volume estimate.</td></tr>
+          <tr><td>Security tip</td><td>Minimise persisted personal data, restrict payload-read roles, document retention; a hash of personal data can still be personal data.</td></tr>
+          <tr><td>Interview one-liner</td><td>"Persist proves, Data Store remembers, Trace debugs; and I write the hash only after the receiver said yes."</td></tr>
+          <tr><td>Memory trick</td><td>S-C-H-L-C-S-W: Select, Clean, Hash, Look up, Compare, Send, Write.</td></tr>
+          <tr><td>Senior tip</td><td>Allow-list hash fields per receiver, version the rule, plan the initial load and a FORCE_FULL switch.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. Why must the Data Store Write come after the receiver call?</summary><div class="answer"><p>If the call fails after the hash was written, the next run sees an equal hash and never resends the change.</p></div></details>
+    <details class="qa"><summary>2. Which two inputs give the same hash with the lab script: <code>45</code> and <code>45.000</code>, or <code>Steel Sheet</code> and <code>steel sheet</code>?</summary><div class="answer"><p><code>45</code> and <code>45.000</code> (BigDecimal normalisation). Descriptions keep their case, so the second pair gives different hashes.</p></div></details>
+    <details class="qa"><summary>3. Which API path lists the persisted copies of one message?</summary><div class="answer"><p><code>/api/v1/MessageProcessingLogs('&lt;MessageGuid&gt;')/MessageStoreEntries</code>; download with <code>/api/v1/MessageStoreEntries('&lt;Id&gt;')/$value</code>.</p></div></details>
+    <details class="qa"><summary>4. Why is <code>echo 'text' | sha256sum</code> a bad way to verify a CPI hash?</summary><div class="answer"><p><code>echo</code> adds a newline, so the bytes differ. Use <code>printf '%s'</code>.</p></div></details>
+    <details class="qa"><summary>5. Persisted messages are gone after about 90 days. The legal department needs 7 years. What do you propose?</summary><div class="answer"><p>An export or archiving process to an external document archive (scheduled iFlow via SFTP or an archive API, or the tenant archiving feature where available), with the Persist step covering only short-term operational audit.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Customer delta for CRM</span>
+      <p><strong>Goal:</strong> Build <code>ABC_S4_to_CRM_CustomerDelta</code> that receives a customer snapshot and forwards only new or changed customers, with an audit copy of each sent customer that contains no e-mail address.</p>
+      <p><strong>Input file:</strong></p>
+      <div class="code"><div class="code-head"><span>XML · customers.xml</span></div><pre><code>&lt;Customers&gt;
+  &lt;Customer&gt;
+    &lt;CustomerID&gt;500000&lt;/CustomerID&gt;
+    &lt;Name&gt;XYZ Retail Ltd.&lt;/Name&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;City&gt;Pune&lt;/City&gt;
+    &lt;PaymentTerms&gt;NT30&lt;/PaymentTerms&gt;
+    &lt;CreditLimit&gt;2500000.00&lt;/CreditLimit&gt;
+    &lt;Email&gt;purchase@xyz-retail.example.com&lt;/Email&gt;
+    &lt;ExtractedAt&gt;2026-12-02T01:00:00Z&lt;/ExtractedAt&gt;
+  &lt;/Customer&gt;
+  &lt;Customer&gt;
+    &lt;CustomerID&gt;500001&lt;/CustomerID&gt;
+    &lt;Name&gt;Kiwi Tools Ltd.&lt;/Name&gt;
+    &lt;Country&gt;NZ&lt;/Country&gt;
+    &lt;City&gt;Auckland&lt;/City&gt;
+    &lt;PaymentTerms&gt;NT45&lt;/PaymentTerms&gt;
+    &lt;CreditLimit&gt;800000&lt;/CreditLimit&gt;
+    &lt;Email&gt;ap@kiwi-tools.example.com&lt;/Email&gt;
+    &lt;ExtractedAt&gt;2026-12-02T01:00:00Z&lt;/ExtractedAt&gt;
+  &lt;/Customer&gt;
+&lt;/Customers&gt;</code></pre></div>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>Hash fields (allow-list): CustomerID, Name, Country, City, PaymentTerms, CreditLimit (normalised number). Not ExtractedAt, not Email.</li>
+        <li>Store <code>ABC_DS_CustomerHash_CRM</code>, visibility Integration Flow, expiration 180 days.</li>
+        <li>Changed customers: Persist <code>ABC_CUST_SENT</code> with a body that does not contain the e-mail address; write hash afterwards.</li>
+        <li>Reply: <code>&lt;DeltaSummary&gt;</code> with received, sent, skipped.</li>
+        <li>Externalized parameter <code>FORCE_FULL</code> (default false).</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> run 1 sends 2; identical run sends 0; changing only <code>ExtractedAt</code> or <code>CreditLimit</code> from <code>2500000.00</code> to <code>2500000</code> sends 0; changing City sends 1; the persisted entries downloaded via API contain no <code>Email</code> element.</p>
+      <p><strong>Stretch goal:</strong> add a second store for a marketing receiver that cares only about Name and Email, and show that changing Email sends to marketing but not to CRM.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Copy <code>ABC_S4_to_WMS_MaterialDelta</code>, rename, change address to <code>/abc/customer/delta</code>, splitter <code>//Customer</code>.</li>
+          <li>ComputeDigest: fields <code>[CustomerID, Name, Country.toUpperCase(), City, PaymentTerms.toUpperCase(), decimal(CreditLimit)]</code>; property <code>CustomerID</code> as key.</li>
+          <li>Get and Write with <code>ABC_DS_CustomerHash_CRM</code> and Entry ID <code>${property.CustomerID}</code>.</li>
+          <li>Changed branch: XSLT removing <code>Email</code> and <code>ExtractedAt</code> (identity + empty templates), Persist <code>ABC_CUST_SENT</code>, (Request Reply CRM), restore hash body, Data Store Write.</li>
+          <li>Gather + CountResults script; Content Modifier reads <code>{{FORCE_FULL}}</code> into property <code>ForceFull</code> before the splitter.</li>
+          <li>Verify with curl and the <code>MessageStoreEntries</code> API; delete entries via Manage Stores to rerun.</li>
+          <li>Stretch: a second hash (fields Name, Email) and store <code>ABC_DS_CustomerHash_MKT</code> in a Sequential Multicast branch (Topic 13), each with its own compare and write.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

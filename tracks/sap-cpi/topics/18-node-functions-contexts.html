@@ -1,0 +1,1132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Node Functions, Queues &amp; Contexts · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="18-node-functions-contexts.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 18 · Phase 2 · Production Readiness</div>
+    <h1>Node Functions, Queues &amp; Contexts</h1>
+    <p>Understand how a message mapping really evaluates repeating data (queues, contexts and context changes), master every node function from removeContexts to formatByExample, and flatten an ABC sales order with items and schedule lines into a warehouse line list and group it back again, watching the queue state at every step.</p>
+    <div class="hero-chips"><span>Queue</span><span>Context change</span><span>removeContexts</span><span>splitByValue</span><span>collapseContexts</span><span>useOneAsMany</span><span>formatByExample</span><span>Display Queue</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>In <a href="16-message-mapping-basics.html">Topic 16</a> and <a href="17-mapping-functions-value-mapping.html">Topic 17</a> mappings looked like "field A goes to field B". That picture breaks as soon as the source and target have <strong>different hierarchies</strong>: an order with items with schedule lines must become a flat list of warehouse lines, or a flat file must become orders with items. To solve those problems you need the model the mapping runtime actually uses: every source field delivers a <strong>queue</strong> of all its values in document order, and that queue is cut into <strong>contexts</strong> by the field's parent elements. A <strong>context change</strong> is the cut mark. Target nodes and fields are created by consuming those queues context by context.</p>
+    <p><strong>Node functions</strong> are standard functions that do not change values but change the <em>shape</em> of a queue: remove cuts (<code>removeContexts</code>), add cuts (<code>splitByValue</code>), keep one value per cut (<code>collapseContexts</code>), repeat a header value for every line (<code>useOneAsMany</code>), copy the cut pattern of one queue to another (<code>formatByExample</code>), create nodes conditionally (<code>createIf</code>), fill gaps (<code>mapWithDefault</code>), sort within cuts (<code>sort</code>, <code>sortByKey</code>). Once you can predict a queue, every hierarchy problem becomes mechanical.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Picture a train. Each value is a passenger, each <strong>context</strong> is a carriage, and a <strong>context change</strong> is the coupling between carriages. The source document decides how passengers sit in carriages (all schedule lines of one item share a carriage). The target decides how many carriages it wants (one carriage per warehouse line). Node functions are the station staff: they uncouple all carriages into one long carriage (removeContexts), add couplings (splitByValue), keep only the first passenger of each carriage (collapseContexts), or copy the order number onto every carriage of its order (useOneAsMany).</div>
+
+    <h3>The hierarchy problem</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  subgraph SRC["Source: S4D sales order"]
+    O["Order"] --> I["Item 1..n"]
+    I --> SL["ScheduleLine 1..n"]
+  end
+  subgraph TGT["Target: warehouse"]
+    W["WarehouseLines"] --> L["Line 1..n flat"]
+  end
+  SL -->|"flatten: one Line per schedule line"| L
+  L -->|"group back: lines to Order, Item, ScheduleLine"| O
+</pre>
+      <div class="diagram-caption">Figure: The two directions of the lab. Flattening needs removeContexts and useOneAsMany; grouping needs splitByValue, collapseContexts and formatByExample.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Queue</td><td>The ordered list of all values (or node occurrences) that a source field or function delivers for the whole message.</td></tr>
+        <tr><td>Context</td><td>A section of a queue belonging to one occurrence of a parent element. Default: the field's direct parent.</td></tr>
+        <tr><td>Context change (CC)</td><td>The marker between two contexts. In the CPI queue display it is shown as a separator (the exact look may differ by release).</td></tr>
+        <tr><td>Node queue</td><td>Queue of a node (an element with children): its values are occurrences, used to decide how many target nodes are created.</td></tr>
+        <tr><td>Leaf queue</td><td>Queue of an element with text content: its values are the texts.</td></tr>
+        <tr><td>SUPPRESS</td><td>Placeholder value meaning "do not create a target here". Created by <code>createIf</code> (false), <code>ifWithoutElse</code> (false) and custom functions.</td></tr>
+        <tr><td>Empty context</td><td>Two context changes with no value between them: the parent exists, the field does not.</td></tr>
+        <tr><td>Changing the context</td><td>Telling the mapping to cut a source field's queue at a higher parent (for example Order instead of Item).</td></tr>
+        <tr><td>Display Queue</td><td>Tool in mapping simulation to see the queue of a field or function output (label may differ by release).</td></tr>
+        <tr><td>Flattening</td><td>Turning a hierarchy into one repeating level.</td></tr>
+        <tr><td>Grouping</td><td>Turning a flat list into a hierarchy based on key values.</td></tr>
+        <tr><td>Group key</td><td>The value (or concatenation of values) that defines one group, for example OrderID, or OrderID-ItemNo.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>The three rules that explain everything</h3>
+    <table>
+      <thead><tr><th>Rule</th><th>Meaning</th><th>Consequence</th></tr></thead>
+      <tbody>
+        <tr><td>1. A target node is created once per value in the context that belongs to its parent occurrence</td><td>A <code>Line</code> under a single <code>WarehouseLines</code> consumes the <em>first</em> context of the queue</td><td>Only the first item's schedule lines appear unless you remove contexts</td></tr>
+        <tr><td>2. A target field consumes one context per occurrence of its parent target node</td><td>The 3rd <code>Line</code> reads the 3rd context of the field's queue</td><td>A header field with 2 contexts fills only 2 of 6 lines</td></tr>
+        <tr><td>3. Functions combine queues value by value within aligned contexts</td><td>Inputs of <code>concat</code>, <code>multiply</code> and others must have the same context pattern</td><td>Misaligned inputs produce shifted or missing values</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>S/4HANA sends order 4500000101 with two items (FG100 with two schedule lines, PACK01 with one) and order 4500000102 with one item (RAW001 with three schedule lines). The warehouse partner's system only understands a flat list of pick lines, one per schedule line, each repeating order and item data. Confirmations come back flat and must be grouped again into the order structure. That is exactly the lab.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Flatten iFlow</div><div class="v">ABC_S4_to_WMS_ScheduleLines</div></div>
+      <div class="data-card"><div class="k">Flatten address</div><div class="v">/abc/mapping/flatten</div></div>
+      <div class="data-card"><div class="k">Group iFlow</div><div class="v">ABC_WMS_to_S4_GroupLines</div></div>
+      <div class="data-card"><div class="k">Group address</div><div class="v">/abc/mapping/group</div></div>
+      <div class="data-card"><div class="k">Mappings</div><div class="v">MM_ABC_Order_to_Lines, MM_ABC_Lines_to_Order</div></div>
+      <div class="data-card"><div class="k">Schedule lines</div><div class="v">6 (3 + 3)</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Tenant for the two mappings and iFlows</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite via booster (<a href="05-integration-suite-setup.html">Topic 5</a>)</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Same lab on a project account</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Check entitlements</td></tr>
+        <tr><td>Postman</td><td>Send the order and the flat lines</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a> (open source)</td><td>Reuse the Topic 7 collection</td></tr>
+        <tr><td>curl</td><td>Every call on this page</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td><code>curl.exe</code> in Windows PowerShell</td></tr>
+        <tr><td>Code editor</td><td>XSDs, payloads, scripts</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>XML extension</td></tr>
+        <tr><td>Apache Groovy</td><td>Run the queue simulator from ch5 and check every queue table on this page locally</td><td><a href="https://groovy-lang.org/download.html" target="_blank" rel="noopener">groovy-lang.org</a></td><td>Open source</td><td>Itself open source</td><td>Needs a JDK, for example <a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td></tr>
+        <tr><td>Saxon-HE</td><td>Variation: flatten and group with XSLT 2.0 (<code>xsl:for-each-group</code>)</td><td><a href="https://www.saxonica.com/download/java.xml" target="_blank" rel="noopener">saxonica.com</a></td><td>Open source (HE edition)</td><td>Itself open source; <a href="https://gitlab.gnome.org/GNOME/libxml2" target="_blank" rel="noopener">xmllint</a> to validate against the XSDs</td><td><code>java -jar saxon-he.jar -s:in.xml -xsl:x.xsl</code></td></tr>
+        <tr><td>SAP Help Portal</td><td>Node function reference</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Node Functions" in the message mapping documentation</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Build, simulate and deploy</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Simulation and queue display are design-time features</td></tr>
+        <tr><td>Trace payloads</td><td><code>PI_Business_Expert</code> or <code>PI_Administrator</code></td><td>To compare input and output</td></tr>
+        <tr><td>Call endpoints</td><td>Service key with <code>ESBMessaging.send</code></td><td><code>abc-iflow-client</code> from <a href="07-first-iflow.html">Topic 7</a></td></tr>
+      </tbody>
+    </table>
+    <p>All node functions and simulation work in the BTP trial. Role collection names may differ in setups created by the Integration Suite booster.</p>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="03-data-formats-xml-json-csv.html">Topic 3</a>: XML hierarchy and XSD occurrence (<code>minOccurs</code>, <code>maxOccurs</code>).</li>
+      <li><a href="16-message-mapping-basics.html">Topic 16</a>: creating, simulating and testing a message mapping.</li>
+      <li><a href="17-mapping-functions-value-mapping.html">Topic 17</a>: standard functions, especially <code>concat</code>, <code>count</code>, <code>sum</code>, <code>index</code>.</li>
+    </ul>
+
+    <h3>4. Sample files you will use</h3>
+    <table>
+      <thead><tr><th>File</th><th>Content</th><th>Shown in</th></tr></thead>
+      <tbody>
+        <tr><td><code>ABC_SalesOrders.xsd</code></td><td>Order / Item / ScheduleLine</td><td>ch4 Part A</td></tr>
+        <tr><td><code>WMS_Lines.xsd</code></td><td>WarehouseLines / Line (flat)</td><td>ch4 Part A</td></tr>
+        <tr><td><code>orders-schedule.xml</code></td><td>2 orders, 3 items, 6 schedule lines</td><td>ch4 Part A</td></tr>
+        <tr><td><code>wms-lines.xml</code></td><td>6 flat confirmation lines</td><td>ch4 Part D</td></tr>
+        <tr><td><code>QueueSimulator.groovy</code></td><td>Local queue simulator</td><td>ch5</td></tr>
+        <tr><td><code>flatten.xsl</code>, <code>group.xsl</code></td><td>XSLT equivalents</td><td>ch5</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5. Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Need</th></tr></thead>
+      <tbody>
+        <tr><td>Package <code>ABC_Order_Integration</code> editable</td><td>Edit button available</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>XSDs and payloads saved</td><td>Files open and are well-formed</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Service key for calls</td><td>Topic 7 call works</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Paper and pencil</td><td>Draw queues before you click (seriously)</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Groovy and JDK</td><td><code>groovy --version</code></td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Saxon-HE</td><td><code>java -jar saxon-he.jar -?</code></td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>Runtime behaviour under the hood</h3>
+    <ol>
+      <li>The mapping runtime works <strong>target-driven</strong>: it walks the target structure top-down. For each target node it asks "how many occurrences under this parent?" and reads the answer from the connected queue, context by context.</li>
+      <li>For each <strong>source field</strong> used, the runtime builds a queue by walking the source document in order. Every time the field's <strong>context parent</strong> starts a new occurrence, a context change is inserted.</li>
+      <li>Functions receive queues and return queues. Single-value functions (Text, Arithmetic) keep the context pattern of their inputs. Node functions and Statistic functions change it.</li>
+      <li>If a queue has <strong>more contexts</strong> than there are target parent occurrences, the extra contexts are ignored. If it has <strong>fewer</strong>, the remaining target occurrences get no value; for a mandatory target this makes the mapping fail (often reported as "Cannot produce target element ..."; exact text may differ).</li>
+      <li>Queues live in memory for the duration of the mapping. Very large payloads multiply memory use when many fields with <code>removeContexts</code> or complex chains are evaluated; split huge documents first (<a href="12-splitters.html">Topic 12</a>).</li>
+    </ol>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Walk target tree top-down"] --> B["Target node: read its queue"]
+  B --> C["Take the context that belongs to the current parent occurrence"]
+  C --> D{"Value is SUPPRESS?"}
+  D -->|"yes"| E["Skip this occurrence"]
+  D -->|"no"| F["Create one occurrence per value"]
+  F --> G["For each child field: consume next context of its queue"]
+  G --> H{"Context empty and field mandatory?"}
+  H -->|"yes"| I["Mapping error: cannot produce target"]
+  H -->|"no"| J["Write value or omit optional field"]
+  J --> B
+</pre>
+      <div class="diagram-caption">Figure: How queues are consumed when target nodes and fields are created.</div>
+    </div>
+
+    <h3>Reading queues: the lab source</h3>
+    <div class="code"><div class="code-head"><span>XML · orders-schedule.xml (structure view)</span></div><pre><code>Orders
+  Order 4500000101 (Customer 500000, Country IN)
+    Item 10 FG100
+      ScheduleLine 1  2026-12-10  Qty 1
+      ScheduleLine 2  2026-12-20  Qty 1
+    Item 20 PACK01
+      ScheduleLine 1  2026-12-10  Qty 2
+  Order 4500000102 (Customer 500000, Country DE)
+    Item 10 RAW001
+      ScheduleLine 1  2026-12-15  Qty 50
+      ScheduleLine 2  2026-12-22  Qty 30
+      ScheduleLine 3  2027-01-05  Qty 20</code></pre></div>
+
+    <p>Queues of the source fields in their <strong>default context</strong> (the direct parent). Each column is one context; a new column means a context change.</p>
+    <table>
+      <thead><tr><th>Queue (default context)</th><th>Ctx 1</th><th>Ctx 2</th><th>Ctx 3</th><th>Ctx 4</th><th>Ctx 5</th><th>Ctx 6</th></tr></thead>
+      <tbody>
+        <tr><td><code>Order</code> (node, context Orders)</td><td>O101, O102</td><td></td><td></td><td></td><td></td><td></td></tr>
+        <tr><td><code>OrderID</code> (context Order)</td><td>4500000101</td><td>4500000102</td><td></td><td></td><td></td><td></td></tr>
+        <tr><td><code>Item</code> (node, context Order)</td><td>I10, I20</td><td>I10</td><td></td><td></td><td></td><td></td></tr>
+        <tr><td><code>ItemNo</code> (context Item)</td><td>10</td><td>20</td><td>10</td><td></td><td></td><td></td></tr>
+        <tr><td><code>ScheduleLine</code> (node, context Item)</td><td>S1, S2</td><td>S1</td><td>S1, S2, S3</td><td></td><td></td><td></td></tr>
+        <tr><td><code>LineNo</code> (context ScheduleLine)</td><td>1</td><td>2</td><td>1</td><td>1</td><td>2</td><td>3</td></tr>
+        <tr><td><code>Quantity</code> (context ScheduleLine)</td><td>1</td><td>1</td><td>2</td><td>50</td><td>30</td><td>20</td></tr>
+      </tbody>
+    </table>
+
+    <p>The same <code>ScheduleLine/Quantity</code> queue as the CPI queue display shows it, one row per entry (separator rows are context changes):</p>
+    <table>
+      <thead><tr><th>Pos</th><th>Entry</th><th>Belongs to</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>1</td><td>Order 101, Item 10, SL 1</td></tr>
+        <tr><td></td><td>context change</td><td></td></tr>
+        <tr><td>2</td><td>1</td><td>Order 101, Item 10, SL 2</td></tr>
+        <tr><td></td><td>context change</td><td></td></tr>
+        <tr><td>3</td><td>2</td><td>Order 101, Item 20, SL 1</td></tr>
+        <tr><td></td><td>context change</td><td></td></tr>
+        <tr><td>4</td><td>50</td><td>Order 102, Item 10, SL 1</td></tr>
+        <tr><td></td><td>context change</td><td></td></tr>
+        <tr><td>5</td><td>30</td><td>Order 102, Item 10, SL 2</td></tr>
+        <tr><td></td><td>context change</td><td></td></tr>
+        <tr><td>6</td><td>20</td><td>Order 102, Item 10, SL 3</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Changing the context of a source field</h3>
+    <p>In the expression editor you can tell a source field to cut its queue at a higher parent instead of its direct parent (select the source box and use its context option; label may differ by release). The values are the same, only the cuts move.</p>
+    <table>
+      <thead><tr><th>Queue: <code>Quantity</code> with context</th><th>Ctx 1</th><th>Ctx 2</th><th>Ctx 3</th><th>Ctx 4</th><th>Ctx 5</th><th>Ctx 6</th></tr></thead>
+      <tbody>
+        <tr><td>ScheduleLine (default)</td><td>1</td><td>1</td><td>2</td><td>50</td><td>30</td><td>20</td></tr>
+        <tr><td>Item</td><td>1, 1</td><td>2</td><td>50, 30, 20</td><td></td><td></td><td></td></tr>
+        <tr><td>Order</td><td>1, 1, 2</td><td>50, 30, 20</td><td></td><td></td><td></td><td></td></tr>
+        <tr><td>Orders (root)</td><td>1, 1, 2, 50, 30, 20</td><td></td><td></td><td></td><td></td><td></td></tr>
+      </tbody>
+    </table>
+    <p>Effect on <code>sum</code>: default context gives six sums (1, 1, 2, 50, 30, 20); context Item gives 2, 2, 100 (per item); context Order gives 4, 100 (per order). Pick the context that matches the target level of the result.</p>
+    <div class="callout tip"><span class="c-title">Context or removeContexts?</span>Changing the context to the root and <code>removeContexts</code> give the same result for a message with one root. Changing the context is more precise because you can stop at any level (Item, Order); <code>removeContexts</code> always removes all cuts.</div>
+
+    <h3>Node functions: complete reference</h3>
+    <table>
+      <thead><tr><th>Function</th><th>Inputs</th><th>Parameters</th><th>What it does</th><th>Queue before</th><th>Queue after</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>removeContexts</code></td><td>1 queue</td><td>none</td><td>Deletes all context changes</td><td>[10] [20] [10]</td><td>[10, 20, 10]</td><td>Empty contexts disappear: values of optional fields shift (see mistakes)</td></tr>
+        <tr><td><code>splitByValue</code></td><td>1 queue</td><td>Each value, Value change, Empty value</td><td>Inserts context changes</td><td>[101, 101, 102]</td><td>each value: [101] [101] [102]; value change: [101, 101] [102]</td><td>Value change compares neighbours only: unsorted input splits wrongly</td></tr>
+        <tr><td><code>collapseContexts</code></td><td>1 queue</td><td>none</td><td>Keeps the first value of every context and puts them all in one context; empty contexts become an empty string</td><td>[101, 101] [102] [ ]</td><td>[101, 102, ""]</td><td>Result has no context changes; add <code>splitByValue</code> each value if the target needs one per context</td></tr>
+        <tr><td><code>useOneAsMany</code></td><td>3 queues</td><td>none</td><td>Repeats each value of input 1 as often as input 2 has values in the matching context; output gets the context pattern of input 3</td><td>1: [101] [102]; 2: [1,2,1] [1,2,3]; 3: [1] [2] [1] [1] [2] [3]</td><td>[101] [101] [101] [102] [102] [102]</td><td>Input 1 one value per context; contexts of 1 and 2 must match; values of 2 and 3 must match</td></tr>
+        <tr><td><code>formatByExample</code></td><td>2 queues</td><td>none</td><td>Takes the values of input 1 and the context pattern of input 2</td><td>1: [IN, IN, DE]; 2: [a, a] [b]</td><td>[IN, IN] [DE]</td><td>Both inputs must have the same number of values</td></tr>
+        <tr><td><code>createIf</code></td><td>1 boolean queue</td><td>none</td><td>true creates the target node, false produces SUPPRESS</td><td>[true] [false]</td><td>[node] [SUPPRESS]</td><td>Map it to a node, not to a leaf with a value</td></tr>
+        <tr><td><code>exists</code></td><td>1 queue</td><td>none</td><td>true if the context has a value, false for an empty context</td><td>[Urgent] [ ]</td><td>[true] [false]</td><td>Works per context: give the field the right context</td></tr>
+        <tr><td><code>mapWithDefault</code></td><td>1 queue</td><td>Default value</td><td>Fills empty contexts with the default</td><td>[2026-12-10] [ ] [2026-12-15]</td><td>[2026-12-10] [9999-12-31] [2026-12-15]</td><td>Use it before <code>removeContexts</code> on optional fields</td></tr>
+        <tr><td><code>replaceValue</code></td><td>1 queue</td><td>Value</td><td>Replaces every value with the parameter, keeps the pattern</td><td>[FG100] [PACK01]</td><td>[X] [X]</td><td>Handy to create nodes with a fixed value</td></tr>
+        <tr><td><code>sort</code></td><td>1 queue</td><td>ascending/descending; comparison (lexicographic, numeric, case-insensitive)</td><td>Sorts values inside each context</td><td>[20, 9, 10]</td><td>numeric: [9, 10, 20]; lexicographic: [10, 20, 9]</td><td>Sorts one field only; other fields are not reordered with it</td></tr>
+        <tr><td><code>sortByKey</code></td><td>key queue, value queue</td><td>same as sort</td><td>Sorts the value queue by the key queue inside each context</td><td>keys [12-20, 12-10]; values [S2, S1]</td><td>[S1, S2]</td><td>Key and value queues must have the same pattern; sort every dependent field with the same key</td></tr>
+        <tr><td><code>copyValue</code></td><td>1 queue</td><td>Number (0-based occurrence)</td><td>Copies the value of the n-th occurrence</td><td>Phone [111, 222]</td><td>n=1: 222</td><td>Group placement varies by release (Constants or Node functions)</td></tr>
+        <tr><td><code>getHeader</code>, <code>getProperty</code></td><td>none or 1</td><td>Header or property name</td><td>Returns the header or property value of the exchange</td><td>header BatchID=B20261202</td><td>[B20261202]</td><td>Availability, group and parameter labels may differ by release; one value only, use <code>useOneAsMany</code> to repeat</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Every setting explained</h3>
+    <table>
+      <thead><tr><th>Tab / area</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example value</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Source box in expression editor</td><td>Context</td><td>Any ancestor of the field</td><td>Moves the context cuts</td><td>Order</td><td>Context is stored per usage of the field, not globally</td></tr>
+        <tr><td><code>splitByValue</code> properties</td><td>Type</td><td>Each Value, Value Change, Empty Value</td><td>When to insert a context change</td><td>Value Change</td><td>Default is usually Each Value; labels may differ by release</td></tr>
+        <tr><td><code>sort</code> properties</td><td>Order</td><td>Ascending, Descending</td><td>Direction</td><td>Ascending</td><td>none</td></tr>
+        <tr><td><code>sort</code> / <code>sortByKey</code> properties</td><td>Comparison</td><td>Lexicographical, case-insensitive lexicographical, numerical</td><td>How values are compared</td><td>Numerical for ItemNo</td><td>Lexicographic puts "100" before "20"</td></tr>
+        <tr><td><code>mapWithDefault</code> properties</td><td>Default value</td><td>Any string</td><td>Value for empty contexts</td><td>9999-12-31</td><td>Do not hide mandatory data problems</td></tr>
+        <tr><td><code>replaceValue</code> properties</td><td>Value</td><td>Any string</td><td>Replacement</td><td>X</td><td>none</td></tr>
+        <tr><td><code>copyValue</code> properties</td><td>Number</td><td>0, 1, 2 ...</td><td>Which occurrence</td><td>0 = first</td><td>0-based</td></tr>
+        <tr><td><code>getHeader</code> / <code>getProperty</code></td><td>Name</td><td>Header or property name</td><td>Which value</td><td>BatchID</td><td>Case-sensitive; must be set before the mapping step</td></tr>
+        <tr><td><code>index</code> (Statistic) properties</td><td>Initial value, increment, reset</td><td>Numbers; reset per context or not</td><td>Running number</td><td>1, 1, no reset</td><td>Often combined with node functions for line numbers</td></tr>
+        <tr><td>Simulation</td><td>Display Queue</td><td>Any field or function output</td><td>Shows the queue with context changes</td><td>LineNo with context Item</td><td>Use it on every intermediate function; label may differ by release</td></tr>
+      </tbody>
+    </table>
+
+    <h3>splitByValue: the three modes side by side</h3>
+    <table>
+      <thead><tr><th>Input (one context)</th><th>Each value</th><th>Value change</th><th>Empty value</th></tr></thead>
+      <tbody>
+        <tr><td>[A, A, B, C, C]</td><td>[A] [A] [B] [C] [C]</td><td>[A, A] [B] [C, C]</td><td>no empty values: unchanged</td></tr>
+        <tr><td>[A, B, "", C, D]</td><td>[A] [B] [""] [C] [D]</td><td>[A] [B] [""] [C] [D]</td><td>a context change is inserted at the empty value, for example [A, B] ["", C, D]; check the exact placement with Display Queue</td></tr>
+      </tbody>
+    </table>
+
+    <h3>useOneAsMany: the rules as a checklist</h3>
+    <table>
+      <thead><tr><th>Input</th><th>What to connect</th><th>Must satisfy</th><th>Lab example (OrderID per schedule line)</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>The value to repeat</td><td>Exactly one value per context</td><td><code>OrderID</code> (context Order): [101] [102]</td></tr>
+        <tr><td>2</td><td>How many times, per context</td><td>Same number of contexts as input 1</td><td><code>LineNo</code> with context Order: [1,2,1] [1,2,3]</td></tr>
+        <tr><td>3</td><td>The context pattern of the result</td><td>Same number of values as input 2</td><td><code>LineNo</code> default context: [1] [2] [1] [1] [2] [3]</td></tr>
+        <tr><td>Result</td><td>Mapped to the repeating target field</td><td></td><td>[101] [101] [101] [102] [102] [102]</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout s4"><span class="c-title">Release and PI/PO differences</span>The node functions behave like their SAP PI/PO namesakes, so PI knowledge transfers directly. The palette grouping, a few parameter labels and the queue display look differ by release; header and property access functions are CPI additions. Neo vs Cloud Foundry makes no difference to mapping behaviour. When in doubt, test with Display Queue in simulation.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>Two labs. <strong>Lab A</strong> flattens the order hierarchy into warehouse lines. <strong>Lab B</strong> groups the flat lines back into orders, items and schedule lines. For every target you see the queue after each function, exactly as Display Queue should show it.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  subgraph A["Lab A: ABC_S4_to_WMS_ScheduleLines"]
+    A1["HTTPS abc mapping flatten"] --> A2["Message Mapping MM_ABC_Order_to_Lines"]
+  end
+  subgraph B["Lab B: ABC_WMS_to_S4_GroupLines"]
+    B1["HTTPS abc mapping group"] --> B2["Message Mapping MM_ABC_Lines_to_Order"]
+  end
+  A2 -->|"flat lines XML"| B1
+</pre>
+      <div class="diagram-caption">Figure: Two small iFlows. The output of Lab A is the input of Lab B, so a round trip returns the original order.</div>
+    </div>
+
+    <h3>Part A: Structures and payload</h3>
+    <div class="code"><div class="code-head"><span>XSD · ABC_SalesOrders.xsd</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"&gt;
+  &lt;xs:element name="Orders"&gt;
+    &lt;xs:complexType&gt;&lt;xs:sequence&gt;
+      &lt;xs:element name="Order" maxOccurs="unbounded"&gt;
+        &lt;xs:complexType&gt;&lt;xs:sequence&gt;
+          &lt;xs:element name="OrderID" type="xs:string"/&gt;
+          &lt;xs:element name="Customer" type="xs:string"/&gt;
+          &lt;xs:element name="Country" type="xs:string"/&gt;
+          &lt;xs:element name="Item" maxOccurs="unbounded"&gt;
+            &lt;xs:complexType&gt;&lt;xs:sequence&gt;
+              &lt;xs:element name="ItemNo" type="xs:string"/&gt;
+              &lt;xs:element name="Material" type="xs:string"/&gt;
+              &lt;xs:element name="ScheduleLine" maxOccurs="unbounded"&gt;
+                &lt;xs:complexType&gt;&lt;xs:sequence&gt;
+                  &lt;xs:element name="LineNo" type="xs:string"/&gt;
+                  &lt;xs:element name="DeliveryDate" type="xs:string"/&gt;
+                  &lt;xs:element name="Quantity" type="xs:string"/&gt;
+                &lt;/xs:sequence&gt;&lt;/xs:complexType&gt;
+              &lt;/xs:element&gt;
+            &lt;/xs:sequence&gt;&lt;/xs:complexType&gt;
+          &lt;/xs:element&gt;
+        &lt;/xs:sequence&gt;&lt;/xs:complexType&gt;
+      &lt;/xs:element&gt;
+    &lt;/xs:sequence&gt;&lt;/xs:complexType&gt;
+  &lt;/xs:element&gt;
+&lt;/xs:schema&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XSD · WMS_Lines.xsd</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"&gt;
+  &lt;xs:element name="WarehouseLines"&gt;
+    &lt;xs:complexType&gt;&lt;xs:sequence&gt;
+      &lt;xs:element name="Line" minOccurs="0" maxOccurs="unbounded"&gt;
+        &lt;xs:complexType&gt;&lt;xs:sequence&gt;
+          &lt;xs:element name="SeqNo" type="xs:string"/&gt;
+          &lt;xs:element name="OrderID" type="xs:string"/&gt;
+          &lt;xs:element name="Customer" type="xs:string"/&gt;
+          &lt;xs:element name="Country" type="xs:string"/&gt;
+          &lt;xs:element name="ItemNo" type="xs:string"/&gt;
+          &lt;xs:element name="Material" type="xs:string"/&gt;
+          &lt;xs:element name="SchedLine" type="xs:string"/&gt;
+          &lt;xs:element name="DeliveryDate" type="xs:string"/&gt;
+          &lt;xs:element name="Qty" type="xs:string"/&gt;
+        &lt;/xs:sequence&gt;&lt;/xs:complexType&gt;
+      &lt;/xs:element&gt;
+    &lt;/xs:sequence&gt;&lt;/xs:complexType&gt;
+  &lt;/xs:element&gt;
+&lt;/xs:schema&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · orders-schedule.xml</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Item&gt;
+      &lt;ItemNo&gt;10&lt;/ItemNo&gt;&lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;ScheduleLine&gt;&lt;LineNo&gt;1&lt;/LineNo&gt;&lt;DeliveryDate&gt;2026-12-10&lt;/DeliveryDate&gt;&lt;Quantity&gt;1&lt;/Quantity&gt;&lt;/ScheduleLine&gt;
+      &lt;ScheduleLine&gt;&lt;LineNo&gt;2&lt;/LineNo&gt;&lt;DeliveryDate&gt;2026-12-20&lt;/DeliveryDate&gt;&lt;Quantity&gt;1&lt;/Quantity&gt;&lt;/ScheduleLine&gt;
+    &lt;/Item&gt;
+    &lt;Item&gt;
+      &lt;ItemNo&gt;20&lt;/ItemNo&gt;&lt;Material&gt;PACK01&lt;/Material&gt;
+      &lt;ScheduleLine&gt;&lt;LineNo&gt;1&lt;/LineNo&gt;&lt;DeliveryDate&gt;2026-12-10&lt;/DeliveryDate&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;/ScheduleLine&gt;
+    &lt;/Item&gt;
+  &lt;/Order&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;DE&lt;/Country&gt;
+    &lt;Item&gt;
+      &lt;ItemNo&gt;10&lt;/ItemNo&gt;&lt;Material&gt;RAW001&lt;/Material&gt;
+      &lt;ScheduleLine&gt;&lt;LineNo&gt;1&lt;/LineNo&gt;&lt;DeliveryDate&gt;2026-12-15&lt;/DeliveryDate&gt;&lt;Quantity&gt;50&lt;/Quantity&gt;&lt;/ScheduleLine&gt;
+      &lt;ScheduleLine&gt;&lt;LineNo&gt;2&lt;/LineNo&gt;&lt;DeliveryDate&gt;2026-12-22&lt;/DeliveryDate&gt;&lt;Quantity&gt;30&lt;/Quantity&gt;&lt;/ScheduleLine&gt;
+      &lt;ScheduleLine&gt;&lt;LineNo&gt;3&lt;/LineNo&gt;&lt;DeliveryDate&gt;2027-01-05&lt;/DeliveryDate&gt;&lt;Quantity&gt;20&lt;/Quantity&gt;&lt;/ScheduleLine&gt;
+    &lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+
+    <h3>Part B: Lab A, flatten (build steps)</h3>
+    <ol class="steps">
+      <li><strong>Create the iFlow</strong> <span class="path">Design → Integrations and APIs → ABC_Order_Integration → Edit → Add → Integration Flow</span>, name <code>ABC_S4_to_WMS_ScheduleLines</code>, open, <strong>Edit</strong>.</li>
+      <li><strong>Sender</strong> Connect Sender to Start with <strong>HTTPS</strong>, <strong>Address</strong> <code>/abc/mapping/flatten</code>, CSRF protection off for the lab.</li>
+      <li><strong>Message Mapping</strong> Add <span class="path">Mapping → Message Mapping</span> between Start and End; create <code>MM_ABC_Order_to_Lines</code>; source <code>ABC_SalesOrders.xsd</code>, target <code>WMS_Lines.xsd</code>.
+        <div class="callout tip"><span class="c-title">What you should see</span>Three-level source tree, two-level target tree; <code>Line</code> and its fields are marked unmapped.</div></li>
+      <li><strong>Root</strong> Map <code>Orders</code> to <code>WarehouseLines</code>.</li>
+      <li><strong>Line node</strong> Select <code>Line</code>. Drag <code>ScheduleLine</code> (the node) in, add <code>removeContexts</code> between them.</li>
+      <li><strong>Leaf fields from ScheduleLine</strong> Map <code>LineNo</code> to <code>SchedLine</code>, <code>DeliveryDate</code> to <code>DeliveryDate</code>, <code>Quantity</code> to <code>Qty</code> directly.</li>
+      <li><strong>ItemNo</strong> Select target <code>ItemNo</code>. Add <code>useOneAsMany</code>. Input 1: source <code>ItemNo</code>. Input 2: source <code>LineNo</code>, then set this box's context to <code>Item</code>. Input 3: source <code>LineNo</code> again (default context).</li>
+      <li><strong>Material</strong> Same as ItemNo with <code>Material</code> on input 1 (inputs 2 and 3 identical).</li>
+      <li><strong>OrderID</strong> <code>useOneAsMany</code>: input 1 <code>OrderID</code>; input 2 <code>LineNo</code> with context <code>Order</code>; input 3 <code>LineNo</code> default.</li>
+      <li><strong>Customer and Country</strong> Same pattern as OrderID with <code>Customer</code> and <code>Country</code> on input 1.</li>
+      <li><strong>SeqNo</strong> <code>LineNo</code> → <code>removeContexts</code> → <code>index</code> (initial 1, increment 1, no reset) → <code>splitByValue</code> (Each Value) → <code>SeqNo</code>.</li>
+      <li><strong>Simulate</strong> Click <strong>Simulate</strong>, upload <code>orders-schedule.xml</code>, run. Then open the queue display on <code>Line</code>, <code>OrderID</code> and <code>SeqNo</code> and compare with the tables below.
+        <div class="callout tip"><span class="c-title">What you should see</span>Six <code>Line</code> elements. If you see two, removeContexts is missing on <code>Line</code>; if OrderID is filled only in lines 1 and 2, useOneAsMany is missing.</div></li>
+      <li><strong>Save, deploy, call</strong> <strong>Save</strong>, <strong>Deploy</strong>, wait for Started in <span class="path">Monitor → Manage Integration Content</span>, then call with curl.</li>
+    </ol>
+
+    <h4>Queue state, step by step (Lab A)</h4>
+    <table>
+      <thead><tr><th>Target</th><th>Step</th><th>Queue (each bracket is one context)</th></tr></thead>
+      <tbody>
+        <tr><td>Line</td><td>1. <code>ScheduleLine</code> (context Item)</td><td>[S1, S2] [S1] [S1, S2, S3]</td></tr>
+        <tr><td>Line</td><td>2. <code>removeContexts</code></td><td>[S1, S2, S1, S1, S2, S3] → 6 Lines under the one WarehouseLines</td></tr>
+        <tr><td>Qty</td><td>1. <code>Quantity</code> (context ScheduleLine)</td><td>[1] [1] [2] [50] [30] [20] → one per Line</td></tr>
+        <tr><td>ItemNo</td><td>1. input 1 <code>ItemNo</code> (context Item)</td><td>[10] [20] [10]</td></tr>
+        <tr><td>ItemNo</td><td>2. input 2 <code>LineNo</code> (context Item)</td><td>[1, 2] [1] [1, 2, 3]</td></tr>
+        <tr><td>ItemNo</td><td>3. input 3 <code>LineNo</code> (default)</td><td>[1] [2] [1] [1] [2] [3]</td></tr>
+        <tr><td>ItemNo</td><td>4. <code>useOneAsMany</code> result</td><td>[10] [10] [20] [10] [10] [10]</td></tr>
+        <tr><td>Material</td><td>result</td><td>[FG100] [FG100] [PACK01] [RAW001] [RAW001] [RAW001]</td></tr>
+        <tr><td>OrderID</td><td>1. input 1 <code>OrderID</code> (context Order)</td><td>[4500000101] [4500000102]</td></tr>
+        <tr><td>OrderID</td><td>2. input 2 <code>LineNo</code> (context Order)</td><td>[1, 2, 1] [1, 2, 3]</td></tr>
+        <tr><td>OrderID</td><td>3. input 3 <code>LineNo</code> (default)</td><td>[1] [2] [1] [1] [2] [3]</td></tr>
+        <tr><td>OrderID</td><td>4. <code>useOneAsMany</code> result</td><td>[101] [101] [101] [102] [102] [102] (full numbers 45000001xx)</td></tr>
+        <tr><td>SeqNo</td><td>1. <code>LineNo</code> → <code>removeContexts</code></td><td>[1, 2, 1, 1, 2, 3]</td></tr>
+        <tr><td>SeqNo</td><td>2. <code>index</code> 1, 1, no reset</td><td>[1, 2, 3, 4, 5, 6]</td></tr>
+        <tr><td>SeqNo</td><td>3. <code>splitByValue</code> Each Value</td><td>[1] [2] [3] [4] [5] [6]</td></tr>
+      </tbody>
+    </table>
+
+    <div class="code"><div class="code-head"><span>Bash · call Lab A</span></div><pre><code>BASE='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http'
+curl -s -X POST "$BASE/abc/mapping/flatten" \
+  -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -H "Content-Type: application/xml" \
+  --data-binary @orders-schedule.xml -o wms-lines.xml
+cat wms-lines.xml</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · expected output of Lab A (wms-lines.xml)</span></div><pre><code>&lt;WarehouseLines&gt;
+  &lt;Line&gt;&lt;SeqNo&gt;1&lt;/SeqNo&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;ItemNo&gt;10&lt;/ItemNo&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;SchedLine&gt;1&lt;/SchedLine&gt;&lt;DeliveryDate&gt;2026-12-10&lt;/DeliveryDate&gt;&lt;Qty&gt;1&lt;/Qty&gt;&lt;/Line&gt;
+  &lt;Line&gt;&lt;SeqNo&gt;2&lt;/SeqNo&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;ItemNo&gt;10&lt;/ItemNo&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;SchedLine&gt;2&lt;/SchedLine&gt;&lt;DeliveryDate&gt;2026-12-20&lt;/DeliveryDate&gt;&lt;Qty&gt;1&lt;/Qty&gt;&lt;/Line&gt;
+  &lt;Line&gt;&lt;SeqNo&gt;3&lt;/SeqNo&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;ItemNo&gt;20&lt;/ItemNo&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;SchedLine&gt;1&lt;/SchedLine&gt;&lt;DeliveryDate&gt;2026-12-10&lt;/DeliveryDate&gt;&lt;Qty&gt;2&lt;/Qty&gt;&lt;/Line&gt;
+  &lt;Line&gt;&lt;SeqNo&gt;4&lt;/SeqNo&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;DE&lt;/Country&gt;&lt;ItemNo&gt;10&lt;/ItemNo&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;SchedLine&gt;1&lt;/SchedLine&gt;&lt;DeliveryDate&gt;2026-12-15&lt;/DeliveryDate&gt;&lt;Qty&gt;50&lt;/Qty&gt;&lt;/Line&gt;
+  &lt;Line&gt;&lt;SeqNo&gt;5&lt;/SeqNo&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;DE&lt;/Country&gt;&lt;ItemNo&gt;10&lt;/ItemNo&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;SchedLine&gt;2&lt;/SchedLine&gt;&lt;DeliveryDate&gt;2026-12-22&lt;/DeliveryDate&gt;&lt;Qty&gt;30&lt;/Qty&gt;&lt;/Line&gt;
+  &lt;Line&gt;&lt;SeqNo&gt;6&lt;/SeqNo&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;DE&lt;/Country&gt;&lt;ItemNo&gt;10&lt;/ItemNo&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;SchedLine&gt;3&lt;/SchedLine&gt;&lt;DeliveryDate&gt;2027-01-05&lt;/DeliveryDate&gt;&lt;Qty&gt;20&lt;/Qty&gt;&lt;/Line&gt;
+&lt;/WarehouseLines&gt;</code></pre></div>
+
+    <h3>Part C: The three classic flatten mistakes, shown as queues</h3>
+    <table>
+      <thead><tr><th>Mistake</th><th>Queue that reaches the target</th><th>Visible result</th></tr></thead>
+      <tbody>
+        <tr><td><code>ScheduleLine</code> mapped to <code>Line</code> without removeContexts</td><td>[S1, S2] [S1] [S1, S2, S3]: the single WarehouseLines consumes only context 1</td><td>Only 2 lines</td></tr>
+        <tr><td><code>OrderID</code> mapped directly</td><td>[101] [102]: Lines 1 and 2 consume them, Lines 3 to 6 find no context</td><td>Line 2 shows order 102 (wrong), lines 3 to 6 miss OrderID; mandatory field: mapping fails</td></tr>
+        <tr><td><code>OrderID</code> with <code>removeContexts</code> only</td><td>[101, 102] in one context: Line 1 consumes the whole context</td><td>Line 1 consumes the only context (OrderID occurs once per Line, so the second value is not used); lines 2 to 6 find no context and stay empty</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Part D: Lab B, group back (build steps)</h3>
+    <p>Input: the flat lines (<code>wms-lines.xml</code>), sorted by OrderID and ItemNo, as the warehouse returns them. Output: the <code>ABC_SalesOrders.xsd</code> structure. We define three helper chains you reuse in several targets (build them as separate function boxes; some releases let you save a chain as a reusable named function, check your editor):</p>
+    <table>
+      <thead><tr><th>Helper</th><th>Chain</th><th>Queue</th></tr></thead>
+      <tbody>
+        <tr><td>OIDflat</td><td><code>removeContexts(OrderID)</code></td><td>[101, 101, 101, 102, 102, 102]</td></tr>
+        <tr><td>OG (order groups)</td><td><code>splitByValue(OIDflat, Value Change)</code></td><td>[101, 101, 101] [102, 102, 102]</td></tr>
+        <tr><td>KEY</td><td><code>removeContexts(concat(OrderID, ItemNo, "-"))</code></td><td>[101-10, 101-10, 101-20, 102-10, 102-10, 102-10]</td></tr>
+        <tr><td>KG (item groups)</td><td><code>splitByValue(KEY, Value Change)</code></td><td>[101-10, 101-10] [101-20] [102-10, 102-10, 102-10]</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps" start="14">
+      <li><strong>Create the second iFlow</strong> <code>ABC_WMS_to_S4_GroupLines</code>, HTTPS address <code>/abc/mapping/group</code>, mapping <code>MM_ABC_Lines_to_Order</code> with source <code>WMS_Lines.xsd</code> and target <code>ABC_SalesOrders.xsd</code>.</li>
+      <li><strong>Root</strong> Map <code>WarehouseLines</code> to <code>Orders</code>.</li>
+      <li><strong>Order node</strong> <code>OrderID</code> → <code>removeContexts</code> → <code>splitByValue</code> (Value Change) → <code>collapseContexts</code> → <code>Order</code>.</li>
+      <li><strong>Order/OrderID</strong> Same chain plus <code>splitByValue</code> (Each Value) at the end → <code>OrderID</code>.</li>
+      <li><strong>Order/Customer</strong> <code>formatByExample(removeContexts(Customer), OG)</code> → <code>collapseContexts</code> → <code>splitByValue</code> (Each Value) → <code>Customer</code>. Do <em>not</em> use splitByValue on Customer itself (see the mistakes table).</li>
+      <li><strong>Order/Country</strong> Same as Customer with <code>Country</code>.</li>
+      <li><strong>Item node</strong> Build <code>formatByExample(collapseContexts(KG), IOE)</code>, where IOE (item-to-order example) = <code>splitByValue(collapseContexts(formatByExample(OIDflat, KG)), Value Change)</code>. Connect to <code>Item</code>.</li>
+      <li><strong>Item/ItemNo</strong> <code>formatByExample(removeContexts(ItemNo), KG)</code> → <code>collapseContexts</code> → <code>splitByValue</code> (Each Value) → <code>ItemNo</code>.</li>
+      <li><strong>Item/Material</strong> Same as ItemNo with <code>Material</code>.</li>
+      <li><strong>ScheduleLine node</strong> Connect KG directly to <code>ScheduleLine</code>.</li>
+      <li><strong>ScheduleLine fields</strong> <code>SchedLine</code> → <code>LineNo</code>, <code>DeliveryDate</code> → <code>DeliveryDate</code>, <code>Qty</code> → <code>Quantity</code>, all direct.</li>
+      <li><strong>Simulate</strong> with <code>wms-lines.xml</code>; open the queue display for <code>Order</code>, <code>Item</code>, <code>ScheduleLine</code>.
+        <div class="callout tip"><span class="c-title">What you should see</span>2 orders, 2 + 1 items, 2 + 1 + 3 schedule lines: identical to <code>orders-schedule.xml</code>.</div></li>
+      <li><strong>Save, deploy, call</strong> and compare the response with the original input (round trip).</li>
+    </ol>
+
+    <h4>Queue state, step by step (Lab B)</h4>
+    <table>
+      <thead><tr><th>Target</th><th>Step</th><th>Queue</th></tr></thead>
+      <tbody>
+        <tr><td>Order</td><td>1. <code>OrderID</code> (context Line)</td><td>[101] [101] [101] [102] [102] [102]</td></tr>
+        <tr><td>Order</td><td>2. <code>removeContexts</code></td><td>[101, 101, 101, 102, 102, 102]</td></tr>
+        <tr><td>Order</td><td>3. <code>splitByValue</code> Value Change</td><td>[101, 101, 101] [102, 102, 102]</td></tr>
+        <tr><td>Order</td><td>4. <code>collapseContexts</code></td><td>[101, 102] → 2 Orders under the one Orders root</td></tr>
+        <tr><td>Order/OrderID</td><td>5. <code>splitByValue</code> Each Value</td><td>[101] [102]</td></tr>
+        <tr><td>Customer</td><td>1. <code>removeContexts(Customer)</code></td><td>[500000 x6]</td></tr>
+        <tr><td>Customer</td><td>2. <code>formatByExample(..., OG)</code></td><td>[500000, 500000, 500000] [500000, 500000, 500000]</td></tr>
+        <tr><td>Customer</td><td>3. <code>collapseContexts</code></td><td>[500000, 500000]</td></tr>
+        <tr><td>Customer</td><td>4. <code>splitByValue</code> Each Value</td><td>[500000] [500000]</td></tr>
+        <tr><td>Item</td><td>1. <code>formatByExample(OIDflat, KG)</code></td><td>[101, 101] [101] [102, 102, 102]</td></tr>
+        <tr><td>Item</td><td>2. <code>collapseContexts</code></td><td>[101, 101, 102] (order of each item)</td></tr>
+        <tr><td>Item</td><td>3. <code>splitByValue</code> Value Change = IOE</td><td>[101, 101] [102]</td></tr>
+        <tr><td>Item</td><td>4. <code>collapseContexts(KG)</code></td><td>[101-10, 101-20, 102-10]</td></tr>
+        <tr><td>Item</td><td>5. <code>formatByExample(step 4, IOE)</code></td><td>[101-10, 101-20] [102-10] → 2 items in order 1, 1 in order 2</td></tr>
+        <tr><td>Item/ItemNo</td><td>1. <code>formatByExample(removeContexts(ItemNo), KG)</code></td><td>[10, 10] [20] [10, 10, 10]</td></tr>
+        <tr><td>Item/ItemNo</td><td>2. <code>collapseContexts</code></td><td>[10, 20, 10]</td></tr>
+        <tr><td>Item/ItemNo</td><td>3. <code>splitByValue</code> Each Value</td><td>[10] [20] [10]</td></tr>
+        <tr><td>ScheduleLine</td><td>KG</td><td>[x, x] [x] [x, x, x] → 2, 1, 3 schedule lines for the 3 items</td></tr>
+        <tr><td>LineNo</td><td>direct (context Line)</td><td>[1] [2] [1] [1] [2] [3]</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · call Lab B with the output of Lab A</span></div><pre><code>curl -s -X POST "$BASE/abc/mapping/group" \
+  -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -H "Content-Type: application/xml" \
+  --data-binary @wms-lines.xml -o roundtrip.xml
+diff &lt;(xmllint --format orders-schedule.xml) &lt;(xmllint --format roundtrip.xml) &amp;&amp; echo "Round trip identical"</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>"Round trip identical". If xmllint is not installed, compare the two files visually: same orders, items and schedule lines in the same order.</div>
+    <div class="callout warn"><span class="c-title">Why the concatenated item key</span>If order 101 ended with item 10 and order 102 started with item 10, <code>splitByValue</code> Value Change on ItemNo alone would merge them into one item across two orders. The key <code>OrderID-ItemNo</code> changes at every order boundary, so item groups never cross orders.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>Variation 1: a local queue simulator (Groovy, open source)</h3>
+    <p>The best way to build intuition is to compute queues yourself. This script models a queue as a list of contexts and implements the node functions used on this page. Run it with <code>groovy QueueSimulator.groovy</code>; it prints every queue of both labs, so you can check the tables above line by line.</p>
+    <div class="code"><div class="code-head"><span>Groovy · local/QueueSimulator.groovy</span></div><pre><code>// A queue is a List of contexts; a context is a List of String values.
+def show(String name, List q) {
+    println name.padRight(30) + q.collect { '[' + it.join(', ') + ']' }.join(' ')
+}
+List removeContexts(List q) { [q.flatten()] }
+List splitEach(List q) { q.flatten().collect { [it] } }
+List splitChange(List q) {
+    def out = []
+    q.each { ctx -&gt;
+        def cur = []
+        ctx.each { v -&gt;
+            if (cur &amp;&amp; cur[-1] != v) { out &lt;&lt; cur; cur = [] }
+            cur &lt;&lt; v
+        }
+        out &lt;&lt; cur
+    }
+    out
+}
+List collapseContexts(List q) { [q.collect { it ? it[0] : '' }] }
+List formatByExample(List values, List example) {
+    def flat = values.flatten()
+    assert flat.size() == example.flatten().size() : 'formatByExample: value counts differ'
+    def out = []
+    int i = 0
+    example.each { ctx -&gt; out &lt;&lt; flat.subList(i, i + ctx.size()); i += ctx.size() }
+    out
+}
+List useOneAsMany(List one, List many, List pattern) {
+    assert one.size() == many.size() : 'useOneAsMany: context counts of input 1 and 2 differ'
+    def repeated = []
+    one.eachWithIndex { ctx, i -&gt; many[i].size().times { repeated &lt;&lt; ctx[0] } }
+    formatByExample([repeated], pattern)
+}
+List concatQ(List a, List b, String d) {
+    [a, b].transpose().collect { pair -&gt; [pair[0], pair[1]].transpose().collect { it[0] + d + it[1] } }
+}
+List indexQ(List q, int start, int inc) {
+    int n = start - inc
+    q.collect { ctx -&gt; ctx.collect { n += inc; String.valueOf(n) } }
+}
+
+// ---------- Lab A: flatten ----------
+def ItemNo        = [['10'], ['20'], ['10']]
+def OrderID       = [['4500000101'], ['4500000102']]
+def LineNoByItem  = [['1', '2'], ['1'], ['1', '2', '3']]
+def LineNoByOrder = [['1', '2', '1'], ['1', '2', '3']]
+def LineNo        = [['1'], ['2'], ['1'], ['1'], ['2'], ['3']]
+show('A Line node', removeContexts(LineNoByItem))
+show('A ItemNo', useOneAsMany(ItemNo, LineNoByItem, LineNo))
+show('A OrderID', useOneAsMany(OrderID, LineNoByOrder, LineNo))
+show('A SeqNo', splitEach(indexQ(removeContexts(LineNo), 1, 1)))
+
+// ---------- Lab B: group ----------
+def fOrder = [['4500000101'], ['4500000101'], ['4500000101'], ['4500000102'], ['4500000102'], ['4500000102']]
+def fItem  = [['10'], ['10'], ['20'], ['10'], ['10'], ['10']]
+def OIDflat = removeContexts(fOrder)
+def OG  = splitChange(OIDflat)
+def KG  = splitChange(removeContexts(concatQ(fOrder, fItem, '-')))
+def IOE = splitChange(collapseContexts(formatByExample(OIDflat, KG)))
+show('B OG', OG)
+show('B Order node', collapseContexts(OG))
+show('B Order/OrderID', splitEach(collapseContexts(OG)))
+show('B KG', KG)
+show('B IOE', IOE)
+show('B Item node', formatByExample(collapseContexts(KG), IOE))
+show('B Item/ItemNo', splitEach(collapseContexts(formatByExample(removeContexts(fItem), KG))))</code></pre></div>
+    <div class="code"><div class="code-head"><span>Text · expected console output</span></div><pre><code>A Line node                   [1, 2, 1, 1, 2, 3]
+A ItemNo                      [10] [10] [20] [10] [10] [10]
+A OrderID                     [4500000101] [4500000101] [4500000101] [4500000102] [4500000102] [4500000102]
+A SeqNo                       [1] [2] [3] [4] [5] [6]
+B OG                          [4500000101, 4500000101, 4500000101] [4500000102, 4500000102, 4500000102]
+B Order node                  [4500000101, 4500000102]
+B Order/OrderID               [4500000101] [4500000102]
+B KG                          [4500000101-10, 4500000101-10] [4500000101-20] [4500000102-10, 4500000102-10, 4500000102-10]
+B IOE                         [4500000101, 4500000101] [4500000102]
+B Item node                   [4500000101-10, 4500000101-20] [4500000102-10]
+B Item/ItemNo                 [10] [20] [10]</code></pre></div>
+    <table>
+      <thead><tr><th>Simulator function</th><th>Models</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td><code>removeContexts</code></td><td>Node function of the same name</td><td>One context with all values</td></tr>
+        <tr><td><code>splitEach</code>, <code>splitChange</code></td><td><code>splitByValue</code> Each Value / Value Change</td><td>Value Change compares neighbours inside each context</td></tr>
+        <tr><td><code>collapseContexts</code></td><td>Same name</td><td>Empty context becomes ""</td></tr>
+        <tr><td><code>formatByExample</code>, <code>useOneAsMany</code></td><td>Same names</td><td>Asserts reproduce the "counts must match" rules</td></tr>
+        <tr><td><code>concatQ</code>, <code>indexQ</code></td><td><code>concat</code>, <code>index</code> (no reset)</td><td>Value by value, keeping the pattern</td></tr>
+      </tbody>
+    </table>
+    <p>The simulator teaches the model; the CPI runtime remains the reference. If a result in CPI differs, trust Display Queue and adjust your understanding.</p>
+
+    <h3>Variation 2: optional fields and mapWithDefault before removeContexts</h3>
+    <p>Suppose <code>DeliveryDate</code> is optional and missing on the second schedule line of item 10.</p>
+    <table>
+      <thead><tr><th>Chain</th><th>Queue</th><th>Effect on 6 lines</th></tr></thead>
+      <tbody>
+        <tr><td><code>DeliveryDate</code> (default context)</td><td>[12-10] [ ] [12-10] [12-15] [12-22] [01-05]</td><td>Direct mapping is fine: line 2 simply has no date</td></tr>
+        <tr><td><code>removeContexts(DeliveryDate)</code></td><td>[12-10, 12-10, 12-15, 12-22, 01-05]</td><td>Only 5 values: everything after line 1 shifts by one. Wrong</td></tr>
+        <tr><td><code>removeContexts(mapWithDefault(DeliveryDate, "9999-12-31"))</code></td><td>[12-10, 9999-12-31, 12-10, 12-15, 12-22, 01-05]</td><td>6 values, aligned</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Variation 3: createIf and exists for an optional node</h3>
+    <p>Add an optional source element <code>DeliveryBlock</code> under Order and a target node <code>Block</code> (0..1) under each warehouse order header. Map <code>Block</code> ← <code>createIf(exists(DeliveryBlock))</code> and <code>Block/Reason</code> ← <code>DeliveryBlock</code>.</p>
+    <table>
+      <thead><tr><th>Step</th><th>Order 101 (has block 01)</th><th>Order 102 (no block)</th></tr></thead>
+      <tbody>
+        <tr><td><code>DeliveryBlock</code> (context Order)</td><td>[01]</td><td>[ ]</td></tr>
+        <tr><td><code>exists</code></td><td>[true]</td><td>[false]</td></tr>
+        <tr><td><code>createIf</code></td><td>[node]</td><td>[SUPPRESS]</td></tr>
+        <tr><td>Result</td><td>&lt;Block&gt;&lt;Reason&gt;01&lt;/Reason&gt;&lt;/Block&gt;</td><td>no Block element</td></tr>
+      </tbody>
+    </table>
+    <p>Note: mapping <code>DeliveryBlock</code> directly to the <code>Block</code> node would also work here because the empty context creates no node. <code>createIf</code> shines when the condition is not simple existence, for example <code>createIf(greater(Quantity, constant "0"))</code>. When you suppress nodes, verify with Display Queue that their child fields stay aligned.</p>
+
+    <h3>Variation 4: sort and sortByKey</h3>
+    <p>The warehouse wants schedule lines of each item ordered by delivery date, latest first, and the source may be unsorted (item 10 of order 102 arrives as dates 12-22, 12-15, 01-05).</p>
+    <table>
+      <thead><tr><th>Chain</th><th>Queue (context Item)</th></tr></thead>
+      <tbody>
+        <tr><td><code>DeliveryDate</code> with context Item</td><td>[2026-12-22, 2026-12-15, 2027-01-05]</td></tr>
+        <tr><td><code>sort</code> descending, lexicographic</td><td>[2027-01-05, 2026-12-22, 2026-12-15] (ISO dates sort correctly as text)</td></tr>
+        <tr><td><code>LineNo</code> with context Item</td><td>[2, 1, 3]</td></tr>
+        <tr><td><code>sortByKey(DeliveryDate, LineNo)</code> descending</td><td>[3, 2, 1]</td></tr>
+        <tr><td><code>sortByKey(DeliveryDate, Quantity)</code> descending</td><td>[20, 30, 50]</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Sorting is per field</span>Every target field needs its own <code>sortByKey</code> with the same key. Forget one and that field stays in the old order while the others move. For large or multi-key sorts, sort before the mapping (XSLT <code>xsl:sort</code> or Groovy) instead.</div>
+
+    <h3>Variation 5: copyValue, replaceValue, header values on every line</h3>
+    <table>
+      <thead><tr><th>Need</th><th>Chain</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td>First material of an order into a header field <code>MainMaterial</code></td><td><code>copyValue(Material, 0)</code> with Material context Order (or the first value of <code>collapseContexts</code>)</td><td>Order 101: FG100</td></tr>
+        <tr><td>Constant record type <code>D</code> on every line</td><td><code>replaceValue(Quantity, "D")</code>: Quantity already has one context per line, and replaceValue keeps that pattern</td><td>[D] [D] [D] [D] [D] [D]</td></tr>
+        <tr><td>BatchID header on every line</td><td><code>useOneAsMany(getHeader BatchID, removeContexts(LineNo), LineNo)</code></td><td>[B20261202] x 6 contexts</td></tr>
+      </tbody>
+    </table>
+    <p>The last row works because the header gives one value in one context, and <code>removeContexts(LineNo)</code> gives one context with 6 values: context counts match (1 and 1), value counts of inputs 2 and 3 match (6 and 6).</p>
+
+    <h3>Variation 6: custom function with Output (distinct values per context)</h3>
+    <p>When standard chains get long, a small all-values custom function can replace them. This one removes consecutive duplicates.</p>
+    <div class="code"><div class="code-head"><span>Groovy · custom function in mapping script ABC_NodeUtils.groovy</span></div><pre><code>import com.sap.it.api.mapping.*
+
+/* Outputs each value once per run of equal neighbours: [A, A, B, A] gives [A, B, A] */
+def void distinctConsecutive(String[] values, Output output, MappingContext context) {
+    String previous = null
+    for (String v : values) {
+        if (previous == null || v != previous) {
+            output.addValue(v)
+        }
+        previous = v
+    }
+}</code></pre></div>
+    <p>Whether such a function receives the values of one context or the whole queue depends on how the runtime invokes it in your release; check with Display Queue. Use <code>output.addContextChange()</code> to insert cuts yourself and <code>output.addSuppress()</code> to emit SUPPRESS.</p>
+
+    <h3>Variation 7: the same flatten and group in Groovy (script step)</h3>
+    <div class="code"><div class="code-head"><span>Groovy · script/FlattenScheduleLines.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.xml.*
+
+def Message processData(Message message) {
+    def orders = new XmlSlurper().parse(message.getBody(java.io.Reader))
+    def writer = new StringWriter()
+    def xml = new MarkupBuilder(writer)
+    int seq = 0
+    xml.WarehouseLines {
+        orders.Order.each { o -&gt;
+            o.Item.each { i -&gt;
+                i.ScheduleLine.each { s -&gt;
+                    Line {
+                        SeqNo(++seq)
+                        OrderID(o.OrderID.text())
+                        Customer(o.Customer.text())
+                        Country(o.Country.text())
+                        ItemNo(i.ItemNo.text())
+                        Material(i.Material.text())
+                        SchedLine(s.LineNo.text())
+                        DeliveryDate(s.DeliveryDate.text())
+                        Qty(s.Quantity.text())
+                    }
+                }
+            }
+        }
+    }
+    message.setBody(writer.toString())
+    return message
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · script/GroupLines.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.xml.*
+
+def Message processData(Message message) {
+    def lines = new XmlSlurper().parse(message.getBody(java.io.Reader))
+    def writer = new StringWriter()
+    def xml = new MarkupBuilder(writer)
+    xml.Orders {
+        lines.Line.groupBy { it.OrderID.text() }.each { oid, oLines -&gt;
+            Order {
+                OrderID(oid)
+                Customer(oLines[0].Customer.text())
+                Country(oLines[0].Country.text())
+                oLines.groupBy { it.ItemNo.text() }.each { ino, iLines -&gt;
+                    Item {
+                        ItemNo(ino)
+                        Material(iLines[0].Material.text())
+                        iLines.each { l -&gt;
+                            ScheduleLine {
+                                LineNo(l.SchedLine.text())
+                                DeliveryDate(l.DeliveryDate.text())
+                                Quantity(l.Qty.text())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    message.setBody(writer.toString())
+    return message
+}</code></pre></div>
+    <p><code>import groovy.xml.*</code> resolves <code>XmlSlurper</code> on both older (2.4, where it lives in <code>groovy.util</code> and is imported by default) and newer Groovy runtimes. <code>groupBy</code> keeps the first-seen order and does not need sorted input, unlike <code>splitByValue</code> Value Change.</p>
+
+    <h3>Variation 8: XSLT 2.0 with Saxon-HE</h3>
+    <div class="code"><div class="code-head"><span>XSLT 2.0 · group.xsl (run: java -jar saxon-he.jar -s:wms-lines.xml -xsl:group.xsl)</span></div><pre><code>&lt;xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"&gt;
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+  &lt;xsl:template match="/WarehouseLines"&gt;
+    &lt;Orders&gt;
+      &lt;xsl:for-each-group select="Line" group-by="OrderID"&gt;
+        &lt;Order&gt;
+          &lt;OrderID&gt;&lt;xsl:value-of select="current-grouping-key()"/&gt;&lt;/OrderID&gt;
+          &lt;Customer&gt;&lt;xsl:value-of select="Customer"/&gt;&lt;/Customer&gt;
+          &lt;Country&gt;&lt;xsl:value-of select="Country"/&gt;&lt;/Country&gt;
+          &lt;xsl:for-each-group select="current-group()" group-by="ItemNo"&gt;
+            &lt;Item&gt;
+              &lt;ItemNo&gt;&lt;xsl:value-of select="current-grouping-key()"/&gt;&lt;/ItemNo&gt;
+              &lt;Material&gt;&lt;xsl:value-of select="Material"/&gt;&lt;/Material&gt;
+              &lt;xsl:for-each select="current-group()"&gt;
+                &lt;ScheduleLine&gt;
+                  &lt;LineNo&gt;&lt;xsl:value-of select="SchedLine"/&gt;&lt;/LineNo&gt;
+                  &lt;DeliveryDate&gt;&lt;xsl:value-of select="DeliveryDate"/&gt;&lt;/DeliveryDate&gt;
+                  &lt;Quantity&gt;&lt;xsl:value-of select="Qty"/&gt;&lt;/Quantity&gt;
+                &lt;/ScheduleLine&gt;
+              &lt;/xsl:for-each&gt;
+            &lt;/Item&gt;
+          &lt;/xsl:for-each-group&gt;
+        &lt;/Order&gt;
+      &lt;/xsl:for-each-group&gt;
+    &lt;/Orders&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XSLT 2.0 · flatten.xsl</span></div><pre><code>&lt;xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"&gt;
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+  &lt;xsl:template match="/Orders"&gt;
+    &lt;WarehouseLines&gt;
+      &lt;xsl:for-each select="Order/Item/ScheduleLine"&gt;
+        &lt;Line&gt;
+          &lt;SeqNo&gt;&lt;xsl:value-of select="position()"/&gt;&lt;/SeqNo&gt;
+          &lt;OrderID&gt;&lt;xsl:value-of select="../../OrderID"/&gt;&lt;/OrderID&gt;
+          &lt;Customer&gt;&lt;xsl:value-of select="../../Customer"/&gt;&lt;/Customer&gt;
+          &lt;Country&gt;&lt;xsl:value-of select="../../Country"/&gt;&lt;/Country&gt;
+          &lt;ItemNo&gt;&lt;xsl:value-of select="../ItemNo"/&gt;&lt;/ItemNo&gt;
+          &lt;Material&gt;&lt;xsl:value-of select="../Material"/&gt;&lt;/Material&gt;
+          &lt;SchedLine&gt;&lt;xsl:value-of select="LineNo"/&gt;&lt;/SchedLine&gt;
+          &lt;DeliveryDate&gt;&lt;xsl:value-of select="DeliveryDate"/&gt;&lt;/DeliveryDate&gt;
+          &lt;Qty&gt;&lt;xsl:value-of select="Quantity"/&gt;&lt;/Qty&gt;
+        &lt;/Line&gt;
+      &lt;/xsl:for-each&gt;
+    &lt;/WarehouseLines&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <p>Compare the effort: the parent axis <code>../../OrderID</code> does in one expression what <code>useOneAsMany</code> does with three inputs. That is why many teams switch to XSLT (<a href="19-dynamic-mapping-xslt-basics.html">Topic 19</a>, <a href="20-xslt-advanced.html">Topic 20</a>) for heavy regrouping while keeping graphical mappings for field-level work.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>ABC's warehouse partner (SFTP <code>sftp.abc-warehouse.example.com</code>, folder <code>/inbound/orders</code>) receives pick lines: one line per schedule line, each line self-contained, numbered 1 to n per file, and lines with quantity 0 (cancelled schedule lines) must not be sent. Every evening the warehouse sends confirmations as flat lines; ABC needs them grouped per order and item to post goods issues in S/4HANA.</p>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant S4 as "S4D"
+  participant OUT as "ABC_S4_to_WMS_ScheduleLines"
+  participant SFTP as "Warehouse SFTP"
+  participant IN as "ABC_WMS_to_S4_GroupLines"
+  S4->>OUT: "Orders with items and schedule lines"
+  OUT->>OUT: "MM flatten: removeContexts, useOneAsMany, index"
+  OUT->>SFTP: "Flat pick lines file"
+  SFTP->>IN: "Confirmation lines, polled nightly"
+  IN->>IN: "Sort by order and item, then MM group"
+  IN->>S4: "Grouped confirmations"
+</pre>
+      <div class="diagram-caption">Figure: Outbound flattening and inbound grouping around the warehouse partner.</div>
+    </div>
+
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Outbound flatten</td><td>Graphical mapping with useOneAsMany</td><td>Simple, readable, supportable by the AMS team</td></tr>
+        <tr><td>Skip quantity 0</td><td>Remove the lines before mapping (Filter step or a pre-mapping XSLT), not with createIf</td><td>Keeps all mapping queues aligned; the mapping stays simple</td></tr>
+        <tr><td>Line numbers</td><td><code>index</code> on removeContexts + splitByValue each value</td><td>Continuous numbering across orders as the partner requires</td></tr>
+        <tr><td>Inbound sort</td><td>Sort in an XSLT step before the mapping</td><td>splitByValue Value Change needs sorted input; the partner does not guarantee order</td></tr>
+        <tr><td>Inbound group</td><td>Graphical mapping with concatenated keys (or XSLT for-each-group)</td><td>Concatenated key prevents cross-order merges</td></tr>
+        <tr><td>Large files</td><td>Split by order on the inbound side when files exceed agreed size</td><td>Mapping memory grows with queue size</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build summary</h3>
+    <ol>
+      <li>Lab A mapping plus a small XSLT step before it that copies everything except <code>ScheduleLine[Quantity = '0']</code> (identity template plus one empty template for those schedule lines).</li>
+      <li>SFTP receiver to <code>/inbound/orders</code> with file name <code>ABC_PICK_${date:now:yyyyMMddHHmmss}.xml</code> (<a href="29-mail-sftp-compression.html">Topic 29</a>).</li>
+      <li>Inbound: SFTP sender, XSLT sort by <code>OrderID</code> then <code>ItemNo</code> then <code>SchedLine</code>, Lab B mapping, then the S/4HANA call (<a href="32-s4hana-odata-adapter.html">Topic 32</a>).</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XSLT 2.0 · sort-lines.xsl (inbound pre-sort)</span></div><pre><code>&lt;xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"&gt;
+  &lt;xsl:template match="/WarehouseLines"&gt;
+    &lt;WarehouseLines&gt;
+      &lt;xsl:perform-sort select="Line"&gt;
+        &lt;xsl:sort select="OrderID"/&gt;
+        &lt;xsl:sort select="ItemNo" data-type="number"/&gt;
+        &lt;xsl:sort select="SchedLine" data-type="number"/&gt;
+      &lt;/xsl:perform-sort&gt;
+    &lt;/WarehouseLines&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+
+    <h3>Test data in, result out</h3>
+    <table>
+      <thead><tr><th>Input</th><th>Expected output</th></tr></thead>
+      <tbody>
+        <tr><td>2 orders, 3 items, 6 schedule lines</td><td>6 pick lines numbered 1 to 6</td></tr>
+        <tr><td>Same, with schedule line 2 of item 10 (order 101) at quantity 0</td><td>5 pick lines numbered 1 to 5</td></tr>
+        <tr><td>6 confirmation lines in random order</td><td>After sort and group: 2 orders, 3 items, 6 schedule lines in order</td></tr>
+        <tr><td>Confirmations for order 101 only</td><td>1 order with 2 items</td></tr>
+      </tbody>
+    </table>
+
+    <h3>How it is monitored in production</h3>
+    <ul>
+      <li>Custom header <code>SAP_ApplicationID</code> = file name, searchable in Monitor (<a href="08-monitoring-debugging.html">Topic 8</a>).</li>
+      <li>A count check: number of input schedule lines with quantity greater than 0 equals the number of output lines (logged as properties in the MPL).</li>
+      <li>Mapping failures alert <code>integration-support@abc-manufacturing.example.com</code>.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>How to test</h3>
+    <ol>
+      <li><strong>Draw first</strong>: write the expected queue of every target node on paper (or run the simulator).</li>
+      <li><strong>Simulate</strong> in the mapping editor and open the queue display on each node mapping and on every intermediate function. Compare with your drawing.</li>
+      <li><strong>Edge-case payloads</strong>: one order with one item and one schedule line, an item with many schedule lines, two consecutive orders with the same item number, an optional field missing in the middle.</li>
+      <li><strong>End to end</strong>: POST to <code>/http/abc/mapping/flatten</code> and <code>/http/abc/mapping/group</code> with <code>Content-Type: application/xml</code> and basic auth or bearer token; turn on Trace to see the payload after the mapping step.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · edge case: same ItemNo in consecutive orders</span></div><pre><code>cat &gt; lines-edge.xml &lt;&lt;'XML'
+&lt;WarehouseLines&gt;
+  &lt;Line&gt;&lt;SeqNo&gt;1&lt;/SeqNo&gt;&lt;OrderID&gt;4500000105&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;US&lt;/Country&gt;&lt;ItemNo&gt;10&lt;/ItemNo&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;SchedLine&gt;1&lt;/SchedLine&gt;&lt;DeliveryDate&gt;2026-12-11&lt;/DeliveryDate&gt;&lt;Qty&gt;4&lt;/Qty&gt;&lt;/Line&gt;
+  &lt;Line&gt;&lt;SeqNo&gt;2&lt;/SeqNo&gt;&lt;OrderID&gt;4500000106&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;ItemNo&gt;10&lt;/ItemNo&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;SchedLine&gt;1&lt;/SchedLine&gt;&lt;DeliveryDate&gt;2026-12-12&lt;/DeliveryDate&gt;&lt;Qty&gt;6&lt;/Qty&gt;&lt;/Line&gt;
+&lt;/WarehouseLines&gt;
+XML
+curl -s -X POST "$BASE/abc/mapping/group" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -H "Content-Type: application/xml" --data-binary @lines-edge.xml</code></pre></div>
+    <p>Expected: two orders, each with one item 10 and one schedule line. With ItemNo alone as the item key, Display Queue would show KG = [10, 10] (one item spanning both orders) and the mapping would produce wrong structure or fail; with the concatenated key it is [105-10] [106-10].</p>
+
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1. Flatten happy path</td><td><code>orders-schedule.xml</code></td><td>6 lines as in ch4</td><td>Response, count Line elements</td></tr>
+        <tr><td>2. Single order, single line</td><td>1 order, 1 item, 1 schedule line</td><td>1 line, SeqNo 1</td><td>Response</td></tr>
+        <tr><td>3. Group round trip</td><td>Output of test 1</td><td>Identical to <code>orders-schedule.xml</code></td><td><code>diff</code> after <code>xmllint --format</code></td></tr>
+        <tr><td>4. Same item number in consecutive orders</td><td><code>lines-edge.xml</code></td><td>2 orders, 1 item each</td><td>Response and queue display on Item</td></tr>
+        <tr><td>5. Unsorted confirmations without pre-sort</td><td>Lines shuffled</td><td>Wrong grouping (more orders than expected): proves the sort is required</td><td>Count Order elements</td></tr>
+        <tr><td>6. Optional DeliveryDate missing</td><td>Remove one DeliveryDate</td><td>Flatten: that line has no date, others correct</td><td>Response</td></tr>
+        <tr><td>7. Empty order list</td><td><code>&lt;Orders/&gt;</code> (if the XSD allowed it) or no Order</td><td>Empty <code>WarehouseLines</code> (Line is 0..n) or a validation error, depending on your XSD</td><td>Response / MPL</td></tr>
+        <tr><td>8. Negative: useOneAsMany misconfigured</td><td>Input 2 left in default context</td><td>Error or wrong repetition</td><td>Simulation error text / queue display</td></tr>
+      </tbody>
+    </table>
+    <h3>What to check in Monitor</h3>
+    <ul>
+      <li><span class="path">Monitor → Monitor Message Processing</span>: status and error text of mapping exceptions.</li>
+      <li>Trace: body before and after the Message Mapping step.</li>
+      <li><span class="path">Monitor → Manage Integration Content</span>: both iFlows Started.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h4>Problem 1: only the first group of lines appears</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>2 Line elements instead of 6</td><td>Simulation / response</td><td>Repeating node mapped from a source node with several contexts; the single target parent consumes only context 1</td><td>Add <code>removeContexts</code> (or change the source node's context to the root)</td><td>Check the node queue first: one context per target parent occurrence</td></tr></tbody>
+    </table>
+
+    <h4>Problem 2: header value only in the first lines, mapping fails</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>OrderID present in lines 1 and 2 only; mapping error saying a target element cannot be produced (exact text may differ by release)</td><td>Simulation / MPL</td><td>Header field mapped directly to a line-level field: 2 contexts for 6 lines</td><td><code>useOneAsMany</code> with correct inputs</td><td>Count contexts: value queue contexts must equal target occurrences</td></tr></tbody>
+    </table>
+
+    <h4>Problem 3: useOneAsMany errors or repeats wrongly</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Simulation error about too few or too many values, or values shifted</td><td>Simulation</td><td>Input 2 left in default context (6 contexts vs 2 in input 1), or input 3 has a different number of values than input 2</td><td>Input 2: same field as input 3 but context at the level of input 1</td><td>Use the checklist table in ch3</td></tr></tbody>
+    </table>
+
+    <h4>Problem 4: orders merged or split wrongly when grouping</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Too many orders (same OrderID appears twice) or items spanning orders</td><td>Response</td><td>Input not sorted (Value Change compares neighbours only), or a non-unique key such as ItemNo or Customer used for splitting</td><td>Sort before the mapping; split on OrderID or a concatenated key; derive other fields with <code>formatByExample</code></td><td>Test with shuffled input and repeated item numbers</td></tr></tbody>
+    </table>
+
+    <h4>Problem 5: values shifted after removeContexts</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Dates or remarks appear on the wrong line from some point on</td><td>Response</td><td>Optional field with empty contexts; removeContexts drops them, so the queue has fewer values than lines</td><td><code>mapWithDefault</code> before <code>removeContexts</code></td><td>Always test with optional fields missing in the middle</td></tr></tbody>
+    </table>
+
+    <h4>Problem 6: sum or count wrong only for multi-item orders</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Total equals first item; count = 1</td><td>Response</td><td>Statistic function in the default (too low) context</td><td>Change the source context to the level of the result</td><td>Display Queue on Statistic outputs</td></tr></tbody>
+    </table>
+
+    <h4>Problem 7: formatByExample fails</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Error or truncated output in simulation</td><td>Simulation</td><td>Inputs have different numbers of values (for example an optional field)</td><td>Fill gaps with <code>mapWithDefault</code>; use an example queue derived from the same level</td><td>Display both input queues before connecting</td></tr></tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Wrong structure or mapping error"] --> B{"Wrong number of target nodes?"}
+  B -->|"too few"| C["Node queue has many contexts: removeContexts or change context"]
+  B -->|"too many"| D["Group key not unique or input unsorted: sort, concatenated key"]
+  B -->|"no"| E{"Field empty in later occurrences?"}
+  E -->|"yes"| F["Too few contexts: useOneAsMany or formatByExample"]
+  E -->|"no"| G{"Values on wrong line?"}
+  G -->|"yes"| H["Empty contexts lost: mapWithDefault before removeContexts"]
+  G -->|"no"| I{"Aggregate wrong?"}
+  I -->|"yes"| J["Statistic in wrong context"]
+  I -->|"no"| K["Display Queue on every function in the chain"]
+</pre>
+      <div class="diagram-caption">Figure: Decision tree for queue and context problems.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>Think in queues, not in fields.</strong> Seniors draw the queue of the target node first, then the queue each field must deliver, then the chain. Clicking until it works produces mappings that break on the first unusual payload.</li>
+      <li><strong>Prefer changing the context over removeContexts</strong> when you need a specific level; removeContexts removes everything and hides the intent.</li>
+      <li><strong>Graphical vs XSLT vs Groovy.</strong> Graphical mappings are great for field-level work and simple flattening, supportable by most teams. Two-level regrouping with sorting is clearer in XSLT <code>for-each-group</code> or Groovy <code>groupBy</code>. Pick the tool the support team can maintain and document the choice.</li>
+      <li><strong>Pre-process to simplify.</strong> Filtering (zero quantities), sorting and splitting before the mapping keeps queues aligned and mappings simple.</li>
+      <li><strong>Memory.</strong> Each removeContexts or long chain holds queues in memory. On files with hundreds of thousands of lines, split first (<a href="12-splitters.html">Topic 12</a>) and map per order.</li>
+      <li><strong>Mapping reuse.</strong> Complex chains repeated for ten fields are fragile. Consider a single custom function, or restructure the source with XSLT first, so each field mapping is short.</li>
+      <li><strong>PI/PO migration.</strong> Node function semantics carry over from PI. When migrating, re-test edge cases: differences usually come from custom functions using PI-specific APIs (for example <code>ResultList</code>, <code>Container</code>) which must be rewritten for the CPI <code>Output</code> and <code>MappingContext</code> API.</li>
+    </ul>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Draw or simulate queues before building</td><td>Add removeContexts until the output "looks right"</td></tr>
+        <tr><td>Use useOneAsMany for header data on every line</td><td>Map header fields directly to line fields</td></tr>
+        <tr><td>Sort before grouping with Value Change</td><td>Assume partners send sorted data</td></tr>
+        <tr><td>Use concatenated keys for multi-level groups</td><td>Group items by ItemNo alone</td></tr>
+        <tr><td><code>mapWithDefault</code> before removeContexts on optional fields</td><td>removeContexts on optional fields</td></tr>
+        <tr><td>Derive dependent fields with formatByExample from the key grouping</td><td>splitByValue on non-key fields such as Customer</td></tr>
+        <tr><td>Test with 1, many, and repeated-key payloads</td><td>Test with the one sample from the specification</td></tr>
+        <tr><td>Switch to XSLT for heavy regrouping</td><td>Build 15-box chains nobody can support</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story: the customer that ate an order</span>A grouping mapping split orders with <code>splitByValue</code> Value Change on OrderID, but derived the Customer field by splitting the Customer queue the same way. Two consecutive orders from the same customer produced one Customer context for two orders, and the second order got no customer, failing a mandatory check in S/4HANA every Monday (the day a big customer ordered twice). The fix was <code>formatByExample</code> with the OrderID grouping as example.</div>
+    <div class="callout warn"><span class="c-title">War story: the shifted delivery dates</span>Delivery dates appeared one line too early from the first line without a date onwards. <code>removeContexts</code> on an optional field had dropped the empty context. The warehouse shipped goods a week early for two days before anyone noticed. Since then the team's checklist says: optional field plus removeContexts means mapWithDefault first.</div>
+    <div class="callout warn"><span class="c-title">War story: the sorted test file</span>All tests used files exported from the partner's test system, which happened to be sorted. Production files came from a different job, unsorted, and the grouping produced the same order three times. A pre-sort XSLT and a "shuffled input" test case are now standard for every grouping interface.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is a context in message mapping?</summary><div class="answer"><p>A section of a field's queue that belongs to one occurrence of its context parent (by default its direct parent). Context changes separate the sections.</p></div></details>
+    <details class="qa"><summary>Q2. What does removeContexts do?</summary><div class="answer"><p>Removes all context changes so that all values are in one context. Empty contexts disappear.</p></div></details>
+    <details class="qa"><summary>Q3. What are the three modes of splitByValue?</summary><div class="answer"><p>Each Value (context change after every value), Value Change (when the value differs from the previous one), Empty Value (at empty values).</p></div></details>
+    <details class="qa"><summary>Q4. What does collapseContexts return?</summary><div class="answer"><p>One context containing the first value of each input context; empty contexts become empty strings.</p></div></details>
+    <details class="qa"><summary>Q5. What does mapWithDefault do?</summary><div class="answer"><p>Replaces empty contexts (missing values) with a default value, keeping the context pattern.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. Put the order number on every schedule line of a flat target. Exact inputs?</summary><div class="answer"><p><code>useOneAsMany</code>: input 1 OrderID (context Order, one value per order); input 2 a schedule-line field with context Order (values per order); input 3 the same schedule-line field in its default context (one value per line). Result: OrderID repeated once per schedule line, one per context.</p></div></details>
+    <details class="qa"><summary>Q7. A flat file must become orders with items. How do you create the Order nodes?</summary><div class="answer"><p><code>removeContexts(OrderID)</code> → <code>splitByValue</code> Value Change → <code>collapseContexts</code> → Order node. Input must be sorted by OrderID. The OrderID field under Order then needs the same chain plus <code>splitByValue</code> Each Value.</p></div></details>
+    <details class="qa"><summary>Q8. How do you get Customer per order when grouping?</summary><div class="answer"><p><code>formatByExample(removeContexts(Customer), OrderID grouped by value change)</code> → <code>collapseContexts</code> → <code>splitByValue</code> Each Value. Never split Customer by its own value changes.</p></div></details>
+    <details class="qa"><summary>Q9. Number the target lines 1 to n across the whole message.</summary><div class="answer"><p><code>index</code> (start 1, increment 1, no reset) on a line-level field after <code>removeContexts</code>, then <code>splitByValue</code> Each Value so each line gets one value.</p></div></details>
+    <details class="qa"><summary>Q10. Create a target node only if quantity is greater than zero.</summary><div class="answer"><p><code>createIf(greater(Quantity, constant "0"))</code> on the node; verify child queues stay aligned with Display Queue, or filter zero lines before the mapping, which is often simpler.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. Only 2 of 6 lines are created. Cause?</summary><div class="answer"><p>The target node is fed from a queue with several contexts while its parent occurs once; only the first context is used. Add removeContexts or change the context.</p></div></details>
+    <details class="qa"><summary>Q12. Dates are shifted by one line from line 3 on. Cause?</summary><div class="answer"><p>An optional date was missing on line 3 and removeContexts dropped the empty context. Use mapWithDefault before removeContexts.</p></div></details>
+    <details class="qa"><summary>Q13. The same order appears twice in the grouped output. Cause?</summary><div class="answer"><p>Input not sorted by OrderID; Value Change compares only neighbours. Sort before the mapping.</p></div></details>
+
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. Graphical mapping, XSLT or Groovy for a three-level regrouping with sorting?</summary><div class="answer"><p>Usually XSLT 2.0 (<code>for-each-group</code>, <code>xsl:sort</code>) or Groovy <code>groupBy</code>: shorter and clearer. Graphical mapping is possible (concatenated keys, formatByExample) but long chains are fragile. Consider team skills and support model.</p></div></details>
+    <details class="qa"><summary>Q15. How do you keep complex graphical mappings supportable?</summary><div class="answer"><p>Pre-process (filter, sort, split) before mapping, prefer context changes over removeContexts, use small tested custom functions for repeated logic, document queue designs for key nodes, and include edge-case test payloads with the iFlow.</p></div></details>
+
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw the queues to flatten Order/Item into a line list with OrderID on every line, for 2 orders with 2 and 1 items.</summary><div class="answer"><p>Line node: Item (context Order) [I, I] [I] → removeContexts [I, I, I]. ItemNo direct: [10] [20] [10]. OrderID: useOneAsMany(OrderID [101] [102], ItemNo with context Order [10, 20] [10], ItemNo default [10] [20] [10]) → [101] [101] [102].</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">R-S-C-U-F</div>
+      <p><strong>"Remove, Split, Collapse, Use-one, Format"</strong>: the five node functions that solve almost every hierarchy problem. Flatten = Remove + Use-one. Group = Split + Collapse + Format.</p>
+      <p><strong>One-line trick:</strong> count carriages: the number of contexts reaching a target must equal the number of target occurrences you want.</p>
+      <p><strong>Real-life analogy:</strong> a train of passengers (values) in carriages (contexts). Uncouple everything (removeContexts), couple at every new family name (splitByValue value change), keep only the first passenger per carriage (collapseContexts), give every passenger a copy of the family's ticket (useOneAsMany), seat passengers like another train (formatByExample).</p>
+      <div class="flow-line"><span>Draw target queue</span><i>→</i><span>Pick source and context</span><i>→</i><span>Add node functions</span><i>→</i><span>Display Queue</span><i>→</i><span>Edge-case test</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Remember</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Default context</td><td>Direct parent of the field</td></tr>
+        <tr><td>Node under single parent</td><td>Needs one context with n values</td></tr>
+        <tr><td>Field under repeating node</td><td>Needs n contexts with one value each</td></tr>
+        <tr><td>useOneAsMany rules</td><td>1: one value per context; contexts(1) = contexts(2); values(2) = values(3)</td></tr>
+        <tr><td>formatByExample rule</td><td>Same number of values in both inputs</td></tr>
+        <tr><td>Value Change needs</td><td>Sorted input</td></tr>
+        <tr><td>collapseContexts output</td><td>One context, first value of each, empty as ""</td></tr>
+        <tr><td>Optional + removeContexts</td><td>mapWithDefault first</td></tr>
+        <tr><td>Statistic functions</td><td>Per context: set context to result level</td></tr>
+        <tr><td>Group key for items</td><td>OrderID-ItemNo</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Node Functions, Queues and Contexts: 3-minute revision</span><span>Topic 18</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Every field is a queue cut into contexts by its parent; targets consume one context per occurrence; node functions reshape queues.</td></tr>
+          <tr><td>Why it exists</td><td>Source and target hierarchies differ: flattening and grouping need control over contexts.</td></tr>
+          <tr><td>Key settings</td><td>Source field context; splitByValue mode; sort order and comparison; mapWithDefault value; copyValue index.</td></tr>
+          <tr><td>Expressions to remember</td><td>Flatten: <code>removeContexts(node)</code>, <code>useOneAsMany(header, line@header-level, line)</code>. Group: <code>collapseContexts(splitByValue(removeContexts(key), change))</code>, <code>formatByExample(values, groups)</code>.</td></tr>
+          <tr><td>Typical errors</td><td>Only first group created, header only on first lines, shifted values, merged groups, wrong aggregates.</td></tr>
+          <tr><td>Performance tip</td><td>Filter, sort and split before mapping; avoid huge removeContexts queues.</td></tr>
+          <tr><td>Security tip</td><td>Wrong grouping can attach data to the wrong order or customer: test edge cases before go-live.</td></tr>
+          <tr><td>Interview one-liner</td><td>"Count the contexts: the target gets one occurrence per value and one context per parent occurrence."</td></tr>
+          <tr><td>Memory trick</td><td>R-S-C-U-F; flatten = R + U, group = S + C + F.</td></tr>
+          <tr><td>Senior tip</td><td>Draw queues first and switch to XSLT or Groovy when the chain gets longer than you can explain.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. Queue [A, A] [B] goes through removeContexts and splitByValue Value Change. Result?</summary><div class="answer"><p>[A, A, B] → [A, A] [B].</p></div></details>
+    <details class="qa"><summary>2. collapseContexts on [X, Y] [ ] [Z]?</summary><div class="answer"><p>[X, "", Z] in one context.</p></div></details>
+    <details class="qa"><summary>3. Why does useOneAsMany need input 2 in a higher context?</summary><div class="answer"><p>Input 2 tells how many times each value of input 1 is repeated; its contexts must line up with input 1's contexts (one per header), so it must be cut at the header level.</p></div></details>
+    <details class="qa"><summary>4. Quantity with context Item for the lab: what is the queue?</summary><div class="answer"><p>[1, 1] [2] [50, 30, 20].</p></div></details>
+    <details class="qa"><summary>5. How do you get the first material of each order?</summary><div class="answer"><p>Material with context Order → <code>collapseContexts</code> (one context of first values) → <code>splitByValue</code> Each Value if the target is per order; or <code>copyValue</code> with index 0 where applicable.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Delivery summary per date</span>
+      <p><strong>Goal:</strong> From <code>orders-schedule.xml</code> produce, per order, a list of delivery dates with the total quantity per date (a two-level target: <code>DeliverySummary/Order/Date</code>).</p>
+      <p><strong>Input file:</strong> <code>orders-schedule.xml</code> (6 schedule lines).</p>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>Target: <code>DeliverySummary</code> / <code>Order</code> (OrderID) / <code>Date</code> (Value, TotalQty), dates ascending within each order.</li>
+        <li>Order 101 has date 2026-12-10 twice (items 10 and 20): it must appear once with TotalQty 3.</li>
+        <li>Use only standard functions in the graphical mapping; a second version may use XSLT.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> Order 101: 2026-12-10 = 3, 2026-12-20 = 1. Order 102: 2026-12-15 = 50, 2026-12-22 = 30, 2027-01-05 = 20. Display Queue screenshots of the Date node and TotalQty attached to your notes.</p>
+      <p><strong>Stretch goal:</strong> do it in XSLT 2.0 with nested <code>for-each-group</code> and compare readability.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <p>1. Order node and OrderID: direct from Order/OrderID.</p>
+        <p>2. Sort inside each order: SD = <code>sort(DeliveryDate with context Order)</code> = [12-10, 12-10, 12-20] [12-15, 12-22, 01-05]; SQ = <code>sortByKey(DeliveryDate, Quantity)</code>, both context Order = [1, 2, 1] [50, 30, 20].</p>
+        <p>3. OrderID per sorted line: OL = <code>useOneAsMany(OrderID, SD, splitByValue(removeContexts(SD), Each Value))</code> = 6 contexts. Date key per line: K = <code>concat(OL, splitByValue(removeContexts(SD), Each Value), "|")</code>. Date groups: DG = <code>splitByValue(removeContexts(K), Value Change)</code> = [101|12-10, 101|12-10] [101|12-20] [102|12-15] [102|12-22] [102|01-05].</p>
+        <p>4. Date node: IOE = <code>splitByValue(collapseContexts(formatByExample(removeContexts(OL), DG)), Value Change)</code> = [101, 101] [102, 102, 102]; Date = <code>formatByExample(collapseContexts(DG), IOE)</code> = 2 dates for order 101, 3 for order 102 (the Lab B pattern).</p>
+        <p>5. Value = <code>splitByValue(collapseContexts(formatByExample(removeContexts(SD), DG)), Each Value)</code>; TotalQty = <code>sum(formatByExample(removeContexts(SQ), DG))</code> = [3] [1] [50] [30] [20].</p>
+        <p>6. XSLT: <code>for-each-group select="Order"</code> by OrderID, inside <code>for-each-group select="current-group()/Item/ScheduleLine" group-by="DeliveryDate"</code> with <code>xsl:sort select="current-grouping-key()"</code>, TotalQty = <code>sum(current-group()/Quantity)</code>.</p>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

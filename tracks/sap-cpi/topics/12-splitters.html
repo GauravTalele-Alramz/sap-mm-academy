@@ -1,0 +1,1004 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Splitters &amp; XML Modifier · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="12-splitters.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 12 · Phase 1 · Foundations</div>
+    <h1>Splitters &amp; XML Modifier</h1>
+    <p>Break one big message into many small ones (General, Iterating, line-break, ZIP, TAR, IDoc and PKCS#7 splitters), control grouping, streaming and parallelism, put the pieces back together with Gather, and clean XML with the XML Modifier.</p>
+    <div class="hero-chips"><span>General Splitter</span><span>Iterating Splitter</span><span>Grouping</span><span>Streaming</span><span>Parallel Processing</span><span>CamelSplitIndex</span><span>Gather</span><span>XML Modifier</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>A <strong>splitter</strong> takes one message that contains many records (a batch of orders, a CSV file with thousands of lines, a ZIP with several files) and produces <strong>one message per record or per group of records</strong>. Every step after the splitter then runs once for each piece. This is the Enterprise Integration Pattern <em>Splitter</em>; its partner pattern <em>Aggregator</em> appears in CPI as the <strong>Gather</strong> step (and the Aggregator step for messages that arrive separately, Topic 26).</p>
+    <p>Why split at all?</p>
+    <div class="card-grid">
+      <div class="card"><h4>Per-record logic</h4><p>The Router decides once per message (Topic 11). To route each order of a batch to its own country partner, split first.</p></div>
+      <div class="card"><h4>Receiver limits</h4><p>An API accepts max 100 records per call, or exactly one document per call (S/4HANA OData create). Split with grouping.</p></div>
+      <div class="card"><h4>Memory and size</h4><p>A 300 MB file cannot be mapped in one go. Streaming split into chunks keeps memory flat.</p></div>
+      <div class="card"><h4>Error isolation</h4><p>One bad record should not block 999 good ones. Splitting lets you handle failures per record.</p></div>
+    </div>
+    <div class="callout info"><span class="c-title">In simple words</span>A splitter is the person at the loading dock who opens a pallet and hands out the boxes one by one (or in packs of ten) so each box can go to the right shelf. Gather is the colleague at the other end who puts the processed boxes back on one pallet.</div>
+
+    <h3>Where splitters sit in an iFlow</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["SFTP Sender: orders batch"] --> B["Content Modifier: keep BatchID"]
+  B --> S["General Splitter on Order"]
+  S --> C["Router per order"]
+  C --> D["Mapping and receiver call"]
+  D --> G["Gather: combine results"]
+  G --> E["End Message: summary"]
+</pre>
+      <div class="diagram-caption">Figure: The steps between Splitter and Gather run once per split message. Gather turns the pieces back into one message.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Composite message</td><td>One message containing many records, e.g. <code>&lt;Orders&gt;</code> with 500 <code>&lt;Order&gt;</code>.</td></tr>
+        <tr><td>Split message</td><td>One of the messages produced by the splitter.</td></tr>
+        <tr><td>Envelope</td><td>The elements that surround the records (root and parents of the split element).</td></tr>
+        <tr><td>General Splitter</td><td>Splits and keeps the envelope in each split message.</td></tr>
+        <tr><td>Iterating Splitter</td><td>Splits and emits only the record itself, without envelope.</td></tr>
+        <tr><td>Expression Type</td><td>How the split points are found: <strong>XPath</strong> (XML) or <strong>Line Break</strong> (text, one line per record).</td></tr>
+        <tr><td>Grouping</td><td>How many records go into one split message (e.g. 100 orders per piece).</td></tr>
+        <tr><td>Streaming</td><td>The splitter reads the input progressively instead of building the full document in memory first.</td></tr>
+        <tr><td>Parallel Processing</td><td>Split messages are processed by several threads at the same time.</td></tr>
+        <tr><td>Stop On Exception</td><td>Stop splitting as soon as one split message fails.</td></tr>
+        <tr><td>CamelSplitIndex / CamelSplitSize / CamelSplitComplete</td><td>Exchange properties set by the splitter: position (0-based), total count, and "this is the last one".</td></tr>
+        <tr><td>Gather</td><td>Step (<span class="path">Message Routing → Gather</span>) that combines the split messages back into one.</td></tr>
+        <tr><td>ZIP / TAR splitter</td><td>Splits an archive into one message per contained file.</td></tr>
+        <tr><td>IDoc splitter</td><td>Splits a message with several IDocs into single IDocs.</td></tr>
+        <tr><td>PKCS#7/CMS splitter</td><td>Separates a signed PKCS#7/CMS structure into signature and content.</td></tr>
+        <tr><td>XML Modifier</td><td>Step (<span class="path">Message Transformers → XML Modifier</span>) that removes the XML declaration and controls how external DTD references are handled.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>Every night S/4HANA <code>S4D</code> exports the day's released sales orders (<code>4500000101</code> to <code>4500000110</code>) in one XML batch. Each order must be routed by country (IN to the warehouse SFTP, NZ to the NZ distributor) and S/4 needs back one summary of what was sent where. The warehouse also uploads a ZIP with one CSV per shipment wave, which CPI must unpack and process file by file.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Batch iFlow</div><div class="v">ABC_S4_to_Multi_SalesOrderBatch</div></div>
+      <div class="data-card"><div class="k">ZIP iFlow</div><div class="v">ABC_SFTP_to_S4_ShipWaves</div></div>
+      <div class="data-card"><div class="k">Orders per night</div><div class="v">10 in the lab, 5,000 in production</div></div>
+      <div class="data-card"><div class="k">Lab endpoints</div><div class="v">/abc/split/orders, /abc/split/csv</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+    <h3>2.1 Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Integration Suite tenant</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Topic 5</td></tr>
+        <tr><td>SAP Integration Suite (Cloud Integration)</td><td>Splitter, Gather, XML Modifier</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing / free tier</a></td><td>Trial / free tier / paid</td><td>None: SAP service. Practise the Splitter/Aggregator patterns locally with <a href="https://camel.apache.org" target="_blank" rel="noopener">Apache Camel</a> (<code>split()</code>, <code>streaming()</code>, <code>parallelProcessing()</code>)</td><td>Trial tenants have limited resources: keep test files small</td></tr>
+        <tr><td>SAP Help Portal</td><td>Splitter types, Gather, XML Modifier per version</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>Not applicable</td><td>Search "Define Splitter", "Define Gather", "XML Modifier"</td></tr>
+        <tr><td>API client</td><td>Post batches and CSV files</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">Postman</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a>, <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a>, <a href="https://curl.se" target="_blank" rel="noopener">curl</a></td><td>Use curl <code>--data-binary</code> for files</td></tr>
+        <tr><td>Code editor</td><td>Payloads, scripts</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>XML extension</td></tr>
+        <tr><td>Archive tool</td><td>Build test ZIP and TAR files</td><td><a href="https://www.7-zip.org" target="_blank" rel="noopener">7-Zip</a> (official site)</td><td>Open source</td><td>Not applicable; on Linux/macOS use the built-in <code>zip</code> and <code>tar</code></td><td>Optional, for the ZIP variation</td></tr>
+        <tr><td>Apache Groovy</td><td>Generate large test files, test scripts</td><td><a href="https://groovy-lang.org/download.html" target="_blank" rel="noopener">groovy-lang.org</a></td><td>Open source</td><td>Not applicable</td><td>Optional; JDK such as <a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td></tr>
+        <tr><td>xmllint</td><td>Count records, test split XPath</td><td><a href="https://gitlab.gnome.org/GNOME/libxml2" target="_blank" rel="noopener">libxml2</a></td><td>Open source</td><td>Saxon-HE (<a href="https://www.saxonica.com/download/java.xml" target="_blank" rel="noopener">saxonica.com</a>)</td><td><code>xmllint --xpath "count(/Orders/Order)" batch.xml</code></td></tr>
+        <tr><td>SFTP test server (optional)</td><td>Realistic file-based split scenarios</td><td>Not applicable</td><td>Open source</td><td><a href="https://github.com/drakkan/sftpgo" target="_blank" rel="noopener">SFTPGo</a>, <a href="https://www.openssh.com" target="_blank" rel="noopener">OpenSSH</a></td><td>Expose to CPI only through Cloud Connector (Topic 31); the lab uses HTTPS instead</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2.2 Roles and tenant capabilities</h3>
+    <ul>
+      <li><code>PI_Integration_Developer</code> (or the booster equivalent) for design and deploy; <code>PI_Administrator</code> / <code>PI_Business_Expert</code> for monitoring.</li>
+      <li>Service key (plan <code>integration-flow</code>, role <code>ESBMessaging.send</code>) for HTTPS calls (<a href="07-first-iflow.html">Topic 7</a>).</li>
+      <li>No extra capability is required for splitters. ZIP/TAR/IDoc/PKCS#7 splitters are standard palette steps, but check your editor: availability and versions can differ by release.</li>
+    </ul>
+
+    <h3>2.3 Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="03-data-formats-xml-json-csv.html">Topic 3</a>: XPath paths.</li>
+      <li><a href="06-cpi-architecture-camel.html">Topic 6</a>: exchange, headers vs properties.</li>
+      <li><a href="09-content-modifier.html">Topic 9</a>: properties from XPath, body expressions.</li>
+      <li><a href="10-converters.html">Topic 10</a>: CSV to XML after a line-break split.</li>
+      <li><a href="11-router-filter.html">Topic 11</a>: routing per split message.</li>
+    </ul>
+
+    <h3>2.4 Sample files</h3>
+    <table>
+      <thead><tr><th>File</th><th>Content</th><th>Used in</th></tr></thead>
+      <tbody>
+        <tr><td><code>batch5.xml</code></td><td>Batch header plus 5 orders (IN, NZ, US, NZ, DE)</td><td>Chapter 3 examples, Lab A</td></tr>
+        <tr><td><code>orders5.csv</code></td><td>Header line plus 5 CSV lines</td><td>Lab B</td></tr>
+        <tr><td><code>waves.zip</code></td><td><code>wave1.csv</code>, <code>wave2.csv</code></td><td>Chapter 5 variation</td></tr>
+        <tr><td><code>GenerateBigBatch.groovy</code></td><td>Creates a 50,000-order XML locally</td><td>Chapter 9 performance test</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2.5 Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Tenant, package <code>ABC_Order_Integration</code>, service key</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>API client</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td><code>batch5.xml</code> and <code>orders5.csv</code> saved locally</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>7-Zip or zip/tar for archive tests</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Local Groovy for big test files</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Trial etiquette</span>The BTP trial tenant is shared and small. Do not post 100 MB files or run parallel splits with 50 threads there. Prove behaviour with small files; do volume tests in a paid development tenant.</div>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 Runtime behaviour</h3>
+    <p>The CPI splitter is built on the Camel Splitter. For every split point it creates a new exchange with:</p>
+    <ul>
+      <li>a <strong>new body</strong>: the record (Iterating) or the record inside its envelope (General), or a group of records when Grouping is set;</li>
+      <li><strong>copies of the headers and exchange properties</strong> that existed before the splitter. Changes made inside one split do not flow to the other splits or back to the parent message;</li>
+      <li>three extra exchange properties: <code>CamelSplitIndex</code> (0, 1, 2...), <code>CamelSplitSize</code> (total number of pieces) and <code>CamelSplitComplete</code> (<code>true</code> on the last piece). In CPI read them as <code>${property.CamelSplitIndex}</code>. With streaming, the total size is not known up front, so <code>CamelSplitSize</code> is typically only reliable on the last split (standard Camel behaviour).</li>
+    </ul>
+    <p>The steps after the splitter run once per split exchange until a <strong>Gather</strong> (which recombines them) or the <strong>End</strong> of the process. Without Gather, each split message flows to the End Message on its own. All split messages of one incoming message are normally logged under the same message processing log.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Incoming exchange: 5 orders"] --> B{"Streaming?"}
+  B -- "No" --> C["Parse whole body, evaluate XPath"]
+  B -- "Yes" --> D["Read body progressively"]
+  C --> E["Create split exchange per record or group"]
+  D --> E
+  E --> F["Copy headers and properties, set CamelSplitIndex"]
+  F --> G{"Parallel Processing?"}
+  G -- "No" --> H["Process splits one after another"]
+  G -- "Yes" --> I["Process splits on several threads"]
+  H --> J["Gather or End Message per split"]
+  I --> J
+</pre>
+      <div class="diagram-caption">Figure: Internal flow of General and Iterating splitters.</div>
+    </div>
+
+    <h3>3.2 Splitter types at a glance</h3>
+    <table>
+      <thead><tr><th>Type</th><th>Input</th><th>Each split message contains</th><th>Typical use</th></tr></thead>
+      <tbody>
+        <tr><td>General Splitter</td><td>XML or line-based text</td><td>Record(s) plus the enveloping elements</td><td>Receiver expects the same document type, just with fewer records</td></tr>
+        <tr><td>Iterating Splitter</td><td>XML or line-based text</td><td>Record(s) only, no envelope</td><td>Per-record processing where the envelope is irrelevant</td></tr>
+        <tr><td>IDoc Splitter</td><td>Message with multiple IDocs</td><td>One IDoc each</td><td>IDoc packets from S/4HANA or ECC (Topic 33)</td></tr>
+        <tr><td>PKCS#7/CMS Splitter</td><td>Signed PKCS#7/CMS data</td><td>Signature and signed content as separate messages</td><td>B2B scenarios with detached handling of signature and payload</td></tr>
+        <tr><td>Tar Splitter</td><td>TAR archive</td><td>One contained file each</td><td>Partner uploads <code>.tar</code> bundles</td></tr>
+        <tr><td>Zip Splitter</td><td>ZIP archive</td><td>One contained file each</td><td>Partner uploads ZIPs with several CSV files</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">Availability and versions</span>All types above appear under <span class="path">Splitter</span> in the current Cloud Foundry palette. Field lists differ per step version (for example, line-break support and option labels). The IDoc, PKCS#7/CMS, Tar and Zip splitters have fewer options than General/Iterating; check SAP Help for your version before relying on a specific field. Neo tenants are legacy and may lag behind.</div>
+
+    <h3>3.3 General and Iterating Splitter: every field</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Label in canvas and MPL</td><td><code>Split_Orders</code></td><td></td></tr>
+        <tr><td>Processing</td><td><strong>Expression Type</strong></td><td>XPath, Line Break</td><td>How split points are found</td><td>XPath</td><td>Line Break treats the body as text; header lines count as records</td></tr>
+        <tr><td>Processing</td><td><strong>XPath Expression</strong> (XPath only)</td><td>Path to the repeating element</td><td>Each match is a split point</td><td><code>/Orders/Order</code></td><td>Namespaces need Runtime Configuration mapping. With streaming, keep it a simple absolute path; predicates and functions may not be supported</td></tr>
+        <tr><td>Processing</td><td><strong>Grouping</strong></td><td>Integer (empty = 1)</td><td>Number of records per split message</td><td><code>2</code></td><td>The last group can be smaller (5 records, grouping 2 gives 2, 2, 1)</td></tr>
+        <tr><td>Processing</td><td><strong>Streaming</strong></td><td>Checkbox</td><td>Splits while reading instead of loading the full document</td><td>Checked for large files</td><td><code>CamelSplitSize</code> not known until the last split</td></tr>
+        <tr><td>Processing</td><td><strong>Parallel Processing</strong></td><td>Checkbox</td><td>Process split messages concurrently</td><td>Checked for independent API calls</td><td>Order of processing and of gathered results is not guaranteed</td></tr>
+        <tr><td>Processing</td><td><strong>Number of Concurrent Processes</strong></td><td>Integer within the documented range (commonly default 10, maximum 50; check SAP Help)</td><td>Thread count for parallel processing</td><td><code>5</code></td><td>Receivers may throttle you; more threads is not always faster</td></tr>
+        <tr><td>Processing</td><td><strong>Timeout (in s)</strong></td><td>Seconds (commonly default 300; check SAP Help for the maximum)</td><td>Maximum time allowed for parallel processing of the splits</td><td><code>600</code></td><td>When exceeded, remaining processing is aborted and the message fails</td></tr>
+        <tr><td>Processing</td><td><strong>Stop On Exception</strong></td><td>Checkbox</td><td>If a split message fails, stop processing further splits and fail the message</td><td>Checked for all-or-nothing batches</td><td>Splits already sent to receivers are not rolled back</td></tr>
+      </tbody>
+    </table>
+    <p>Number of Concurrent Processes and Timeout are only shown or relevant when Parallel Processing is checked.</p>
+
+    <h3>3.4 General vs Iterating: full before/after</h3>
+    <div class="code"><div class="code-head"><span>XML · batch5.xml (input for all XPath examples)</span></div><pre><code>&lt;Orders&gt;
+  &lt;BatchHeader&gt;&lt;BatchID&gt;B-20261202&lt;/BatchID&gt;&lt;Source&gt;S4D&lt;/Source&gt;&lt;/BatchHeader&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000103&lt;/OrderID&gt;&lt;Country&gt;US&lt;/Country&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000104&lt;/OrderID&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000105&lt;/OrderID&gt;&lt;Country&gt;DE&lt;/Country&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+
+    <p><strong>Example 1: General Splitter, XPath <code>/Orders/Order</code>, no grouping.</strong> Five split messages. Split 1 (<code>CamelSplitIndex = 0</code>):</p>
+    <div class="code"><div class="code-head"><span>XML · General split 1 of 5</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <p>The root <code>&lt;Orders&gt;</code> (the envelope) is kept. Do <strong>not</strong> rely on sibling elements such as <code>&lt;BatchHeader&gt;</code> being copied into every split: verify the exact output in Simulation for your step version. If every split needs the batch ID, store it in a property <strong>before</strong> the splitter (properties are copied to every split).</p>
+
+    <p><strong>Example 2: Iterating Splitter, same XPath.</strong> Split 1:</p>
+    <div class="code"><div class="code-head"><span>XML · Iterating split 1 of 5</span></div><pre><code>&lt;Order&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;/Order&gt;</code></pre></div>
+    <p>Only the record. Any XPath after an Iterating Splitter must start at <code>/Order</code>, not <code>/Orders/Order</code>. This is the most common mistake after switching splitter types.</p>
+
+    <p><strong>Example 3: General Splitter with Grouping 2.</strong> Three split messages (2 + 2 + 1 orders). Split 2:</p>
+    <div class="code"><div class="code-head"><span>XML · General split 2 of 3 (grouping 2)</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000103&lt;/OrderID&gt;&lt;Country&gt;US&lt;/Country&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000104&lt;/OrderID&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+
+    <p><strong>Example 4: Iterating Splitter with Grouping 2.</strong> Each piece contains two <code>Order</code> elements without a root. Split 3 contains just the last order. A grouped iterating split with several records is a fragment rather than a single-rooted document, so verify the exact output in Simulation and wrap it (Content Modifier <code>&lt;Orders&gt;${in.body}&lt;/Orders&gt;</code>) if a later step needs well-formed XML; or simply use the General Splitter when grouping XML.</p>
+    <div class="code"><div class="code-head"><span>XML · Iterating split 1 of 3 (grouping 2), verify in your tenant</span></div><pre><code>&lt;Order&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;/Order&gt;
+&lt;Order&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;/Order&gt;</code></pre></div>
+
+    <h3>3.5 Line Break splitting: full before/after</h3>
+    <div class="code"><div class="code-head"><span>CSV · orders5.csv</span></div><pre><code>OrderID,Country,Material,Quantity
+4500000101,IN,FG100,2
+4500000102,NZ,PACK01,100
+4500000103,US,RAW001,500
+4500000104,NZ,FG100,1
+4500000105,DE,PACK01,40</code></pre></div>
+    <p><strong>Example 5: Iterating Splitter, Expression Type Line Break, no grouping.</strong> Six split messages, because the header line is a line too:</p>
+    <div class="code"><div class="code-head"><span>Text · split bodies (one per line)</span></div><pre><code>split 0: OrderID,Country,Material,Quantity
+split 1: 4500000101,IN,FG100,2
+split 2: 4500000102,NZ,PACK01,100
+split 3: 4500000103,US,RAW001,500
+split 4: 4500000104,NZ,FG100,1
+split 5: 4500000105,DE,PACK01,40</code></pre></div>
+    <p><strong>Example 6: Line Break with Grouping 2.</strong> Three pieces: (header, 101), (102, 103), (104, 105). Only the first chunk has the header line, which breaks a CSV to XML step configured with "Exclude First Line Header" in every chunk after the first. Two clean solutions:</p>
+    <ol>
+      <li>Remove the header line <strong>before</strong> splitting (Groovy: drop the first line) and configure CSV to XML without header exclusion.</li>
+      <li>Skip split 0 with a Router: Non-XML condition <code>${property.CamelSplitIndex} = '0'</code> to an End Message (only without grouping).</li>
+    </ol>
+
+    <h3>3.6 Split properties in action</h3>
+    <p>Put a Content Modifier right after the General Splitter with this body to see the properties per split:</p>
+    <div class="code"><div class="code-head"><span>Content Modifier · body (Expression)</span></div><pre><code>&lt;SplitInfo&gt;
+  &lt;Index&gt;${property.CamelSplitIndex}&lt;/Index&gt;
+  &lt;Size&gt;${property.CamelSplitSize}&lt;/Size&gt;
+  &lt;Last&gt;${property.CamelSplitComplete}&lt;/Last&gt;
+  &lt;Batch&gt;${property.BatchID}&lt;/Batch&gt;
+&lt;/SplitInfo&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>Split</th><th>Index</th><th>Size (non-streaming)</th><th>Last</th><th>Batch (property set before splitting)</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>0</td><td>5</td><td>false</td><td>B-20261202</td></tr>
+        <tr><td>2</td><td>1</td><td>5</td><td>false</td><td>B-20261202</td></tr>
+        <tr><td>3</td><td>2</td><td>5</td><td>false</td><td>B-20261202</td></tr>
+        <tr><td>4</td><td>3</td><td>5</td><td>false</td><td>B-20261202</td></tr>
+        <tr><td>5</td><td>4</td><td>5</td><td>true</td><td>B-20261202</td></tr>
+      </tbody>
+    </table>
+    <p>With Streaming checked, the Size column is typically empty for splits 1 to 4 and 5 on the last split. Never build "record X of Y" logic on <code>CamelSplitSize</code> when streaming; count before splitting instead (Content Modifier property with XPath <code>count(/Orders/Order)</code>).</p>
+
+    <h3>3.7 Parallel Processing and Stop On Exception</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant SP as Splitter
+  participant T1 as Thread 1
+  participant T2 as Thread 2
+  participant G as Gather
+  SP->>T1: split 0
+  SP->>T2: split 1
+  SP->>T1: split 2
+  T2-->>G: result 1 finishes first
+  T1-->>G: result 0
+  SP->>T2: split 3
+  T1-->>G: result 2
+  T2-->>G: result 3
+</pre>
+      <div class="diagram-caption">Figure: With Parallel Processing, results reach Gather in completion order, not in input order.</div>
+    </div>
+    <table>
+      <thead><tr><th>Combination</th><th>Behaviour when split 3 of 5 fails</th><th>Use when</th></tr></thead>
+      <tbody>
+        <tr><td>Sequential, Stop On Exception off</td><td>Splits 4 and 5 are still processed; the error is reported for the message afterwards (check the final status and your exception subprocess in your release)</td><td>Records are independent and you want maximum throughput of good records</td></tr>
+        <tr><td>Sequential, Stop On Exception on</td><td>Processing stops at split 3; 4 and 5 are not processed; message fails</td><td>All-or-nothing semantics, or later records depend on earlier ones</td></tr>
+        <tr><td>Parallel, Stop On Exception on</td><td>No new splits are started after the failure is detected; splits already running on other threads may complete</td><td>Large independent batches where you still want to stop early on errors</td></tr>
+        <tr><td>Parallel, Stop On Exception off</td><td>All splits run; failures are collected</td><td>Best-effort bulk processing with per-record error handling</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">No rollback</span>Stop On Exception stops further processing; it does not undo what earlier splits already sent to receivers. Design receivers to be idempotent (Topic 26) or persist progress so a restart can skip records already delivered.</div>
+
+    <h3>3.8 ZIP, TAR, IDoc and PKCS#7/CMS splitters</h3>
+    <table>
+      <thead><tr><th>Splitter</th><th>Input example</th><th>Output per split</th><th>Notes (verify fields in your version)</th></tr></thead>
+      <tbody>
+        <tr><td>Zip Splitter</td><td><code>waves.zip</code> containing <code>wave1.csv</code>, <code>wave2.csv</code></td><td>Body = content of one entry; the entry name is typically available in the <code>CamelFileName</code> header</td><td>Folders and non-matching files are also entries: filter by file name after the split. Nested ZIPs are not unpacked recursively</td></tr>
+        <tr><td>Tar Splitter</td><td><code>waves.tar</code></td><td>One entry per split</td><td>For <code>.tar.gz</code>, decompress first (Decoder/GZIP step, Topic 29), then split</td></tr>
+        <tr><td>IDoc Splitter</td><td><code>&lt;ORDERS05&gt;</code> with several <code>&lt;IDOC&gt;</code> elements</td><td>One IDoc, keeping the IDoc document root</td><td>Used when the IDoc sender delivers packets</td></tr>
+        <tr><td>PKCS#7/CMS Splitter</td><td>A signed message (signature plus content)</td><td>Separate messages for signature and signed content; options name them and define their order</td><td>Use together with signature verification steps (Topic 30)</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Example · Zip Splitter before/after</span></div><pre><code>INPUT  body: waves.zip (binary)
+         wave1.csv  -&gt; "4500000101,SHIPPED\n4500000102,SHIPPED"
+         wave2.csv  -&gt; "4500000103,IN_TRANSIT"
+
+SPLIT 0 body: 4500000101,SHIPPED
+              4500000102,SHIPPED
+        header CamelFileName: wave1.csv   (typical; check your trace)
+SPLIT 1 body: 4500000103,IN_TRANSIT
+        header CamelFileName: wave2.csv</code></pre></div>
+
+    <h4>IDoc Splitter before/after</h4>
+    <p>An IDoc packet arrives as one XML document with several <code>IDOC</code> elements under the IDoc type root (structure simplified; real IDocs carry many more segments and a control record <code>EDI_DC40</code> per IDoc):</p>
+    <div class="code"><div class="code-head"><span>XML · IDoc packet (simplified)</span></div><pre><code>&lt;ORDERS05&gt;
+  &lt;IDOC BEGIN="1"&gt;
+    &lt;EDI_DC40 SEGMENT="1"&gt;&lt;DOCNUM&gt;0000000000123401&lt;/DOCNUM&gt;&lt;/EDI_DC40&gt;
+    &lt;E1EDK01 SEGMENT="1"&gt;&lt;BELNR&gt;4500000101&lt;/BELNR&gt;&lt;/E1EDK01&gt;
+  &lt;/IDOC&gt;
+  &lt;IDOC BEGIN="1"&gt;
+    &lt;EDI_DC40 SEGMENT="1"&gt;&lt;DOCNUM&gt;0000000000123402&lt;/DOCNUM&gt;&lt;/EDI_DC40&gt;
+    &lt;E1EDK01 SEGMENT="1"&gt;&lt;BELNR&gt;4500000102&lt;/BELNR&gt;&lt;/E1EDK01&gt;
+  &lt;/IDOC&gt;
+&lt;/ORDERS05&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · split 1 after IDoc Splitter (verify the exact shape in your trace)</span></div><pre><code>&lt;ORDERS05&gt;
+  &lt;IDOC BEGIN="1"&gt;
+    &lt;EDI_DC40 SEGMENT="1"&gt;&lt;DOCNUM&gt;0000000000123401&lt;/DOCNUM&gt;&lt;/EDI_DC40&gt;
+    &lt;E1EDK01 SEGMENT="1"&gt;&lt;BELNR&gt;4500000101&lt;/BELNR&gt;&lt;/E1EDK01&gt;
+  &lt;/IDOC&gt;
+&lt;/ORDERS05&gt;</code></pre></div>
+    <p>Each split is a complete single-IDoc document that a mapping built for one IDoc can process. You could get a similar result with a General Splitter on <code>/ORDERS05/IDOC</code>; the IDoc Splitter saves you from writing the XPath per IDoc type.</p>
+    <div class="callout info"><span class="c-title">PKCS#7/CMS in one sentence</span>The PKCS#7/CMS Splitter does not split records: it separates a signed container into the signature and the signed content so each can be handled (verified, stored, forwarded) separately. Configure it together with the signature steps in Topic 30; the exact option labels for naming and ordering the two parts are listed in SAP Help for your version.</div>
+
+    <h3>3.9 What the exchange looks like before, inside and after the split</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Before the splitter</th><th>Inside split 3 of 5</th><th>After Gather</th></tr></thead>
+      <tbody>
+        <tr><td>Body</td><td>Whole batch (5 orders)</td><td>Order 4500000103 (with or without envelope)</td><td>Combined result of all splits</td></tr>
+        <tr><td>Header <code>Content-Type</code> from sender</td><td><code>application/xml</code></td><td><code>application/xml</code> (copied)</td><td>Present (verify in trace; set it explicitly before responding)</td></tr>
+        <tr><td>Property <code>BatchID</code> (set before)</td><td><code>B-20261202</code></td><td><code>B-20261202</code> (copied)</td><td><code>B-20261202</code></td></tr>
+        <tr><td>Property <code>OrderID</code> (set inside split)</td><td>not set</td><td><code>4500000103</code></td><td>Not reliable: do not use values set inside splits after Gather</td></tr>
+        <tr><td><code>CamelSplitIndex</code></td><td>not set</td><td><code>2</code></td><td>Do not use</td></tr>
+      </tbody>
+    </table>
+    <p>Rule: <strong>properties flow into splits, not out of them.</strong> Anything you need after Gather must travel in the split bodies.</p>
+
+    <h3>3.10 XML Modifier</h3>
+    <p>The XML Modifier is a small but important helper step for XML hygiene. It is often needed around splitters and gathers because XML fragments get concatenated or wrapped.</p>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Label</td><td></td></tr>
+        <tr><td>Processing</td><td><strong>Remove XML Declaration</strong></td><td>Checkbox</td><td>Deletes <code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;</code> from the start of the body</td><td>Needed before wrapping or concatenating XML; a declaration in the middle of a document is invalid</td></tr>
+        <tr><td>Processing</td><td>Handling of external DTDs (label and option names may differ by release; check SAP Help)</td><td>Options such as ignoring or forbidding</td><td>Controls what happens with a <code>&lt;!DOCTYPE ... SYSTEM "..."&gt;</code> reference to an external DTD</td><td>Resolving external DTDs is a security risk (XXE); CPI parsers do not fetch them by default. Choose the option that lets the document pass without loading the DTD</td></tr>
+      </tbody>
+    </table>
+    <p><strong>Example 7: Remove XML Declaration.</strong></p>
+    <div class="code"><div class="code-head"><span>XML · before</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Order&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;/Order&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · after</span></div><pre><code>&lt;Order&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;/Order&gt;</code></pre></div>
+    <p>Why it matters: wrapping the "before" version with <code>&lt;Orders&gt;${in.body}&lt;/Orders&gt;</code> gives <code>&lt;Orders&gt;&lt;?xml ...?&gt;&lt;Order&gt;...</code>, which every XML parser rejects. Wrapping the "after" version is valid.</p>
+    <p><strong>Example 8: external DTD reference.</strong></p>
+    <div class="code"><div class="code-head"><span>XML · before (partner file)</span></div><pre><code>&lt;?xml version="1.0"?&gt;
+&lt;!DOCTYPE Orders SYSTEM "http://partner.example.com/dtd/orders.dtd"&gt;
+&lt;Orders&gt;&lt;Order&gt;&lt;OrderID&gt;4500000106&lt;/OrderID&gt;&lt;/Order&gt;&lt;/Orders&gt;</code></pre></div>
+    <p>Without treatment, XML steps may fail on the DOCTYPE. With the XML Modifier configured to ignore external DTDs, later steps can parse the document without fetching the DTD. Whether the DOCTYPE line itself remains in the body depends on the option and version; check the trace.</p>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p><strong>Lab A</strong> splits an XML batch per order, enriches each split, and gathers a summary back. <strong>Lab B</strong> splits a CSV by line break in groups and concatenates the result.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  S["HTTPS /abc/split/orders"] --> P["CM_SaveBatch: BatchID and OrderCount properties"]
+  P --> SP["Split_Orders: General, /Orders/Order"]
+  SP --> R["CM_PerOrder: build Result"]
+  R --> X["XML Modifier: remove declaration"]
+  X --> G["Gather_Results: Combine at XPath"]
+  G --> W["CM_Summary: wrap with batch info"]
+  W --> E["End Message"]
+</pre>
+      <div class="diagram-caption">Figure: Lab A design. The two middle steps run once per order.</div>
+    </div>
+
+    <h3>Lab A: split, process, gather</h3>
+    <ol class="steps">
+      <li><strong>Create the iFlow</strong> <span class="path">Design → Integrations and APIs → ABC_Order_Integration → Edit → Add → Integration Flow</span>, Name <code>ABC_Postman_to_Postman_OrderSplitter</code>, Add, open, Edit.</li>
+      <li><strong>Sender</strong> Sender to Start with <strong>HTTPS</strong>, Address <code>/abc/split/orders</code>.</li>
+      <li><strong>Save batch data before splitting</strong> Add Content Modifier <code>CM_SaveBatch</code>. Exchange Property tab, two rows:
+<div class="code"><div class="code-head"><span>Content Modifier · CM_SaveBatch, Exchange Property</span></div><pre><code>Action  Name        Source Type  Source Value                         Data Type
+Create  BatchID     XPath        /Orders/BatchHeader/BatchID          java.lang.String
+Create  OrderCount  XPath        count(/Orders/Order)                 java.lang.String</code></pre></div></li>
+      <li><strong>Add the General Splitter</strong> <span class="path">Splitter → General Splitter</span> after CM_SaveBatch. Name <code>Split_Orders</code>.</li>
+      <li><strong>Configure it</strong> Processing tab: Expression Type <strong>XPath</strong>, XPath Expression <code>/Orders/Order</code>, Grouping empty, Streaming unchecked, Parallel Processing unchecked, Stop On Exception checked.</li>
+      <li><strong>Per-order Content Modifier</strong> Add <code>CM_PerOrder</code> after the splitter. Message Body, Type Expression:
+<div class="code"><div class="code-head"><span>Content Modifier · CM_PerOrder body</span></div><pre><code>&lt;Result&gt;
+  &lt;Seq&gt;${property.CamelSplitIndex}&lt;/Seq&gt;
+  &lt;OrderID&gt;${xpath./Orders/Order/OrderID}&lt;/OrderID&gt;
+  &lt;Country&gt;${xpath./Orders/Order/Country}&lt;/Country&gt;
+  &lt;Batch&gt;${property.BatchID}&lt;/Batch&gt;
+&lt;/Result&gt;</code></pre></div>
+      If your release does not resolve <code>${xpath...}</code> inside the body, first create properties <code>OrderID</code> and <code>Country</code> with Source Type XPath on the Exchange Property tab of the same Content Modifier (paths <code>/Orders/Order/OrderID</code> and <code>/Orders/Order/Country</code>) and reference <code>${property.OrderID}</code> and <code>${property.Country}</code>. Properties set here only live in this split.</li>
+      <li><strong>Add the XML Modifier</strong> <span class="path">Message Transformers → XML Modifier</span> after CM_PerOrder. Name <code>XM_NoDecl</code>. Check <strong>Remove XML Declaration</strong>. (The body we build has no declaration, but splits from real payloads often do; this makes the flow robust.)</li>
+      <li><strong>Add Gather</strong> <span class="path">Message Routing → Gather</span> after the XML Modifier. Name <code>Gather_Results</code>.</li>
+      <li><strong>Configure Gather</strong> Incoming Format <strong>XML (Same Format)</strong>, Aggregation Algorithm <strong>Combine at XPath</strong>, Combine from Source (XPath) <code>/Result</code>, Combine at Target (XPath) <code>/Results</code> (labels may differ slightly by release).
+        <div class="callout tip"><span class="c-title">What you should see</span>On the canvas the steps between Splitter and Gather visually belong to the split segment. If Gather shows a warning, check that Incoming Format matches what the splits deliver.</div></li>
+      <li><strong>Summary wrapper</strong> Content Modifier <code>CM_Summary</code> after Gather. Body:
+<div class="code"><div class="code-head"><span>Content Modifier · CM_Summary body</span></div><pre><code>&lt;BatchSummary batch="${property.BatchID}" expected="${property.OrderCount}"&gt;
+${in.body}
+&lt;/BatchSummary&gt;</code></pre></div>
+      Header <code>Content-Type</code> = <code>application/xml</code>.</li>
+      <li><strong>Check where the XML declaration goes</strong> If Gather produces a body starting with an XML declaration, add a second XML Modifier (Remove XML Declaration) between Gather and CM_Summary. Simulation shows you whether you need it.</li>
+      <li><strong>Simulate</strong> Start point after Start, end point before End, input <code>batch5.xml</code>.
+        <div class="callout tip"><span class="c-title">What you should see</span>The split segment executes 5 times. After Gather: one <code>&lt;Results&gt;</code> element with 5 <code>&lt;Result&gt;</code> children. After CM_Summary: the final document below.</div></li>
+      <li><strong>Save, deploy, wait for Started</strong> <span class="path">Monitor → Integrations and APIs → Manage Integration Content</span>.</li>
+      <li><strong>Call it</strong>
+<div class="code"><div class="code-head"><span>curl · Lab A</span></div><pre><code>curl -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/split/orders" \
+  -u "&lt;clientid&gt;:&lt;clientsecret&gt;" \
+  -H "Content-Type: application/xml" --data-binary @batch5.xml</code></pre></div></li>
+      <li><strong>Check the output</strong>
+<div class="code"><div class="code-head"><span>XML · expected Lab A output (whitespace may differ)</span></div><pre><code>&lt;BatchSummary batch="B-20261202" expected="5"&gt;
+&lt;Results&gt;
+  &lt;Result&gt;&lt;Seq&gt;0&lt;/Seq&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;Batch&gt;B-20261202&lt;/Batch&gt;&lt;/Result&gt;
+  &lt;Result&gt;&lt;Seq&gt;1&lt;/Seq&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;Batch&gt;B-20261202&lt;/Batch&gt;&lt;/Result&gt;
+  &lt;Result&gt;&lt;Seq&gt;2&lt;/Seq&gt;&lt;OrderID&gt;4500000103&lt;/OrderID&gt;&lt;Country&gt;US&lt;/Country&gt;&lt;Batch&gt;B-20261202&lt;/Batch&gt;&lt;/Result&gt;
+  &lt;Result&gt;&lt;Seq&gt;3&lt;/Seq&gt;&lt;OrderID&gt;4500000104&lt;/OrderID&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;Batch&gt;B-20261202&lt;/Batch&gt;&lt;/Result&gt;
+  &lt;Result&gt;&lt;Seq&gt;4&lt;/Seq&gt;&lt;OrderID&gt;4500000105&lt;/OrderID&gt;&lt;Country&gt;DE&lt;/Country&gt;&lt;Batch&gt;B-20261202&lt;/Batch&gt;&lt;/Result&gt;
+&lt;/Results&gt;
+&lt;/BatchSummary&gt;</code></pre></div></li>
+      <li><strong>Experiment: Iterating Splitter</strong> Replace the General Splitter by an Iterating Splitter with the same XPath (or change the type if your editor offers it). Run the simulation: <code>OrderID</code> is now empty, because <code>/Orders/Order/OrderID</code> no longer exists in the split. Change the XPaths to <code>/Order/OrderID</code> and <code>/Order/Country</code> and it works again.</li>
+      <li><strong>Experiment: Parallel Processing</strong> Back to General Splitter, check Parallel Processing, Number of Concurrent Processes <code>3</code>, Timeout <code>300</code>. Redeploy and call several times. The <code>Seq</code> values may now appear in a different order in the result. That is expected.</li>
+    </ol>
+
+    <h3>Lab B: CSV line-break split in groups</h3>
+    <ol class="steps">
+      <li><strong>Create the iFlow</strong> Name <code>ABC_Postman_to_Postman_CsvSplitter</code>, HTTPS Address <code>/abc/split/csv</code>.</li>
+      <li><strong>Remove the header line first</strong> Add a Groovy Script <code>GS_DropHeader</code> after Start:
+<div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/DropFirstLine.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    def text = message.getBody(String)
+    def idx = text.indexOf('\n')
+    message.setProperty("CsvHeader", idx &gt;= 0 ? text.substring(0, idx).trim() : text.trim())
+    message.setBody(idx &gt;= 0 ? text.substring(idx + 1) : "")
+    return message
+}</code></pre></div>
+      For very large files prefer a streaming approach (read line by line from a Reader) or splitting first; this version reads the full text, fine for the lab.</li>
+      <li><strong>Add the Iterating Splitter</strong> <span class="path">Splitter → Iterating Splitter</span>, Name <code>Split_Lines</code>. Expression Type <strong>Line Break</strong>, Grouping <code>2</code>, Streaming checked, Parallel Processing unchecked, Stop On Exception checked.</li>
+      <li><strong>Per-chunk Content Modifier</strong> <code>CM_Chunk</code>, body:
+<div class="code"><div class="code-head"><span>Content Modifier · CM_Chunk body</span></div><pre><code>--- chunk ${property.CamelSplitIndex} ---
+${property.CsvHeader}
+${in.body}</code></pre></div>
+      Each chunk now carries its own header line, ready for a CSV to XML converter with <strong>Exclude First Line Header</strong> (Topic 10).</li>
+      <li><strong>Gather</strong> <code>Gather_Chunks</code>: Incoming Format <strong>Plain Text</strong>, Aggregation Algorithm <strong>Concatenate</strong>.</li>
+      <li><strong>Content type</strong> Content Modifier header <code>Content-Type</code> = <code>text/plain</code>.</li>
+      <li><strong>Deploy and call</strong>
+<div class="code"><div class="code-head"><span>curl · Lab B</span></div><pre><code>curl -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/split/csv" \
+  -u "&lt;clientid&gt;:&lt;clientsecret&gt;" \
+  -H "Content-Type: text/csv" --data-binary @orders5.csv</code></pre></div></li>
+      <li><strong>Check the output</strong>
+<div class="code"><div class="code-head"><span>Text · expected Lab B output (line breaks between chunks may differ)</span></div><pre><code>--- chunk 0 ---
+OrderID,Country,Material,Quantity
+4500000101,IN,FG100,2
+4500000102,NZ,PACK01,100
+--- chunk 1 ---
+OrderID,Country,Material,Quantity
+4500000103,US,RAW001,500
+4500000104,NZ,FG100,1
+--- chunk 2 ---
+OrderID,Country,Material,Quantity
+4500000105,DE,PACK01,40</code></pre></div>
+        <div class="callout tip"><span class="c-title">What you should see</span>Three chunks (2 + 2 + 1 lines). If you see one chunk with everything, your file probably uses only CR line endings or was sent with curl <code>-d</code> (which strips newlines); use <code>--data-binary</code>.</div></li>
+    </ol>
+
+    <h3>Lab C: write a trailer on the last split</h3>
+    <p>Partners often want a trailer record ("T,&lt;count&gt;") after the data. Without Gather, the last split can produce it, using <code>CamelSplitComplete</code>.</p>
+    <ol class="steps">
+      <li><strong>Copy Lab B</strong> Copy <code>ABC_Postman_to_Postman_CsvSplitter</code> to <code>ABC_Postman_to_Postman_CsvTrailer</code>, HTTPS Address <code>/abc/split/trailer</code>.</li>
+      <li><strong>Count lines before splitting</strong> Extend <code>GS_DropHeader</code> with one line before <code>return</code>: <code>message.setProperty("LineCount", text.readLines().findAll { it.trim() }.size() - 1)</code> (non-empty lines minus header).</li>
+      <li><strong>Add a Router after CM_Chunk</strong> Name <code>Route_LastChunk</code>. Two routes, Non-XML: <code>Last</code> with condition <code>${property.CamelSplitComplete} = 'true'</code>, and <code>Default_NotLast</code> (Default Route).</li>
+      <li><strong>Trailer Content Modifier on route Last</strong> <code>CM_AddTrailer</code>, body:
+<div class="code"><div class="code-head"><span>Content Modifier · CM_AddTrailer body</span></div><pre><code>${in.body}
+T,${property.LineCount}</code></pre></div></li>
+      <li><strong>Join both routes into Gather</strong> Connect <code>CM_AddTrailer</code> and the default route to <code>Gather_Chunks</code>.</li>
+      <li><strong>Simulate with orders5.csv</strong>
+        <div class="callout tip"><span class="c-title">What you should see</span>Only chunk 2 (the last) takes route Last. The final output ends with <code>T,5</code>. With Parallel Processing on, the last split to be <em>created</em> carries the flag, but it may not be the last to <em>finish</em>, so the trailer could appear before other chunks in a gathered result. Keep this flow sequential.</div></li>
+      <li><strong>Deploy and call</strong> <code>curl ... /http/abc/split/trailer --data-binary @orders5.csv</code>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Text · expected Lab C output (end of body)</span></div><pre><code>--- chunk 2 ---
+OrderID,Country,Material,Quantity
+4500000105,DE,PACK01,40
+T,5</code></pre></div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 Expressions cheat sheet</h3>
+    <table>
+      <thead><tr><th>Expression</th><th>Where</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>/Orders/Order</code></td><td>Splitter XPath</td><td>Split at each Order</td></tr>
+        <tr><td><code>/ns0:Orders/ns0:Order</code></td><td>Splitter XPath</td><td>Namespaced; declare <code>xmlns:ns0=...</code> in Runtime Configuration</td></tr>
+        <tr><td><code>${property.CamelSplitIndex}</code></td><td>Content Modifier, Router</td><td>0-based position of the split</td></tr>
+        <tr><td><code>${property.CamelSplitComplete} = 'true'</code></td><td>Router Non-XML condition</td><td>Only for the last split</td></tr>
+        <tr><td><code>${property.CamelSplitSize}</code></td><td>Content Modifier</td><td>Total splits (reliable without streaming)</td></tr>
+        <tr><td><code>count(/Orders/Order)</code></td><td>Content Modifier property before splitting</td><td>Record count you can trust in any mode</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 Groovy: read split properties and log progress</h3>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/LogSplitProgress.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    def idx      = message.getProperty("CamelSplitIndex")      // Integer, 0-based
+    def complete = message.getProperty("CamelSplitComplete")   // Boolean
+    def total    = message.getProperty("OrderCount")           // set before the splitter
+
+    def log = messageLogFactory.getMessageLog(message)
+    if (log != null &amp;&amp; complete) {
+        log.addCustomHeaderProperty("SplitTotal", "${(idx as int) + 1} of ${total}")
+    }
+    message.setHeader("SplitPosition", "${(idx as int) + 1}")
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>getProperty("CamelSplitIndex")</code></td><td>Camel sets it on each split exchange as a property, not a header</td></tr>
+        <tr><td><code>complete</code></td><td>True only on the last split; we log only once to keep the MPL small</td></tr>
+        <tr><td><code>OrderCount</code></td><td>Our own property from before the split; works with streaming</td></tr>
+        <tr><td><code>addCustomHeaderProperty</code></td><td>Searchable in Monitor; avoid adding one per split for big batches</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.3 Variation 1: split, route per order, gather per route</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["General Splitter on Order"] --> R{"Router by Country"}
+  R -- "IN" --> B["Mapping IN"]
+  R -- "NZ" --> C["Mapping NZ"]
+  R -- "Default" --> D["Content Modifier: skipped"]
+  B --> G["Gather: Combine"]
+  C --> G
+  D --> G
+  G --> E["End Message"]
+</pre>
+      <div class="diagram-caption">Figure: Routes inside the split segment join again before Gather.</div>
+    </div>
+    <p>Each split takes its own route; Gather collects whatever each route produced. If routes produce different XML structures, choose Incoming Format <strong>XML (Different Format)</strong>.</p>
+
+    <h3>5.4 Variation 2: Gather algorithms compared</h3>
+    <p>Input: three splits with bodies <code>&lt;Result&gt;&lt;OrderID&gt;101&lt;/OrderID&gt;&lt;/Result&gt;</code>, <code>...102...</code>, <code>...103...</code>.</p>
+    <table>
+      <thead><tr><th>Incoming Format</th><th>Aggregation Algorithm</th><th>Result shape</th></tr></thead>
+      <tbody>
+        <tr><td>Plain Text</td><td>Concatenate</td><td>Bodies appended as text one after another (no root added)</td></tr>
+        <tr><td>XML (Same Format)</td><td>Combine</td><td>All splits inside a generic multi-message envelope (SAP's multimapping-style <code>Messages</code>/<code>Message1</code> structure; check the exact names in your trace)</td></tr>
+        <tr><td>XML (Same Format)</td><td>Combine at XPath</td><td>Elements from Combine from Source (XPath) inserted under Combine at Target (XPath): <code>&lt;Results&gt;&lt;Result&gt;101...&lt;/Result&gt;&lt;Result&gt;102...&lt;/Result&gt;...&lt;/Results&gt;</code></td></tr>
+        <tr><td>XML (Different Format)</td><td>Combine</td><td>Multi-message envelope, each split kept as is</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>XML · Combine (typical envelope, verify in your trace)</span></div><pre><code>&lt;multimap:Messages xmlns:multimap="http://sap.com/xi/XI/SplitAndMerge"&gt;
+  &lt;multimap:Message1&gt;
+    &lt;Result&gt;&lt;OrderID&gt;101&lt;/OrderID&gt;&lt;/Result&gt;
+    &lt;Result&gt;&lt;OrderID&gt;102&lt;/OrderID&gt;&lt;/Result&gt;
+    &lt;Result&gt;&lt;OrderID&gt;103&lt;/OrderID&gt;&lt;/Result&gt;
+  &lt;/multimap:Message1&gt;
+&lt;/multimap:Messages&gt;</code></pre></div>
+
+    <h3>5.5 Variation 3: Zip Splitter with file-name filter</h3>
+    <ol>
+      <li>Sender delivers <code>waves.zip</code> (SFTP sender in production; HTTPS with <code>Content-Type: application/zip</code> in the lab).</li>
+      <li><span class="path">Splitter → Zip Splitter</span>, Name <code>Split_Zip</code>.</li>
+      <li>Router after the splitter, Non-XML: <code>${header.CamelFileName} regex '.*\.csv'</code> to processing; default to an End Message that ignores other files (verify the header name in your trace).</li>
+      <li>CSV to XML (Topic 10) per file, then mapping and receiver.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Shell · build the test ZIP</span></div><pre><code>printf "4500000101,SHIPPED\n4500000102,SHIPPED\n" &gt; wave1.csv
+printf "4500000103,IN_TRANSIT\n" &gt; wave2.csv
+zip waves.zip wave1.csv wave2.csv
+curl -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/split/zip" \
+  -u "&lt;clientid&gt;:&lt;clientsecret&gt;" -H "Content-Type: application/zip" --data-binary @waves.zip</code></pre></div>
+
+    <h3>5.6 Variation 4: namespaced batch with streaming</h3>
+    <div class="code"><div class="code-head"><span>XML · input</span></div><pre><code>&lt;ns0:Orders xmlns:ns0="urn:abc:orders"&gt;
+  &lt;ns0:Order&gt;&lt;ns0:OrderID&gt;4500000107&lt;/ns0:OrderID&gt;&lt;/ns0:Order&gt;
+  &lt;ns0:Order&gt;&lt;ns0:OrderID&gt;4500000108&lt;/ns0:OrderID&gt;&lt;/ns0:Order&gt;
+&lt;/ns0:Orders&gt;</code></pre></div>
+    <p>Runtime Configuration → Namespace Mapping <code>xmlns:abc=urn:abc:orders</code>; Iterating Splitter, XPath <code>/abc:Orders/abc:Order</code>, Streaming on. Split 1:</p>
+    <div class="code"><div class="code-head"><span>XML · split 1 (namespace declaration carried over; serialisation may differ)</span></div><pre><code>&lt;ns0:Order xmlns:ns0="urn:abc:orders"&gt;&lt;ns0:OrderID&gt;4500000107&lt;/ns0:OrderID&gt;&lt;/ns0:Order&gt;</code></pre></div>
+
+    <h3>5.7 Variation 5: line-break chunks converted to XML</h3>
+    <p>Combine Lab B with the CSV to XML converter (Topic 10) so each chunk becomes a small XML document that a mapping can process.</p>
+    <div class="code"><div class="code-head"><span>Text · chunk 1 body after CM_Chunk (header prepended, marker line removed)</span></div><pre><code>OrderID,Country,Material,Quantity
+4500000103,US,RAW001,500
+4500000104,NZ,FG100,1</code></pre></div>
+    <p>CSV to XML settings: XSD with root <code>OrderList</code> and repeating <code>Order</code> (OrderID, Country, Material, Quantity), Path to Target Element <code>/OrderList/Order</code>, separator comma, Exclude First Line Header checked.</p>
+    <div class="code"><div class="code-head"><span>XML · chunk 1 after CSV to XML</span></div><pre><code>&lt;OrderList&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000103&lt;/OrderID&gt;&lt;Country&gt;US&lt;/Country&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Quantity&gt;500&lt;/Quantity&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000104&lt;/OrderID&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;1&lt;/Quantity&gt;&lt;/Order&gt;
+&lt;/OrderList&gt;</code></pre></div>
+    <p>For this variation drop the <code>--- chunk N ---</code> marker line from CM_Chunk; it would otherwise be skipped as a "header" and the real header would become a record.</p>
+    <p>Why not convert the whole CSV first and split the XML? For a 300 MB CSV the XML would be several times larger. Splitting the text first and converting small chunks keeps memory low. This is the standard pattern for big flat files.</p>
+
+    <h3>5.8 Variation 6: generate a big test file locally</h3>
+    <div class="code"><div class="code-head"><span>Groovy · GenerateBigBatch.groovy (run locally: groovy GenerateBigBatch.groovy 50000)</span></div><pre><code>def n = (args ? args[0] : "50000") as int
+def countries = ["IN", "NZ", "US", "DE"]
+new File("bigbatch.xml").withWriter("UTF-8") { w -&gt;
+    w &lt;&lt; "&lt;Orders&gt;&lt;BatchHeader&gt;&lt;BatchID&gt;B-BIG&lt;/BatchID&gt;&lt;/BatchHeader&gt;\n"
+    (1..n).each { i -&gt;
+        def id = 4500000000L + i
+        w &lt;&lt; "  &lt;Order&gt;&lt;OrderID&gt;${id}&lt;/OrderID&gt;&lt;Country&gt;${countries[i % 4]}&lt;/Country&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;/Order&gt;\n"
+    }
+    w &lt;&lt; "&lt;/Orders&gt;\n"
+}
+println "bigbatch.xml written with ${n} orders"</code></pre></div>
+    <p>Use it in a non-trial development tenant to compare streaming on/off and sequential vs parallel (Chapter 9).</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>"Each night S/4HANA releases a batch of up to 5,000 sales orders. Every order must be delivered to its country partner. A failed order must not block the others, must be visible to support and must be re-processable. S/4 must receive a single summary with order ID, target and status."</p>
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant S4 as S/4HANA S4D
+  participant CPI as ABC_S4_to_Multi_SalesOrderBatch
+  participant P as Country partners
+  participant J as JMS retry queue
+  S4->>CPI: Batch XML via Cloud Connector
+  CPI->>CPI: Save BatchID and OrderCount
+  CPI->>CPI: General Splitter, streaming, 1 order per split
+  CPI->>P: Per order: route and deliver
+  P-->>CPI: OK or error
+  CPI->>J: Failed order parked for retry
+  CPI->>CPI: Gather results at XPath
+  CPI->>S4: Summary with status per order
+</pre>
+      <div class="diagram-caption">Figure: Nightly batch design with per-order error isolation.</div>
+    </div>
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Splitter type</td><td>General, XPath <code>/Orders/Order</code></td><td>Mappings downstream reuse the batch XSD, which needs the root</td></tr>
+        <tr><td>Streaming</td><td>On</td><td>5,000 orders, memory stays flat</td></tr>
+        <tr><td>Parallel Processing</td><td>On, 5 concurrent processes, timeout 900 s</td><td>Partner APIs tolerate 5 parallel calls; 5,000 sequential calls took too long</td></tr>
+        <tr><td>Stop On Exception</td><td>Off</td><td>One bad order must not stop the rest</td></tr>
+        <tr><td>Per-order error handling</td><td>Local Integration Process with its own Exception Subprocess (Topic 14) called per split; on error, write order to JMS queue and produce a <code>&lt;Result status="FAILED"&gt;</code></td><td>The split never fails, so Gather receives a result for every order</td></tr>
+        <tr><td>Summary</td><td>Gather Combine at XPath, then XML Modifier and wrapper</td><td>S/4 receives one well-formed summary</td></tr>
+        <tr><td>Batch context</td><td>BatchID and OrderCount as properties before splitting</td><td>Copied into every split; independent of streaming</td></tr>
+      </tbody>
+    </table>
+    <h3>Test data and result</h3>
+    <div class="code"><div class="code-head"><span>XML · summary returned to S/4HANA (excerpt)</span></div><pre><code>&lt;BatchSummary batch="B-20261202" expected="5"&gt;
+  &lt;Results&gt;
+    &lt;Result status="OK"&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Target&gt;WH_PUNE&lt;/Target&gt;&lt;/Result&gt;
+    &lt;Result status="OK"&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Target&gt;NZ_DIST&lt;/Target&gt;&lt;/Result&gt;
+    &lt;Result status="SKIPPED"&gt;&lt;OrderID&gt;4500000103&lt;/OrderID&gt;&lt;Target&gt;NONE&lt;/Target&gt;&lt;/Result&gt;
+    &lt;Result status="FAILED"&gt;&lt;OrderID&gt;4500000104&lt;/OrderID&gt;&lt;Target&gt;NZ_DIST&lt;/Target&gt;&lt;/Result&gt;
+    &lt;Result status="SKIPPED"&gt;&lt;OrderID&gt;4500000105&lt;/OrderID&gt;&lt;Target&gt;NONE&lt;/Target&gt;&lt;/Result&gt;
+  &lt;/Results&gt;
+&lt;/BatchSummary&gt;</code></pre></div>
+    <h3>Build summary</h3>
+    <ol>
+      <li>Sender from S/4HANA via Cloud Connector (IDoc or SOAP, Topic 33); lab: HTTPS.</li>
+      <li>Content Modifier <code>CM_SaveBatch</code>: properties BatchID, OrderCount; custom header property BatchID via a small script.</li>
+      <li>General Splitter <code>Split_Orders</code>: XPath <code>/Orders/Order</code>, streaming, parallel 5, timeout 900, Stop On Exception off.</li>
+      <li>Process Call to Local Integration Process <code>LIP_DeliverOrder</code>: Router by country, mappings, receivers; Exception Subprocess writes the order to JMS queue <code>ABC_ORDER_RETRY</code> and sets body <code>&lt;Result status="FAILED"&gt;</code>.</li>
+      <li>XML Modifier <code>XM_NoDecl</code>, Gather <code>Gather_Results</code> (Combine at XPath <code>/Result</code> into <code>/Results</code>).</li>
+      <li>XSLT sorts results by order ID; Content Modifier wraps the summary; receiver back to S/4.</li>
+    </ol>
+    <h3>Production monitoring</h3>
+    <ul>
+      <li>Custom header property <code>BatchID</code> on the MPL; support finds the night's batch in seconds.</li>
+      <li>A count check: number of <code>Result</code> elements must equal <code>expected</code>; if not, raise an alert (a Router on <code>count(/BatchSummary/Results/Result) != /BatchSummary/@expected</code>).</li>
+      <li>JMS queue monitor for parked orders (<span class="path">Monitor → Integrations and APIs → Manage Stores → Message Queues</span>, label may differ by release).</li>
+      <li>Log level Info; a 5,000-split message at Trace level produces a huge log and is not useful.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>How to test</h3>
+    <ul>
+      <li><strong>Simulation</strong> shows how many times the split segment executes and the body of each split.</li>
+      <li><strong>Postman / Bruno / curl</strong>: POST <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/split/orders</code>, Basic or OAuth client credentials, <code>Content-Type: application/xml</code>, body <code>batch5.xml</code>.</li>
+      <li><strong>Trace</strong>: in the MPL trace view, the split segment appears once per split; you can click through the split messages (navigation labels depend on release).</li>
+      <li><strong>Edge files</strong>: always test with 0 records, 1 record, a number that is not a multiple of the grouping, and one record that fails.</li>
+    </ul>
+    <h3>Simulation for splitters, step by step</h3>
+    <ol class="steps">
+      <li><strong>Start point</strong> On the arrow after Start (flag icon; label may differ by release).</li>
+      <li><strong>End point</strong> On the arrow into End Message, after Gather. Putting the end point inside the split segment shows a single split only.</li>
+      <li><strong>Input</strong> Paste <code>batch5.xml</code> as body.</li>
+      <li><strong>Run and inspect</strong> Click the envelope icon after the splitter: the simulation lets you see the split messages (navigation between splits depends on release). Check index, body shape (envelope or not) and properties.</li>
+      <li><strong>Vary</strong> Change Grouping, splitter type and input size; rerun. Parallel effects (ordering, timeouts) are best observed after deployment.</li>
+    </ol>
+    <h3>What to check in Monitor</h3>
+    <table>
+      <thead><tr><th>Check</th><th>Where</th><th>Expected</th></tr></thead>
+      <tbody>
+        <tr><td>Overall status</td><td>Monitor Message Processing</td><td>Completed (or Failed when Stop On Exception triggered)</td></tr>
+        <tr><td>Number of split executions</td><td>MPL steps / trace</td><td>Equals records divided by grouping, rounded up</td></tr>
+        <tr><td>Processing time</td><td>MPL duration</td><td>Sequential grows linearly with records; parallel should be clearly faster for slow receivers</td></tr>
+        <tr><td>Custom properties</td><td>MPL custom header properties</td><td>BatchID, SplitTotal</td></tr>
+      </tbody>
+    </table>
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>#</th><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Happy path</td><td><code>batch5.xml</code></td><td>5 Results, Seq 0 to 4</td><td>Response body</td></tr>
+        <tr><td>2</td><td>Single order</td><td>Batch with 1 Order</td><td>1 Result, CamelSplitComplete true on it</td><td>Response, trace</td></tr>
+        <tr><td>3</td><td>Grouping remainder</td><td>5 CSV lines, grouping 2</td><td>3 chunks (2, 2, 1)</td><td>Lab B output</td></tr>
+        <tr><td>4</td><td>Negative: empty batch</td><td><code>&lt;Orders&gt;&lt;BatchHeader&gt;...&lt;/BatchHeader&gt;&lt;/Orders&gt;</code></td><td>No split executed; check what Gather/End returns and design an explicit "no data" response</td><td>Response, MPL</td></tr>
+        <tr><td>5</td><td>Negative: wrong XPath</td><td>XPath <code>/Order</code> on General Splitter</td><td>No splits; result empty or unchanged</td><td>Simulation shows zero executions</td></tr>
+        <tr><td>6</td><td>Negative: failing split with Stop On Exception</td><td>Order 103 with invalid data causing an error in mapping</td><td>Message Failed, orders 104, 105 not processed</td><td>MPL error details, trace</td></tr>
+        <tr><td>7</td><td>Same without Stop On Exception</td><td>Same file</td><td>Other orders processed; error still reported (check final status in your release)</td><td>MPL, receiver</td></tr>
+        <tr><td>8</td><td>XML declaration in splits</td><td>Splits that start with <code>&lt;?xml ...?&gt;</code>, then wrapped</td><td>With XML Modifier: valid; without: parsing error later</td><td>Toggle XML Modifier</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h3>Problem 1: Splitter executes zero times</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Completed, but no per-record processing happened</td></tr>
+      <tr><td>Where</td><td>Simulation / trace</td></tr>
+      <tr><td>Root cause</td><td>XPath does not match (root name, namespace, default namespace), or body is not XML</td></tr>
+      <tr><td>Fix</td><td>Test with <code>xmllint --xpath "count(...)"</code>; add namespace mapping; convert JSON/CSV first</td></tr>
+      <tr><td>Prevention</td><td>Count records into a property before splitting and alert when it is 0 unexpectedly</td></tr>
+    </tbody></table>
+
+    <h3>Problem 2: Empty values after switching to Iterating Splitter</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Fields empty in the per-split Content Modifier or mapping fails</td></tr>
+      <tr><td>Where</td><td>Trace after the splitter</td></tr>
+      <tr><td>Root cause</td><td>Downstream XPaths still start at the envelope root</td></tr>
+      <tr><td>Fix</td><td>Adjust paths to start at the record element, or use General Splitter</td></tr>
+      <tr><td>Prevention</td><td>Name the split step with its type, e.g. <code>IterSplit_Order</code></td></tr>
+    </tbody></table>
+
+    <h3>Problem 3: Gather fails or output is invalid XML</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Failure in Gather or a later XML step; parser complains about a processing instruction or content after the root (wording varies)</td></tr>
+      <tr><td>Where</td><td>MPL error details</td></tr>
+      <tr><td>Root cause</td><td>Splits carry XML declarations, Incoming Format does not match the content (text vs XML), or Combine at XPath paths are wrong</td></tr>
+      <tr><td>Fix</td><td>XML Modifier (Remove XML Declaration) before Gather; set the right Incoming Format; check both XPath fields</td></tr>
+      <tr><td>Prevention</td><td>Simulate with real payloads that include declarations</td></tr>
+    </tbody></table>
+
+    <h3>Problem 4: Parallel splitter times out</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Message Failed after roughly the configured timeout; error mentions a timeout in the splitter</td></tr>
+      <tr><td>Where</td><td>MPL</td></tr>
+      <tr><td>Root cause</td><td>Total work exceeds Timeout (in s), slow receivers, too few or too many threads causing throttling</td></tr>
+      <tr><td>Fix</td><td>Increase Timeout within the allowed range, tune Number of Concurrent Processes, add grouping to reduce calls</td></tr>
+      <tr><td>Prevention</td><td>Load-test with production-size data in a dev tenant</td></tr>
+    </tbody></table>
+
+    <h3>Problem 5: Header line becomes a record (line-break split)</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>First split fails in CSV to XML or creates a record "OrderID,Country..."</td></tr>
+      <tr><td>Where</td><td>Trace of split 0</td></tr>
+      <tr><td>Root cause</td><td>Line Break treats every line equally</td></tr>
+      <tr><td>Fix</td><td>Drop the header before splitting (Lab B) and add it back per chunk from a property</td></tr>
+      <tr><td>Prevention</td><td>Ask the partner whether files have headers, trailers and blank lines</td></tr>
+    </tbody></table>
+
+    <h3>Problem 6: Memory problems or very slow processing on large files</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>OutOfMemory-type failures, worker restarts, long processing</td></tr>
+      <tr><td>Where</td><td>MPL, tenant health</td></tr>
+      <tr><td>Root cause</td><td>Streaming off on a big file; a step before the splitter loads the whole body (Groovy <code>getBody(String)</code>, a mapping, a Content Modifier with <code>${in.body}</code>); Gather building a huge result</td></tr>
+      <tr><td>Fix</td><td>Streaming on; move heavy steps after the splitter; do not gather huge results, write per split instead</td></tr>
+      <tr><td>Prevention</td><td>Rule: the splitter is the first step that touches a big body</td></tr>
+    </tbody></table>
+
+    <h3>Problem 7: Results in wrong order</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Summary lists orders in random order</td></tr>
+      <tr><td>Where</td><td>Output</td></tr>
+      <tr><td>Root cause</td><td>Parallel Processing: completion order differs from input order</td></tr>
+      <tr><td>Fix</td><td>Keep <code>CamelSplitIndex</code> in each result and sort after Gather (XSLT <code>xsl:sort</code>, Topic 20), or process sequentially</td></tr>
+      <tr><td>Prevention</td><td>Ask whether order matters before enabling parallelism</td></tr>
+    </tbody></table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Splitter problem"] --> B{"Split executions as expected?"}
+  B -- "Zero" --> C["Check XPath, namespaces, body format"]
+  B -- "Too many" --> D["Header line or blank lines in Line Break"]
+  B -- "Yes" --> E{"Message Failed?"}
+  E -- "Timeout" --> F["Tune Timeout, threads, grouping"]
+  E -- "In Gather" --> G["Check Incoming Format and XML declarations"]
+  E -- "In a split" --> H["Check Stop On Exception and per-split errors"]
+  E -- "No" --> I{"Output wrong?"}
+  I -- "Empty fields" --> J["Iterating splitter path mismatch"]
+  I -- "Order wrong" --> K["Parallel processing: sort by index"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshooting decision tree for splitters.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>Splitter first for big bodies.</strong> Every step that reads the whole body before the splitter defeats streaming. Put the record count and batch header extraction in the cheapest possible form (a single XPath property) or extract them after the first split.</li>
+      <li><strong>Gather is not free.</strong> Gathering 50,000 results builds one large body in memory. For huge batches, write per split (SFTP append, JMS, Data Store) and send only a small summary.</li>
+      <li><strong>Grouping is your throughput dial.</strong> One API call per order is slow; one call with 5,000 orders hits limits. Grouping 100 to 500 is a common sweet spot, but measure with the real receiver.</li>
+      <li><strong>Parallel is for I/O, not CPU.</strong> Parallel processing helps when splits wait for slow receivers. It does not speed up pure mapping work on a busy tenant and it multiplies memory usage.</li>
+      <li><strong>Properties are copied in, not out.</strong> A property set inside a split is not visible after Gather. To aggregate counts, put them in the split body and compute after Gather, or use a Data Store / variables carefully (Topic 24).</li>
+      <li><strong>Exception design per split.</strong> If one failure must not fail the batch, catch errors per split (Local Integration Process with Exception Subprocess, Topic 14) and turn them into a FAILED result. Relying on "Stop On Exception off" alone gives a confusing final status.</li>
+      <li><strong>Restartability.</strong> A batch that failed at order 3,000 should not resend 2,999 orders. Use idempotent receivers or Idempotent Process Call (Topic 26).</li>
+      <li><strong>Monitoring size.</strong> Each split adds entries to the MPL. Very large batches at Debug/Trace level produce huge logs; keep Info and log only on the last split.</li>
+    </ul>
+    <h3>Splitter or something else?</h3>
+    <table>
+      <thead><tr><th>Need</th><th>Best tool</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td>Process each record of one message</td><td>Splitter</td><td>Built for it; streaming and parallel options</td></tr>
+        <tr><td>Fetch pages from an API until no more data</td><td>Looping Process Call (Topic 14)</td><td>The loop count is not known from the payload</td></tr>
+        <tr><td>Combine messages that arrive at different times</td><td>Aggregator (Topic 26)</td><td>Gather only combines splits of the same message</td></tr>
+        <tr><td>Send the same message to several receivers</td><td>Multicast (Topic 13)</td><td>Splitting divides content; multicast copies it</td></tr>
+        <tr><td>Tiny batches with complex cross-record logic</td><td>Mapping or XSLT on the whole message</td><td>No need to split if the receiver takes the batch</td></tr>
+      </tbody>
+    </table>
+    <h3>Rough sizing guide</h3>
+    <table>
+      <thead><tr><th>Input size</th><th>Streaming</th><th>Grouping</th><th>Parallel</th></tr></thead>
+      <tbody>
+        <tr><td>Up to a few MB, under 1,000 records</td><td>Optional</td><td>As receiver needs</td><td>Usually not needed</td></tr>
+        <tr><td>Tens of MB, thousands of records</td><td>On</td><td>50 to 500</td><td>Only if receivers are slow and tolerate concurrency</td></tr>
+        <tr><td>Hundreds of MB</td><td>On, splitter as first step</td><td>Large chunks, no Gather of the full result</td><td>Careful; measure memory first</td></tr>
+      </tbody>
+    </table>
+    <p>These are experience-based starting points, not SAP limits. Always measure in your own tenant; tenant size and other load change the picture.</p>
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Save batch-level values as properties before splitting</td><td>Expect sibling header elements in each split</td></tr>
+        <tr><td>Enable streaming for large inputs</td><td>Read <code>getBody(String)</code> in a script before the splitter</td></tr>
+        <tr><td>Remove XML declarations before wrapping or concatenating</td><td>Wrap fragments that start with <code>&lt;?xml</code></td></tr>
+        <tr><td>Count records independently of <code>CamelSplitSize</code></td><td>Use <code>CamelSplitSize</code> with streaming</td></tr>
+        <tr><td>Tune threads to the receiver's limits</td><td>Set 50 concurrent processes "to be fast"</td></tr>
+        <tr><td>Test 0, 1, N and N+1 for grouping</td><td>Test only with exactly divisible record counts</td></tr>
+        <tr><td>Sort by split index after parallel processing</td><td>Assume input order is preserved</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">War story: the vanishing batch header</span>A project used a General Splitter and expected the <code>&lt;BatchHeader&gt;</code> sibling in every split. The mapping took the plant from it. In the test file the header was inside a different parent and was copied; in production it was a sibling and was not. All orders went out with an empty plant. Fix: property from XPath before the splitter; the mapping reads it via a parameter.</div>
+    <div class="callout warn"><span class="c-title">War story: 50 threads against a small API</span>A developer enabled parallel processing with the maximum thread count to speed up a nightly price upload. The receiver's API gateway allowed 10 calls per second and answered the rest with HTTP 429. Half the splits failed and, with Stop On Exception off, the batch "completed" with errors. Fix: 5 threads, grouping 50, retry with backoff via JMS.</div>
+    <div class="callout warn"><span class="c-title">War story: the Gather that ate the tenant</span>A 400 MB inventory file was split with streaming (good) and then gathered back into one 1.2 GB XML (bad) for a single SFTP upload. The worker ran out of memory every night. Fix: SFTP receiver with append mode per split and a trailer written on the last split (<code>CamelSplitComplete</code>).</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. Difference between General and Iterating Splitter?</summary><div class="answer"><p>General keeps the enveloping elements (root and parents of the split element) in every split message. Iterating emits only the split element(s) without envelope.</p></div></details>
+    <details class="qa"><summary>Q2. What does Grouping do?</summary><div class="answer"><p>Puts N records into each split message. 5 records with grouping 2 give 3 messages (2, 2, 1).</p></div></details>
+    <details class="qa"><summary>Q3. Name the splitter types in the CPI palette.</summary><div class="answer"><p>General, Iterating, IDoc, PKCS#7/CMS, Tar and Zip splitters.</p></div></details>
+    <details class="qa"><summary>Q4. What are CamelSplitIndex, CamelSplitSize and CamelSplitComplete?</summary><div class="answer"><p>Exchange properties set by the splitter: 0-based index, total number of splits (reliable without streaming), and a boolean that is true on the last split. Read with <code>${property.CamelSplitIndex}</code>.</p></div></details>
+    <details class="qa"><summary>Q5. What does the XML Modifier do?</summary><div class="answer"><p>Removes the XML declaration and controls the handling of external DTD references so later XML steps can safely parse the document.</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. A batch of 10,000 orders must be posted to an API that accepts 200 per call. Configuration?</summary><div class="answer"><p>General Splitter on the order element, Grouping 200, Streaming on, optionally parallel with a thread count the API tolerates, per-group error handling, summary via Gather or per-group logging.</p></div></details>
+    <details class="qa"><summary>Q7. Every split needs the batch ID from the batch header. How?</summary><div class="answer"><p>Content Modifier before the splitter creates a property from XPath; properties are copied into every split.</p></div></details>
+    <details class="qa"><summary>Q8. A partner uploads ZIPs containing CSV and PDF files. You need only the CSVs.</summary><div class="answer"><p>Zip Splitter, then a Router on the file-name header (regex <code>.*\.csv</code>), CSV files to CSV to XML and processing, others to an End Message.</p></div></details>
+    <details class="qa"><summary>Q9. One failed order must not stop the others, but S/4 needs a status per order. Design?</summary><div class="answer"><p>Splitter with Stop On Exception off, per-split Local Integration Process with Exception Subprocess that converts errors into a FAILED result, Gather Combine at XPath, summary to S/4, failed orders parked in JMS for retry.</p></div></details>
+    <details class="qa"><summary>Q10. A CSV with a header line is split by Line Break with grouping 100. What goes wrong and how do you fix it?</summary><div class="answer"><p>Only the first chunk contains the header line. Drop the header before splitting, store it in a property, and prepend it per chunk if a downstream converter needs it.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. The split segment runs zero times. Causes?</summary><div class="answer"><p>XPath does not match (path, namespace, default namespace), the body is not XML, or the input has no records.</p></div></details>
+    <details class="qa"><summary>Q12. After Gather the next step fails with an XML parsing error. What do you check?</summary><div class="answer"><p>XML declarations inside split bodies, Incoming Format setting, Combine at XPath paths; add an XML Modifier to remove declarations.</p></div></details>
+    <details class="qa"><summary>Q13. Parallel splitting fails after five minutes. Why?</summary><div class="answer"><p>The default parallel processing timeout (commonly 300 s) was exceeded. Increase Timeout, tune threads and grouping, or check slow receivers.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. When would you avoid Gather after a splitter?</summary><div class="answer"><p>When the combined result would be very large or is not needed: write per split to the target (append, queue, data store) and send only a small summary or nothing.</p></div></details>
+    <details class="qa"><summary>Q15. Sequential vs parallel splitting: how do you decide?</summary><div class="answer"><p>Parallel when splits are independent, order does not matter and the bottleneck is waiting on receivers within their rate limits. Sequential when order matters, receivers are fragile, or memory is tight.</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Design the nightly 5,000-order batch from S/4 to country partners with per-order status back to S/4.</summary><div class="answer"><p>IDoc/SOAP sender → Content Modifier (BatchID, OrderCount) → General Splitter streaming, grouping 1, parallel 5, Stop On Exception off → Process Call to Local Integration Process (Router by country, mapping, receiver, Exception Subprocess producing FAILED result and JMS parking) → XML Modifier → Gather Combine at XPath → XSLT sort by index → wrapper → S/4 receiver. Monitoring: BatchID custom property, count check, JMS queue monitor.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">G-I-G-S-P-S: General, Iterating, Grouping, Streaming, Parallel, Stop</div>
+      <p><strong>One-line trick:</strong> "General keeps the Gift wrap, Iterating gives you just the Item."</p>
+      <p><strong>Real-life analogy:</strong> The loading dock: the splitter opens the pallet, workers handle boxes (in parallel if there are enough of them), Gather repacks the pallet. The XML Modifier removes the old shipping labels (declarations) before repacking.</p>
+      <div class="flow-line"><span>Save batch props</span><i>→</i><span>Split</span><i>→</i><span>Per-record work</span><i>→</i><span>Remove declaration</span><i>→</i><span>Gather</span><i>→</i><span>Wrap and send</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Item</th><th>Remember</th></tr></thead>
+      <tbody>
+        <tr><td>General vs Iterating</td><td>With envelope vs record only</td></tr>
+        <tr><td>Expression types</td><td>XPath, Line Break</td></tr>
+        <tr><td>Parallel settings</td><td>Number of Concurrent Processes, Timeout (in s)</td></tr>
+        <tr><td>Split properties</td><td><code>CamelSplitIndex</code> (0-based), <code>CamelSplitSize</code>, <code>CamelSplitComplete</code></td></tr>
+        <tr><td>Other splitters</td><td>IDoc, PKCS#7/CMS, Tar, Zip</td></tr>
+        <tr><td>Gather formats</td><td>Plain Text (Concatenate), XML Same Format (Combine, Combine at XPath), XML Different Format (Combine)</td></tr>
+        <tr><td>XML Modifier</td><td>Remove XML Declaration, external DTD handling</td></tr>
+      </tbody>
+    </table>
+    <h3>Split math drill</h3>
+    <table>
+      <thead><tr><th>Records</th><th>Grouping</th><th>Split messages</th><th>Index of last split</th><th>Records in last split</th></tr></thead>
+      <tbody>
+        <tr><td>5</td><td>none (1)</td><td>5</td><td>4</td><td>1</td></tr>
+        <tr><td>5</td><td>2</td><td>3</td><td>2</td><td>1</td></tr>
+        <tr><td>10</td><td>5</td><td>2</td><td>1</td><td>5</td></tr>
+        <tr><td>1,001</td><td>100</td><td>11</td><td>10</td><td>1</td></tr>
+        <tr><td>6 CSV lines incl. header, Line Break</td><td>none</td><td>6 (header is a split)</td><td>5</td><td>1</td></tr>
+      </tbody>
+    </table>
+    <p>Formula: splits = records divided by grouping, rounded up; last index = splits minus 1.</p>
+  </section>
+
+  <!-- ============ SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Splitters and XML Modifier: 3-minute revision</span><span>Topic 12</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>One composite message becomes many split messages; steps after the splitter run per split until Gather</td></tr>
+          <tr><td>Why it exists</td><td>Per-record routing, receiver limits, memory, error isolation</td></tr>
+          <tr><td>Key settings</td><td>Expression Type, XPath, Grouping, Streaming, Parallel Processing (threads, timeout), Stop On Exception</td></tr>
+          <tr><td>Expressions/code</td><td><code>/Orders/Order</code>, <code>${property.CamelSplitIndex}</code>, <code>${property.CamelSplitComplete} = 'true'</code>, <code>count(/Orders/Order)</code></td></tr>
+          <tr><td>Typical errors</td><td>Zero splits (XPath), empty fields after Iterating, header line as record, declaration inside Gather result, timeout</td></tr>
+          <tr><td>Performance tip</td><td>Splitter first, streaming on, grouping tuned, parallel only for I/O-bound work</td></tr>
+          <tr><td>Security tip</td><td>Never resolve external DTDs (XXE); use the XML Modifier's DTD handling</td></tr>
+          <tr><td>Interview one-liner</td><td>"General keeps the envelope, Iterating does not; properties go in, not out."</td></tr>
+          <tr><td>Memory trick</td><td>Gift wrap vs Item</td></tr>
+          <tr><td>Senior tip</td><td>Design per-split error handling and restartability before go-live</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>Q1. 7 records, Grouping 3: how many split messages, and what is CamelSplitIndex of the last?</summary><div class="answer"><p>3 messages (3, 3, 1); the last has index 2.</p></div></details>
+    <details class="qa"><summary>Q2. After an Iterating Splitter on <code>/Orders/Order</code>, which XPath reads the order ID?</summary><div class="answer"><p><code>/Order/OrderID</code>.</p></div></details>
+    <details class="qa"><summary>Q3. Is a property set inside a split available after Gather?</summary><div class="answer"><p>No. Split exchanges are copies; their properties do not flow back.</p></div></details>
+    <details class="qa"><summary>Q4. Why add an XML Modifier before wrapping split bodies?</summary><div class="answer"><p>To remove XML declarations that would otherwise end up inside the wrapper and make the document invalid.</p></div></details>
+    <details class="qa"><summary>Q5. Which Gather setting gives <code>&lt;Results&gt;</code> containing all <code>&lt;Result&gt;</code> elements?</summary><div class="answer"><p>Incoming Format XML (Same Format), Aggregation Algorithm Combine at XPath, source <code>/Result</code>, target <code>/Results</code>.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: NZ order extractor with chunks</span>
+      <p><strong>Goal:</strong> Build <code>ABC_Postman_to_Postman_NZChunks</code> that splits a batch, keeps NZ orders only and returns them in groups of 2 with a summary count.</p>
+      <p><strong>Input file:</strong> <code>batch5.xml</code> from Chapter 3, extended with orders 4500000106 (NZ), 4500000107 (NZ), 4500000108 (IN).</p>
+      <p><strong>Requirements:</strong></p>
+      <ol>
+        <li>Property <code>BatchID</code> and <code>NZCount</code> (XPath <code>count(/Orders/Order[Country='NZ'])</code>) before splitting.</li>
+        <li>General Splitter on <code>/Orders/Order</code>, Stop On Exception on.</li>
+        <li>Per split: Router (XML) keeps NZ (<code>/Orders/Order/Country = 'NZ'</code>), default produces nothing useful (Content Modifier with empty body).</li>
+        <li>XML Modifier removes declarations; Gather Combine at XPath into <code>/Orders</code>.</li>
+        <li>Wrapper adds <code>batch</code> and <code>count</code> attributes.</li>
+      </ol>
+      <p><strong>Acceptance criteria:</strong> 4 NZ orders in the result, attribute <code>count="4"</code>, response is well-formed XML; a batch without NZ orders returns <code>&lt;NZOrders count="0"/&gt;</code> or an agreed equivalent.</p>
+      <p><strong>Stretch goal:</strong> Re-split the gathered NZ orders with grouping 2 and return the number of groups.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <p>HTTPS → CM properties (BatchID, NZCount) → General Splitter <code>/Orders/Order</code> → Router: route NZ to CM that sets body to the Order element only (Filter <code>/Orders/Order</code> Node), default to CM with empty body → XML Modifier (Remove XML Declaration) → Gather (XML Same Format, Combine at XPath, source <code>/Order</code>, target <code>/Orders</code>; if empty bodies cause trouble, let the default route produce <code>&lt;Order skip="true"/&gt;</code> and remove those afterwards with a Filter <code>//Order[not(@skip)]</code> Nodelist) → CM wrapper <code>&lt;NZOrders batch="${property.BatchID}" count="${property.NZCount}"&gt;${in.body}&lt;/NZOrders&gt;</code>. For the empty case, a Router before the splitter on <code>${property.NZCount} = '0'</code> returns the empty document directly.</p>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

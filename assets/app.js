@@ -5,6 +5,9 @@
      data-topic  topic file name (topic pages only) */
 (function () {
   "use strict";
+  /* Stop Mermaid's own auto-render on window load: it would draw diagrams while the access gate still hides
+     the page (display:none), which yields broken "Syntax error" images. renderMermaid() draws them after unlock. */
+  if (window.mermaid) window.mermaid.initialize({ startOnLoad: false });
   var body = document.body;
   var root = body.getAttribute("data-root") || "";
   var trackId = body.getAttribute("data-track") || "";
@@ -285,6 +288,22 @@
     }
   }
 
+  /* ---------- copy buttons on code blocks ---------- */
+  function buildCodeCopy() {
+    [].forEach.call(document.querySelectorAll(".content .code"), function (box) {
+      var head = box.querySelector(".code-head"), pre = box.querySelector("pre");
+      if (!head || !pre || head.querySelector(".code-copy")) return;
+      var b = document.createElement("button"); b.type = "button"; b.className = "code-copy"; b.textContent = "Copy";
+      b.addEventListener("click", function () {
+        var txt = pre.innerText, done = function () { b.textContent = "Copied"; setTimeout(function () { b.textContent = "Copy"; }, 1500); };
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done, function () { fallback(); });
+        else fallback();
+        function fallback() { var r = document.createRange(); r.selectNodeContents(pre); var s = getSelection(); s.removeAllRanges(); s.addRange(r); try { document.execCommand("copy"); done(); } catch (e) {} s.removeAllRanges(); }
+      });
+      head.appendChild(b);
+    });
+  }
+
   /* ---------- wrap bare tables ---------- */
   function wrapTables() {
     [].forEach.call(document.querySelectorAll(".content table"), function (t) {
@@ -322,10 +341,12 @@
         edgeLabelBackground: "#f1f3f9", noteBkgColor: "#fdf3e2", noteTextColor: "#5a3b00", actorBkg: "#e8f1fc", actorTextColor: "#1c2233"
       }
     });
-    try {
-      var p = window.mermaid.run({ nodes: els });
-      if (p && p.catch) p.catch(function (e) { console.warn("Mermaid:", e); });
-    } catch (e) { console.warn("Mermaid:", e); }
+    /* Measure labels only after the web fonts are ready, otherwise labels get clipped. */
+    var fontsReady = document.fonts && document.fonts.load
+      ? Promise.all([document.fonts.load("14px Inter"), document.fonts.load("600 14px Inter"), document.fonts.ready]).catch(function () {})
+      : Promise.resolve();
+    fontsReady.then(function () { return window.mermaid.run({ nodes: els }); })
+      .catch(function (e) { console.warn("Mermaid:", e); });
   }
 
   /* ---------- access gate ----------
@@ -407,6 +428,7 @@
     buildToc();
     buildTopicExtras();
     buildResources();
+    buildCodeCopy();
     wrapTables();
     if (location.hash) { var tgt = document.getElementById(location.hash.slice(1)); if (tgt) setTimeout(function () { tgt.scrollIntoView(); }, 0); }
     window.addEventListener("scroll", spy, { passive: true });

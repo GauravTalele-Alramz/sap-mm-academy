@@ -1,0 +1,1078 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloud Connector &amp; On-Premise Connectivity · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="31-cloud-connector.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 31 · Phase 3 · Mastery &amp; Architecture</div>
+    <h1>Cloud Connector &amp; On-Premise Connectivity</h1>
+    <p>Install SAP Cloud Connector, connect it to your BTP subaccount with location ID <code>ABC_PUNE</code>, expose exactly the on-premise hosts, ports, paths and function modules CPI may use through virtual hosts such as <code>s4d-virtual:44300</code>, and call them from iFlows with Proxy Type On-Premise, proven end to end with a local open-source mock server.</p>
+    <div class="hero-chips"><span>Reverse invoke</span><span>Location ID ABC_PUNE</span><span>Virtual host</span><span>Access Control</span><span>Resources</span><span>Proxy Type On-Premise</span><span>Connectivity Tests</span><span>Principal propagation</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>Cloud Integration runs in SAP's data centre (for ABC: the Cloud Foundry region Europe (Frankfurt), <code>cf-eu10</code>). ABC's S/4HANA system <code>S4D</code> runs in ABC's own data centre in Pune, behind a corporate firewall, with private host names such as <code>s4dapp01.abc.local</code> that the internet cannot resolve. A cloud tenant therefore has no way to open a connection to it. The security team will also never accept "open an inbound port on the firewall and publish S/4HANA to the internet".</p>
+    <p><strong>SAP Cloud Connector</strong> (often abbreviated SCC or CC) solves this. It is a small Java application that ABC installs <em>inside</em> its own network. On start-up it opens an <strong>outbound</strong> TLS connection to the SAP BTP <strong>Connectivity service</strong> of a subaccount and keeps it open. When CPI later wants to call S/4HANA, the request travels down this already established tunnel to Cloud Connector, which forwards it to the internal host. This is called <strong>reverse invoke</strong>: the connection is opened from inside to outside, but requests flow from outside to inside.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Think of a secure office building where outsiders may not enter. Instead of handing out door keys, the building sends its own trusted receptionist to sit at a desk in SAP's lobby with a private phone line back to the building. When CPI needs something, it asks the receptionist. The receptionist checks a printed list ("CPI may talk to the sales order desk on floor 3, nothing else"), calls inside on the private line and brings the answer back. Nobody from outside ever walks through the front door, and the list decides exactly what is allowed.</div>
+
+    <h3>Why it exists</h3>
+    <div class="card-grid">
+      <div class="card"><h4>No inbound firewall ports</h4><p>Only outbound HTTPS (port 443) from Cloud Connector to SAP BTP is needed. The firewall stays closed for inbound traffic.</p></div>
+      <div class="card"><h4>Fine-grained allow list</h4><p>Only explicitly mapped hosts, ports, URL paths and RFC function modules are reachable. Everything else is rejected by Cloud Connector itself.</p></div>
+      <div class="card"><h4>Hides internal names</h4><p>CPI only knows a <strong>virtual host</strong> (<code>s4d-virtual:44300</code>), never the real host name or IP address.</p></div>
+      <div class="card"><h4>Audit and control</h4><p>The on-premise administrator owns the configuration, sees every connection, can switch it off instantly and keeps an audit log of changes.</p></div>
+    </div>
+
+    <h3>Where it sits in the landscape</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  subgraph BTP["SAP BTP subaccount abc-dev, cf-eu10"]
+    I["iFlow: OData receiver, Proxy Type On-Premise"] --> CS["Connectivity service"]
+  end
+  subgraph ABC["ABC data centre Pune"]
+    CC["Cloud Connector, location ABC_PUNE"]
+    S4["S4D s4dapp01.abc.local:44300"]
+    MK["Mock server localhost:8080"]
+  end
+  CC -->|"1. outbound TLS tunnel, port 443"| CS
+  CS -.->|"2. request via tunnel"| CC
+  CC -->|"3. virtual s4d-virtual:44300"| S4
+  CC -->|"virtual abc-mock-virtual:80"| MK
+</pre>
+      <div class="diagram-caption">Figure: Cloud Connector opens the tunnel from inside (1). CPI requests use that tunnel in reverse (2). Cloud Connector maps the virtual host to the real internal host (3).</div>
+    </div>
+
+    <h3>Cloud Connector compared with other ways to reach on-premise systems</h3>
+    <table>
+      <thead><tr><th>Approach</th><th>How it works</th><th>Inbound firewall port</th><th>Granularity</th><th>Typical verdict for CPI</th></tr></thead>
+      <tbody>
+        <tr><td>SAP Cloud Connector</td><td>Outbound tunnel, reverse invoke, virtual hosts</td><td>None</td><td>Host, port, URL path, RFC function</td><td>Standard, supported by all relevant CPI adapters</td></tr>
+        <tr><td>Reverse proxy in a DMZ (for example SAP Web Dispatcher or another web server)</td><td>Publishes selected URLs to the internet with TLS</td><td>Yes, 443 to the DMZ</td><td>URL rules in the proxy</td><td>Possible for HTTP; needs IP allow lists, certificates and security approval; no RFC</td></tr>
+        <tr><td>Site-to-site VPN or private link</td><td>Network-level connection between cloud and data centre</td><td>Depends on the setup</td><td>Network ranges</td><td>Not how multi-tenant CPI normally reaches on-premise; check SAP's current private connectivity offerings for your plan</td></tr>
+        <tr><td>Exposing S/4HANA directly</td><td>Public DNS and port</td><td>Yes</td><td>None</td><td>Never acceptable</td></tr>
+        <tr><td>Back end pushes to CPI</td><td>On-premise system calls the public CPI endpoint</td><td>None</td><td>Endpoint and role</td><td>Fine for push scenarios; does not help when CPI must pull or call synchronously</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Life of one request</h3>
+    <ol>
+      <li>An iFlow step calls <code>http://s4d-virtual:44300/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder</code> with Proxy Type <strong>On-Premise</strong> and Location ID <code>ABC_PUNE</code>.</li>
+      <li>The adapter does not resolve <code>s4d-virtual</code> in DNS. It sends the request to the <strong>connectivity proxy</strong> of the Connectivity service, together with the location ID.</li>
+      <li>The Connectivity service finds the Cloud Connector connected to subaccount <code>abc-dev</code> with that location ID and pushes the request down its tunnel.</li>
+      <li>Cloud Connector looks up its <strong>Cloud To On-Premise</strong> table: is there a mapping for virtual host <code>s4d-virtual</code>, port <code>44300</code>? Is the path <code>/sap/opu/odata/sap/API_SALES_ORDER_SRV</code> an allowed <strong>resource</strong>?</li>
+      <li>If yes, it opens a connection to the <strong>internal host</strong> <code>s4dapp01.abc.local:44300</code> using the configured back-end protocol (HTTPS), forwards the request and streams the response back up the tunnel. If not, it rejects the call and logs it.</li>
+    </ol>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>SAP Cloud Connector (SCC)</td><td>On-premise agent (Java application) that links a network to one or more BTP subaccounts through outbound tunnels.</td></tr>
+        <tr><td>Reverse invoke</td><td>Connection is opened from on-premise to cloud; requests then travel from cloud to on-premise inside it.</td></tr>
+        <tr><td>Tunnel</td><td>The long-lived, TLS-encrypted connection between Cloud Connector and the Connectivity service of a subaccount.</td></tr>
+        <tr><td>Connectivity service</td><td>BTP service that runs the cloud end of the tunnel and offers a proxy that cloud applications (including CPI) use to reach on-premise systems.</td></tr>
+        <tr><td>Subaccount</td><td>The BTP subaccount (Topic 4) that Cloud Connector connects to. One Cloud Connector can serve several subaccounts.</td></tr>
+        <tr><td>Region / region host</td><td>The BTP region of the subaccount, for ABC Europe (Frankfurt) Cloud Foundry, region host <code>cf.eu10.hana.ondemand.com</code>.</td></tr>
+        <tr><td>Location ID</td><td>A free-text name that distinguishes several Cloud Connectors connected to the <em>same</em> subaccount. ABC uses <code>ABC_PUNE</code>. CPI must send the same value.</td></tr>
+        <tr><td>Internal host / port</td><td>The real host name (or IP) and port of the back end, visible only inside ABC's network.</td></tr>
+        <tr><td>Virtual host / port</td><td>The alias that cloud applications use. Cloud Connector translates it to the internal host and port.</td></tr>
+        <tr><td>System mapping</td><td>One row in Cloud To On-Premise: virtual host and port to internal host and port, with back-end type, protocol and principal type.</td></tr>
+        <tr><td>Resource</td><td>An allowed URL path (HTTP) or function module name (RFC) below a system mapping. No resource, no access.</td></tr>
+        <tr><td>Access policy</td><td>For an HTTP resource: <strong>Path only</strong> or <strong>Path and all sub-paths</strong>. For RFC: exact name or prefix.</td></tr>
+        <tr><td>Back-end type</td><td>What kind of system the mapping points to (ABAP System, SAP Gateway, SAP HANA, Non-SAP System and others). Influences the fields offered.</td></tr>
+        <tr><td>Principal type</td><td>How the user identity is passed: None, X.509 Certificate (principal propagation) or Kerberos.</td></tr>
+        <tr><td>Principal propagation</td><td>Forwarding the identity of the cloud user to the back end. Cloud Connector issues a short-lived X.509 certificate for the user that the back end trusts.</td></tr>
+        <tr><td>System certificate</td><td>Cloud Connector's own client certificate, used to authenticate to back ends over TLS and for principal propagation.</td></tr>
+        <tr><td>Master / shadow</td><td>High-availability pair: the master serves traffic; the shadow monitors it and takes over if the master fails.</td></tr>
+        <tr><td>Proxy Type On-Premise</td><td>Setting in CPI receiver adapters that routes the call through the Connectivity service and Cloud Connector instead of the internet.</td></tr>
+        <tr><td>Portable version</td><td>Zip/tar archive started from a script; for development and tests, no operating-system service.</td></tr>
+        <tr><td>Installer version</td><td>MSI (Windows) or RPM (Linux) that installs Cloud Connector as a service; required for productive use.</td></tr>
+        <tr><td>SapMachine</td><td>SAP's open-source build of OpenJDK. One of the Java runtimes supported by Cloud Connector.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC wants CPI to read and create sales orders in <code>S4D</code> client 100 (Topic 32), call BAPIs over RFC (Topic 33) and drop files on an internal SFTP server (Topic 29). The Basis team installs Cloud Connector on a Windows server in Pune, connects it to subaccount <code>abc-dev</code> with location ID <code>ABC_PUNE</code> and exposes three things only: the OData services of <code>S4D</code>, a short list of BAPIs, and the SFTP server. In this topic you will practise the same set-up on your own laptop with an open-source mock server standing in for S/4HANA.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Subaccount</div><div class="v">abc-dev (cf-eu10)</div></div>
+      <div class="data-card"><div class="k">Location ID</div><div class="v">ABC_PUNE</div></div>
+      <div class="data-card"><div class="k">S/4 virtual host</div><div class="v">s4d-virtual:44300</div></div>
+      <div class="data-card"><div class="k">S/4 internal host</div><div class="v">s4dapp01.abc.local:44300</div></div>
+      <div class="data-card"><div class="k">Lab virtual host</div><div class="v">abc-mock-virtual:80</div></div>
+      <div class="data-card"><div class="k">Lab internal host</div><div class="v">localhost:8080</div></div>
+      <div class="data-card"><div class="k">Lab iFlow</div><div class="v">ABC_CPI_to_Mock_OnPremPing</div></div>
+      <div class="data-card"><div class="k">Admin UI</div><div class="v">https://localhost:8443</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Subaccount to connect Cloud Connector to, and a CPI tenant to call through it</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite via booster (<a href="05-integration-suite-setup.html">Topic 5</a>). Cloud Connector works with trial subaccounts</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Project landscape <code>abc-dev</code>, <code>abc-qa</code>, <code>abc-prod</code></td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Connectivity service is part of the platform; no separate entitlement is normally needed</td></tr>
+        <tr><td>SAP Cloud Connector</td><td>The on-premise agent itself</td><td><a href="https://tools.hana.ondemand.com/#cloud" target="_blank" rel="noopener">tools.hana.ondemand.com/#cloud</a></td><td>Free download (SAP software, accept the SAP license)</td><td>None: no open-source substitute for the tunnel to BTP</td><td>Portable zip for the lab; installer for real servers</td></tr>
+        <tr><td>Java runtime (JDK)</td><td>Cloud Connector is a Java application</td><td><a href="https://sapmachine.io" target="_blank" rel="noopener">sapmachine.io</a></td><td>Open source (SapMachine)</td><td>SapMachine is itself open source; SAP JVM is also listed on the tools page for some versions</td><td>Use the major version listed for your Cloud Connector release in its prerequisites (check SAP Help); set <code>JAVA_HOME</code> for the portable version</td></tr>
+        <tr><td>WireMock</td><td>Local mock "back end" exposed through Cloud Connector in the lab</td><td><a href="https://wiremock.org" target="_blank" rel="noopener">wiremock.org</a></td><td>Open source</td><td>Itself open source</td><td>Standalone JAR (needs Java, you already have SapMachine) or Docker image</td></tr>
+        <tr><td>json-server</td><td>Alternative mock with a full fake REST API from one JSON file</td><td><a href="https://github.com/typicode/json-server" target="_blank" rel="noopener">github.com/typicode/json-server</a></td><td>Open source</td><td>Itself open source</td><td>Needs Node.js (<a href="https://nodejs.org" target="_blank" rel="noopener">nodejs.org</a>, open source)</td></tr>
+        <tr><td>curl</td><td>Test the mock locally and call your iFlow</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td><code>curl.exe</code> ships with Windows 10 and 11</td></tr>
+        <tr><td>Postman</td><td>Graphical API client</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a></td><td>Reuse the OAuth client from <a href="07-first-iflow.html">Topic 7</a></td></tr>
+        <tr><td>OpenSSL</td><td>Inspect certificates (system certificate, back-end server certificate)</td><td><a href="https://www.openssl.org" target="_blank" rel="noopener">openssl.org</a></td><td>Open source</td><td>KeyStore Explorer (<a href="https://keystore-explorer.org" target="_blank" rel="noopener">keystore-explorer.org</a>), also open source</td><td>Git for Windows includes an <code>openssl</code> binary</td></tr>
+        <tr><td>Code editor</td><td>Edit mock mappings and JSON</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>JSON extension</td></tr>
+        <tr><td>SFTPGo / Mailpit (optional)</td><td>Further back ends to expose as TCP mappings</td><td><a href="https://github.com/drakkan/sftpgo" target="_blank" rel="noopener">SFTPGo</a>, <a href="https://mailpit.axllent.org" target="_blank" rel="noopener">Mailpit</a></td><td>Open source</td><td>Itself open source</td><td>Used in <a href="29-mail-sftp-compression.html">Topic 29</a></td></tr>
+        <tr><td>SAP Help Portal</td><td>Reference for Cloud Connector and the Connectivity service</td><td><a href="https://help.sap.com/docs/connectivity" target="_blank" rel="noopener">help.sap.com/docs/connectivity</a> and <a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Cloud Connector Prerequisites", "Configure Access Control (HTTP)", "Connectivity Tests"</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">Never expose your laptop or a test server to the internet</span>A public tunnel tool or an opened router port would make your mock reachable by anyone. Cloud Connector exposes it only to your own subaccount and only on the paths you allow. That is the whole point of this topic, so do not take shortcuts.</div>
+
+    <h3>2. Roles and permissions</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Who / role</th><th>Where</th></tr></thead>
+      <tbody>
+        <tr><td>Connect Cloud Connector to a subaccount</td><td>A BTP user with the <code>Cloud Connector Administrator</code> role collection in that subaccount (or Subaccount Administrator, which typically includes it; check your setup)</td><td>BTP cockpit → Subaccount → Security → Users</td></tr>
+        <tr><td>Install Cloud Connector on a server</td><td>Local OS administrator (Windows) or root (Linux)</td><td>The on-premise machine</td></tr>
+        <tr><td>Configure mappings and resources</td><td>Cloud Connector UI user (initially <code>Administrator</code>; later LDAP users with admin or display roles)</td><td><code>https://&lt;scc-host&gt;:8443</code></td></tr>
+        <tr><td>Use Proxy Type On-Premise in iFlows and deploy</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Integration Suite → Design</td></tr>
+        <tr><td>Run the Cloud Connector connectivity test</td><td><code>PI_Administrator</code> or a developer role with monitoring access (names can differ in newer Integration Suite setups)</td><td>Integration Suite → Monitor</td></tr>
+        <tr><td>Firewall change for outbound 443</td><td>ABC network team</td><td>Corporate proxy / firewall</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="04-btp-account-model.html">Topic 4</a>: subaccounts, regions, subaccount ID.</li>
+      <li><a href="05-integration-suite-setup.html">Topic 5</a> and <a href="07-first-iflow.html">Topic 7</a>: a working tenant and a deployable HTTPS iFlow called from curl.</li>
+      <li><a href="15-request-reply-enrichers.html">Topic 15</a>: Request Reply and the HTTP receiver adapter.</li>
+      <li><a href="28-adapters-overview.html">Topic 28</a>: Proxy Type and Location ID fields in receiver adapters.</li>
+      <li><a href="30-security-essentials.html">Topic 30</a>: TLS, keystore, client certificates and principal propagation basics.</li>
+    </ul>
+
+    <h3>4. Sample files you will use</h3>
+    <table>
+      <thead><tr><th>File</th><th>Purpose</th><th>Shown in</th></tr></thead>
+      <tbody>
+        <tr><td><code>C:\cpi-labs\topic31\wiremock\mappings\stock.json</code></td><td>WireMock stub: stock for material FG100</td><td>Chapter 4 Part A</td></tr>
+        <tr><td><code>C:\cpi-labs\topic31\wiremock\mappings\ping.json</code></td><td>WireMock stub: health check</td><td>Chapter 4 Part A</td></tr>
+        <tr><td><code>C:\cpi-labs\topic31\db.json</code></td><td>json-server data (variation)</td><td>Chapter 5</td></tr>
+        <tr><td><code>stock-request.xml</code></td><td>Payload sent to the lab iFlow</td><td>Chapter 4 Part E</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5. Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Need</th></tr></thead>
+      <tbody>
+        <tr><td>BTP subaccount with Integration Suite</td><td>You can open Design and Monitor</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Your BTP user has <code>Cloud Connector Administrator</code></td><td>Cockpit → Security → Users → your user → Role Collections</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Subaccount ID copied</td><td>Cockpit → subaccount Overview shows the Subaccount ID (a GUID on Cloud Foundry)</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>SapMachine JDK installed, <code>java -version</code> works</td><td>Terminal output shows the SapMachine version</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Outbound HTTPS to <code>*.hana.ondemand.com</code> allowed</td><td>Ask the network team to allow the region hosts listed in the Cloud Connector network prerequisites in SAP Help; <code>curl -I https://help.sap.com</code> only proves general internet access</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Ports 8443 and 8080 free on the laptop</td><td><code>netstat -ano | findstr :8443</code> shows nothing</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Deployable HTTPS iFlow and OAuth client (Topic 7)</td><td>You can call an iFlow with curl</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Access to a real S/4HANA</td><td>Not needed: the mock replaces it</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">Trial vs enterprise, Neo vs Cloud Foundry</span>Cloud Connector connects to trial, free tier and enterprise subaccounts alike. On Cloud Foundry you identify the subaccount by its <strong>subaccount ID</strong> (GUID); on the legacy Neo environment it was the subaccount technical name. Neo region hosts (<code>hana.ondemand.com</code>, <code>eu2.hana.ondemand.com</code>) differ from Cloud Foundry ones (<code>cf.eu10.hana.ondemand.com</code>). Pick the region that matches your subaccount, not your physical location.</div>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 What happens under the hood</h3>
+    <p>Cloud Connector is a Java server application with an embedded web server for its administration UI (default port <strong>8443</strong>, HTTPS). When you connect a subaccount it authenticates once with your BTP user, receives a client certificate for that subaccount, and from then on authenticates the tunnel with this certificate (your password is not stored for the tunnel). The tunnel is kept alive; if it breaks, Cloud Connector reconnects automatically.</p>
+    <p>On the CPI side, a receiver adapter with <strong>Proxy Type On-Premise</strong> behaves like any HTTP client that uses a forward proxy: the Camel endpoint sends the request to the connectivity proxy, adds the location ID (as a proxy header such as <code>SAP-Connectivity-SCC-Location_ID</code>) and the subaccount context. The message body is streamed; Cloud Connector itself does not parse or store payloads, it forwards bytes. That is why you never see a business payload in the Cloud Connector UI, only connection metadata and traces you explicitly switch on.</p>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant F as iFlow receiver adapter
+  participant P as Connectivity proxy
+  participant C as Cloud Connector ABC_PUNE
+  participant B as Backend s4dapp01
+  C->>P: Open TLS tunnel at start-up, outbound 443
+  F->>P: GET http://s4d-virtual:44300/sap/opu/odata/... plus Location ID
+  P->>C: Forward through tunnel
+  C->>C: Check mapping, port and resource path
+  C->>B: HTTPS to s4dapp01.abc.local:44300
+  B-->>C: HTTP 200 plus body
+  C-->>P: Response through tunnel
+  P-->>F: HTTP 200, body continues in iFlow
+</pre>
+      <div class="diagram-caption">Figure: Internal flow of an on-premise call. The access check happens in Cloud Connector, inside ABC's network.</div>
+    </div>
+
+    <div class="callout tip"><span class="c-title">Why the CPI URL starts with http://</span>For HTTP-based adapters with Proxy Type On-Premise you normally write <code>http://s4d-virtual:44300/...</code>, even when the back end speaks HTTPS. The hop from CPI to Cloud Connector is already encrypted by the tunnel, and the protocol to the back end is defined by the <strong>Protocol</strong> field of the Cloud Connector mapping (HTTPS). Using <code>https://</code> in CPI would try to do TLS end to end through the proxy, which is not how the mapping is designed. Follow SAP Help for your adapter if in doubt.</div>
+
+    <h3>3.2 Download options</h3>
+    <table>
+      <thead><tr><th>Variant</th><th>Format</th><th>Runs as</th><th>Use for</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Portable, Windows</td><td>ZIP</td><td>Console process started with <code>go.bat</code></td><td>Laptops, labs, quick tests</td><td>Stops when you close the window or log off; no automatic upgrade; not for production</td></tr>
+        <tr><td>Portable, Linux</td><td>tar.gz</td><td>Process started with <code>go.sh</code></td><td>Dev servers, containers for experiments</td><td>Needs <code>JAVA_HOME</code> set</td></tr>
+        <tr><td>Portable, macOS</td><td>tar.gz</td><td>Process started with <code>go.sh</code></td><td>Developer machines only</td><td>macOS is for non-productive use (check the prerequisites page)</td></tr>
+        <tr><td>Installer, Windows</td><td>MSI</td><td>Windows service (named after Cloud Connector)</td><td>Productive servers</td><td>Run the MSI as administrator; choose the JDK folder during install</td></tr>
+        <tr><td>Installer, Linux</td><td>RPM inside a zip</td><td>systemd daemon</td><td>Productive servers (supported SUSE and Red Hat versions)</td><td>Installs below <code>/opt/sap/scc</code>; check the supported distribution list</td></tr>
+      </tbody>
+    </table>
+    <p>The tools page lists the current Cloud Connector version (2.x) and, below it, the JVMs you can use. Supported operating systems, processor architectures and Java major versions change with releases, so always read the prerequisites page in SAP Help for the exact release you download. As a rule of thumb: Windows Server and SUSE/Red Hat Linux on x86_64 for production, a current long-term-support SapMachine JDK as runtime, and at least a few GB of free disk for logs and traces.</p>
+
+    <h3>3.3 Initial setup screens</h3>
+    <table>
+      <thead><tr><th>Screen</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Logon</td><td><strong>User Name</strong> / <strong>Password</strong></td><td>Initial <code>Administrator</code> / <code>manage</code></td><td>First logon to the admin UI</td><td>Administrator / manage</td><td>Browser warns about a self-signed certificate; accept for the lab, replace the UI certificate in production</td></tr>
+        <tr><td>First logon</td><td><strong>Current Password</strong>, <strong>New Password</strong>, <strong>Repeat New Password</strong></td><td>Password rules of the UI</td><td>Forces you to change the default password</td><td>a strong password stored in your password manager</td><td>Forgetting it on a portable install means reinstalling; document it in the team vault</td></tr>
+        <tr><td>First logon</td><td>Installation type (Master / Shadow)</td><td>Master (Primary Installation), Shadow (Backup Installation)</td><td>Role of this instance in a high-availability pair</td><td>Master</td><td>Choose Master for a single instance; the label may differ by release</td></tr>
+        <tr><td>Configuration → Cloud</td><td>HTTPS proxy host / port / user</td><td>Corporate proxy settings</td><td>Used when outbound internet goes through a proxy</td><td><code>proxy.abc.local:3128</code></td><td>Missing proxy settings are the number one reason a server cannot connect</td></tr>
+        <tr><td>Configuration → User Interface</td><td>UI certificate, Authentication (Local or LDAP)</td><td>Self-signed, CSR-based, imported PKCS#12; local user or LDAP</td><td>Who can log on to the UI and with which certificate</td><td>LDAP against ABC Active Directory</td><td>Local <code>Administrator</code> only is fine for a lab, not for production</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 Define Subaccount</h3>
+    <p>Open <span class="path">Connector → Add Subaccount</span> (the button text may be "Add Subaccount" or a plus icon depending on release). There are two ways: type every value manually, or download an <strong>authentication data</strong> file from the BTP cockpit (<span class="path">Subaccount → Connectivity → Cloud Connectors</span>, download authentication data) and upload it, which fills region and subaccount for you.</p>
+    <table>
+      <thead><tr><th>Tab / screen</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Define Subaccount</td><td><strong>Region</strong></td><td>Drop-down of BTP regions</td><td>Selects the region host of the Connectivity service</td><td>Europe (Frankfurt) - AWS, <code>cf.eu10.hana.ondemand.com</code></td><td>Must match where the subaccount lives. Trial subaccounts are often in <code>cf.us10</code> or <code>cf.ap21</code>; read it from the cockpit</td></tr>
+        <tr><td>Define Subaccount</td><td><strong>Subaccount</strong></td><td>Subaccount ID (GUID) on Cloud Foundry</td><td>Identifies the subaccount</td><td><code>3f6a1c2e-...-9b7d</code></td><td>Not the display name and not the subdomain</td></tr>
+        <tr><td>Define Subaccount</td><td><strong>Display Name</strong></td><td>Free text</td><td>Label in the Cloud Connector UI</td><td><code>ABC DEV CPI</code></td><td>Purely cosmetic, but use it: one Cloud Connector often serves dev and QA</td></tr>
+        <tr><td>Define Subaccount</td><td><strong>Subaccount User</strong> / <strong>Password</strong></td><td>BTP user (email or user ID, depending on identity provider) and password</td><td>Authenticates the initial connection</td><td><code>basis.admin@abc-manufacturing.example.com</code></td><td>User needs the Cloud Connector Administrator role collection. With a custom identity provider, the login name format may differ; check SAP Help</td></tr>
+        <tr><td>Define Subaccount</td><td><strong>Location ID</strong></td><td>Free text; empty means default location</td><td>Distinguishes several Cloud Connectors in one subaccount</td><td><code>ABC_PUNE</code></td><td>Case-sensitive in practice; CPI must send the identical value. Empty here means CPI must leave Location ID empty</td></tr>
+        <tr><td>Define Subaccount</td><td><strong>Description</strong></td><td>Free text</td><td>Documentation</td><td><code>Pune DC, Basis team, ticket CHG-1042</code></td><td>Put the owner and change number here</td></tr>
+        <tr><td>Subaccount overview</td><td>Connection status and <strong>Connect / Disconnect</strong></td><td>Connected, Disconnected, error states</td><td>Shows and controls the tunnel</td><td>Connected (green)</td><td>Disconnect is your emergency stop</td></tr>
+        <tr><td>Subaccount overview</td><td>Subaccount certificate validity</td><td>Date</td><td>The certificate used for the tunnel</td><td>Valid until one year from now</td><td>Renew before it expires (the UI offers a refresh action); expiry silently breaks every on-premise call</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 Cloud To On-Premise: system mapping (Access Control tab)</h3>
+    <p>Open <span class="path">&lt;your subaccount&gt; → Cloud To On-Premise → Access Control → Add (plus icon)</span>. A wizard asks one question per screen. The fields below are those of the HTTP and RFC variants; labels may differ slightly by release, check SAP Help.</p>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Access Control</td><td><strong>Back-end Type</strong></td><td>ABAP System, SAP Gateway, SAP HANA, SAP Business One, Non-SAP System, and others by release</td><td>Classifies the target; influences offered protocols and principal types</td><td>ABAP System for S4D, Non-SAP System for the mock</td><td>Choosing "Non-SAP System" for an ABAP back end hides RFC options</td></tr>
+        <tr><td>Access Control</td><td><strong>Protocol</strong></td><td>HTTP, HTTPS, RFC, RFC SNC, TCP, TCP SSL, LDAP, LDAPS (by back-end type)</td><td>Protocol Cloud Connector uses <em>towards the back end</em></td><td>HTTPS for S4D, HTTP for the mock</td><td>SFTP, SMTP, IMAP use TCP; IDoc and OData use HTTP(S); RFC adapter uses RFC</td></tr>
+        <tr><td>Access Control</td><td><strong>Internal Host</strong></td><td>Host name or IP reachable from the Cloud Connector machine</td><td>Real target</td><td><code>s4dapp01.abc.local</code> or <code>localhost</code></td><td>Resolved on the Cloud Connector server, not on your PC</td></tr>
+        <tr><td>Access Control</td><td><strong>Internal Port</strong></td><td>Port number (HTTP/S, TCP) or, for RFC, the instance number / message server data</td><td>Real port</td><td><code>44300</code>, <code>8080</code></td><td>ABAP HTTPS ports are usually 443NN where NN is the instance number</td></tr>
+        <tr><td>Access Control</td><td><strong>Virtual Host</strong></td><td>Any name</td><td>Alias that CPI uses</td><td><code>s4d-virtual</code>, <code>abc-mock-virtual</code></td><td>Use names that do not exist in DNS; never reuse the real host name (it leaks topology)</td></tr>
+        <tr><td>Access Control</td><td><strong>Virtual Port</strong></td><td>Any port number</td><td>Alias port that CPI uses</td><td><code>44300</code>, <code>80</code></td><td>Virtual host plus port must be unique per subaccount</td></tr>
+        <tr><td>Access Control</td><td><strong>Principal Type</strong></td><td>None, X.509 Certificate, Kerberos (by back-end type)</td><td>How user identity is forwarded</td><td>None for technical users; X.509 Certificate for principal propagation</td><td>X.509 needs a system certificate, CA certificate and back-end trust (3.8)</td></tr>
+        <tr><td>Access Control</td><td><strong>Host In Request Header</strong></td><td>Use Virtual Host, Use Internal Host</td><td>Which Host header the back end receives</td><td>Use Virtual Host</td><td>Switch to Internal Host when the back end builds absolute links or checks the Host header (SAP Gateway <code>__metadata</code> URIs, redirects)</td></tr>
+        <tr><td>Access Control</td><td><strong>Description</strong></td><td>Free text</td><td>Documentation</td><td><code>S4D client 100 OData</code></td><td>Mention the system owner</td></tr>
+        <tr><td>Access Control</td><td><strong>Check Internal Host</strong> (checkbox in the wizard)</td><td>Selected / cleared</td><td>Tests reachability of internal host and port when you finish the wizard</td><td>Selected</td><td>A red "not reachable" status is fine while the back end is down, but fix it before testing CPI</td></tr>
+        <tr><td>Access Control (RFC)</td><td>Application server / instance number or message server, system ID, logon group</td><td>ABAP connection data</td><td>Direct or load-balanced RFC logon</td><td><code>s4dapp01.abc.local</code>, instance <code>00</code></td><td>Load balancing uses message server and logon group; see <a href="33-rfc-idoc-adapters.html">Topic 33</a></td></tr>
+        <tr><td>Access Control</td><td>Allowed Clients / Blacklisted Users (ABAP, by release)</td><td>Client list, user list</td><td>Restrict which ABAP clients or users can be reached</td><td>Allowed client <code>100</code></td><td>Availability and labels depend on release; check SAP Help</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.6 Resources below a mapping</h3>
+    <p>Select the mapping row; the lower table <strong>Resources Of &lt;virtual host&gt;:&lt;port&gt;</strong> appears. Click Add.</p>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Resources (HTTP)</td><td><strong>URL Path</strong></td><td>Path starting with <code>/</code></td><td>Allowed path</td><td><code>/sap/opu/odata/sap/API_SALES_ORDER_SRV</code></td><td><code>/</code> with all sub-paths opens the entire server: avoid in production</td></tr>
+        <tr><td>Resources (HTTP)</td><td><strong>Access Policy</strong></td><td>Path only (sub-paths are excluded), Path and all sub-paths</td><td>Exact path vs tree</td><td>Path and all sub-paths</td><td>OData needs sub-paths (<code>/A_SalesOrder</code>, <code>/$metadata</code>, <code>/$batch</code>)</td></tr>
+        <tr><td>Resources (HTTP)</td><td><strong>Active</strong></td><td>Checkbox / status</td><td>Enables the resource</td><td>Active</td><td>New resources can be created inactive on some releases; a red icon means "not active"</td></tr>
+        <tr><td>Resources (HTTP)</td><td>WebSocket Upgrade</td><td>Checkbox</td><td>Allows WebSocket upgrade on this path</td><td>Cleared</td><td>Not needed for CPI adapters</td></tr>
+        <tr><td>Resources (RFC)</td><td><strong>Function Name</strong></td><td>Function module name or prefix</td><td>Allowed RFC</td><td><code>BAPI_SALESORDER_</code></td><td>Also add helpers you call, such as <code>BAPI_TRANSACTION_COMMIT</code></td></tr>
+        <tr><td>Resources (RFC)</td><td>Naming policy (Exact Name / Prefix)</td><td>Exact Name, Prefix</td><td>One function or all starting with the text</td><td>Prefix <code>BAPI_SALESORDER_</code></td><td>Prefix <code>BAPI</code> exposes thousands of functions; keep prefixes narrow</td></tr>
+        <tr><td>Resources</td><td><strong>Description</strong></td><td>Free text</td><td>Documentation</td><td><code>Sales order API, Topic 32</code></td><td>Reference the interface ID</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.7 On-Premise To Cloud (briefly)</h3>
+    <p>The opposite direction lets on-premise applications call cloud services <em>through</em> Cloud Connector, for example an ABAP system using a service channel. For CPI the common need is different: S/4HANA calling a CPI endpoint does not require Cloud Connector, because CPI endpoints are public HTTPS URLs protected by OAuth or certificates (<a href="30-security-essentials.html">Topic 30</a>). The On-Premise To Cloud area also hosts <strong>service channels</strong> (for example to reach HANA databases in the cloud) and allow lists for trusted cloud applications. Use it only when your architecture explicitly needs it.</p>
+
+    <h3>3.8 Security settings: system certificate and principal propagation</h3>
+    <table>
+      <thead><tr><th>Area</th><th>Setting</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Configuration → On-Premise</td><td><strong>System Certificate</strong></td><td>Generate self-signed, CSR signed by ABC CA, import PKCS#12</td><td>Client certificate Cloud Connector presents to HTTPS back ends</td><td>CSR signed by ABC internal CA</td><td>Back end (STRUST in ABAP) must trust the issuing CA</td></tr>
+        <tr><td>Configuration → On-Premise</td><td><strong>CA Certificate</strong> (for principal propagation)</td><td>Generate, CSR, import</td><td>Issues the short-lived user certificates</td><td>Imported from ABC PKI</td><td>The back end must trust this CA, and the system certificate must be allowed to log on on behalf of users</td></tr>
+        <tr><td>Configuration → On-Premise</td><td>Principal Propagation subject pattern</td><td>Pattern such as <code>CN=${name}</code></td><td>How the user certificate subject is built</td><td><code>CN=${name}</code></td><td>Must match the rule-based mapping in the back end (CERTRULE in ABAP)</td></tr>
+        <tr><td>Configuration → On-Premise</td><td>Trust Configuration (subaccount)</td><td>Synchronised identity provider list</td><td>Which identity providers' tokens Cloud Connector accepts</td><td>Synchronise after any IdP change</td><td>Stale trust breaks principal propagation</td></tr>
+        <tr><td>Configuration → On-Premise</td><td>Back-end trust store / allow list</td><td>Certificates of HTTPS back ends</td><td>Whether Cloud Connector validates back-end server certificates</td><td>Import S4D server CA</td><td>Without it, an unknown back-end certificate may be accepted or rejected depending on settings</td></tr>
+      </tbody>
+    </table>
+    <p>Principal propagation overview: (1) the user authenticates to a cloud application; (2) CPI forwards a user token with the request (adapter Authentication = Principal Propagation, Proxy Type On-Premise); (3) Cloud Connector validates it against the synchronised trust, generates a short-lived X.509 certificate with subject <code>CN=&lt;user&gt;</code>, signed by its CA certificate; (4) the back end maps the certificate to an ABAP user (rule-based mapping) and runs with that user's authorisations. CPI can only propagate a principal when the inbound message carries a user context; a timer-started iFlow or a call with a technical OAuth client has no end user to propagate.</p>
+
+    <h3>3.9 Monitoring, logs and audit in Cloud Connector</h3>
+    <table>
+      <thead><tr><th>Area</th><th>What you find</th><th>Use it for</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Monitor (per subaccount)</td><td>Back-end availability, most recent requests, usage statistics, top time consumers (labels by release)</td><td>Is traffic arriving? Which mapping? How long does the back end take?</td><td>Shows metadata only, no payloads</td></tr>
+        <tr><td>Log and Trace Files</td><td>Cloud Connector log levels, SAP JVM / JDK traces, <strong>payload trace</strong> switch</td><td>Deep analysis of failed calls</td><td>Payload trace may need four-eyes approval and writes business data to disk: switch it off right after use</td></tr>
+        <tr><td>Audit</td><td>Audit log level and audit log viewer</td><td>Who changed which mapping, logons, connection events</td><td>Keep audit level on in production; it is your compliance evidence</td></tr>
+        <tr><td>Alerting</td><td>E-mail alerts for disconnected tunnels, certificate expiry, high resource usage</td><td>Operations</td><td>Configure an SMTP server and <code>integration-support@abc-manufacturing.example.com</code></td></tr>
+        <tr><td>Backup</td><td>Export and import of the configuration</td><td>Recovery, moving to a new server</td><td>Protect the backup file with a strong password</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.10 High availability: master and shadow</h3>
+    <p>A single Cloud Connector is a single point of failure for every on-premise interface. For production, ABC installs two instances on different servers: the <strong>master</strong> holds the configuration and the tunnels; the <strong>shadow</strong> connects to the master, receives a copy of the configuration and checks the master's health. If the master is unavailable, the shadow takes over (automatically or manually, depending on settings). Both need the same network reach to back ends. Configure the shadow in its own UI during the first logon (choose the shadow/backup role, then enter the master host and port). For larger landscapes you can also connect several Cloud Connectors with <em>different</em> location IDs to the same subaccount, for example <code>ABC_PUNE</code> and <code>ABC_CHENNAI</code>, and pick one per iFlow.</p>
+    <div class="callout s4"><span class="c-title">Release differences</span>Field names, wizard order, back-end types and supported JDKs change between Cloud Connector 2.x releases. Newer Integration Suite tenants still use the same Proxy Type On-Premise and Location ID concepts. Some adapters on newer releases can also read connection data from BTP destinations; check SAP Help for your adapter and release before relying on it.</div>
+
+    <h3>3.11 CPI side: Proxy Type On-Premise in each adapter</h3>
+    <table>
+      <thead><tr><th>Adapter</th><th>Field(s)</th><th>Allowed values</th><th>Cloud Connector protocol</th><th>Example address</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>HTTP receiver</td><td><strong>Proxy Type</strong>, <strong>Location ID</strong>, Address</td><td>Internet, On-Premise (and Manual in some releases)</td><td>HTTP or HTTPS</td><td><code>http://abc-mock-virtual:80/api/stock</code></td><td>Use <code>http://</code> with the virtual host</td></tr>
+        <tr><td>OData V2 / V4 receiver</td><td>Proxy Type, Location ID, Address</td><td>Internet, On-Premise</td><td>HTTP or HTTPS</td><td><code>http://s4d-virtual:44300/sap/opu/odata/sap/API_SALES_ORDER_SRV</code></td><td>Metadata wizard also goes through Cloud Connector (<a href="32-s4hana-odata-adapter.html">Topic 32</a>)</td></tr>
+        <tr><td>SOAP receiver</td><td>Proxy Type, Location ID, Address</td><td>Internet, On-Premise</td><td>HTTP or HTTPS</td><td><code>http://s4d-virtual:44300/sap/bc/srt/...</code></td><td>Expose the exact SOAP path as resource</td></tr>
+        <tr><td>IDoc receiver</td><td>Proxy Type, Location ID, Address</td><td>Internet, On-Premise</td><td>HTTP or HTTPS</td><td><code>http://s4d-virtual:44300/sap/bc/srt/idoc?sap-client=100</code></td><td>Resource <code>/sap/bc/srt/idoc</code>; see <a href="33-rfc-idoc-adapters.html">Topic 33</a></td></tr>
+        <tr><td>RFC receiver</td><td>BTP destination name; the destination holds location ID and virtual host</td><td>Destination of type RFC with Proxy Type OnPremise</td><td>RFC or RFC SNC</td><td>Destination <code>ABC_S4D_RFC</code></td><td>RFC is always on-premise; resources are function names</td></tr>
+        <tr><td>SFTP receiver / sender</td><td>Proxy Type On-Premise, Location ID, Address host:port</td><td>None/Internet, On-Premise</td><td>TCP</td><td><code>sftp-virtual:22</code></td><td>TCP mappings have no resources: the whole port is exposed</td></tr>
+        <tr><td>Mail receiver / sender</td><td>Proxy Type On-Premise, Location ID, Address host:port</td><td>None/Internet, On-Premise</td><td>TCP or TCP SSL</td><td><code>mailpit-virtual:1025</code></td><td>Same as SFTP; see <a href="29-mail-sftp-compression.html">Topic 29</a></td></tr>
+        <tr><td>JDBC</td><td>JDBC data source with location ID</td><td>On-premise data source settings</td><td>TCP</td><td><code>jdbc:sap://hana-virtual:30015</code></td><td>Configured in the JDBC material; see <a href="34-jdbc-hana.html">Topic 34</a></td></tr>
+        <tr><td>LDAP receiver</td><td>Proxy Type On-Premise, Location ID</td><td>On-Premise</td><td>LDAP or LDAPS</td><td><code>ldap://ad-virtual:389</code></td><td>Needs an LDAP mapping</td></tr>
+      </tbody>
+    </table>
+    <p>Location ID can be a dynamic expression in many adapters, for example <code>${property.locationId}</code>, which lets one iFlow target <code>ABC_PUNE</code> or <code>ABC_CHENNAI</code> at runtime. Externalise it (Topic 39) so that QA and production can use different values without editing the iFlow.</p>
+
+    <h3>3.12 Ports, network and operations reference</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value / behaviour</th><th>Why it matters</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Admin UI port</td><td>8443 (HTTPS), changeable during installation or later in the configuration</td><td>Only administrators need it; restrict by firewall to the admin network</td><td>Collides with other local tools on 8443 (for example a mock with HTTPS)</td></tr>
+        <tr><td>Outbound connection</td><td>HTTPS 443 to the region hosts of the Connectivity service</td><td>The only firewall rule needed for the tunnel</td><td>TLS-inspecting corporate proxies can break the certificate-based tunnel; exclude the hosts from inspection</td></tr>
+        <tr><td>Connections to back ends</td><td>Whatever internal ports you map (443NN, 33NN for RFC gateway, 22, 25, 389, 30015 ...)</td><td>Internal firewall between the SCC host and the back ends must allow them</td><td>SCC in a DMZ often cannot reach the back-end network; plan placement</td></tr>
+        <tr><td>Shadow to master</td><td>The shadow connects to the master's UI port</td><td>Health check and configuration replication</td><td>Open that port between the two servers only</td></tr>
+        <tr><td>Configuration backup</td><td>Export/import in the UI, protected by a password</td><td>Disaster recovery, server move</td><td>Backups contain certificates and keys: store them like secrets</td></tr>
+        <tr><td>Logs</td><td>Files below the installation's log folder, viewable and downloadable in the UI</td><td>Ticket analysis with SAP</td><td>Increase the log level only while analysing; large traces fill disks</td></tr>
+        <tr><td>JVM settings</td><td>Heap size set in the UI or the service configuration (by release)</td><td>Throughput with many parallel connections</td><td>Changing it needs a restart: plan downtime or fail over to the shadow</td></tr>
+        <tr><td>Upgrade</td><td>Installer: run the new installer over the old version; portable: unpack the new version and copy the configuration as described in SAP Help</td><td>Stay within the supported version window</td><td>Upgrade the shadow first, fail over, then upgrade the master</td></tr>
+      </tbody>
+    </table>
+    <div class="callout interview"><span class="c-title">Interview point</span>"Where does the security check happen?" Answer: in Cloud Connector, inside the customer's network. The cloud side only knows the virtual host; the decision to forward, the mapping to the real host and the audit trail are owned on-premise.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>Goal of the lab: CPI receives a stock request, calls a mock "warehouse stock" REST API that runs on <strong>your laptop</strong> at <code>localhost:8080</code>, reached only through Cloud Connector as <code>abc-mock-virtual:80</code>, and returns the stock as the HTTP response. Time: about 60 to 90 minutes the first time. Everything runs on open-source tools plus the free Cloud Connector.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  U["curl or Bruno"] -->|"HTTPS POST abc onprem stock"| S["Start Message"]
+  subgraph IP["Integration Process ABC_CPI_to_Mock_OnPremPing"]
+    S --> CM["Content Modifier: read Material"]
+    CM --> RR["Request Reply"]
+    RR --> CM2["Content Modifier: reply headers"]
+    CM2 --> E["End Message"]
+  end
+  RR -->|"HTTP GET, Proxy On-Premise, ABC_PUNE"| CC["Cloud Connector abc-mock-virtual:80"]
+  CC --> W["WireMock localhost:8080"]
+</pre>
+      <div class="diagram-caption">Figure: The lab design. The only network path from CPI to your laptop is the Cloud Connector tunnel.</div>
+    </div>
+
+    <h3>Part A: Start the mock back end (WireMock)</h3>
+    <ol class="steps">
+      <li><strong>Create the lab folders</strong> Create <code>C:\cpi-labs\topic31\wiremock\mappings</code>. WireMock reads every JSON file in the <code>mappings</code> folder below its root directory at start-up.</li>
+      <li><strong>Download WireMock</strong> From <a href="https://wiremock.org" target="_blank" rel="noopener">wiremock.org</a> follow "Download and Installation" to the standalone JAR (published on Maven Central as <code>org.wiremock:wiremock-standalone</code>) and save it as <code>C:\cpi-labs\topic31\wiremock\wiremock-standalone.jar</code>. Any current 3.x version works for this lab.</li>
+      <li><strong>Create the stub files</strong> Save the two mapping files below in the <code>mappings</code> folder.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>JSON · C:\cpi-labs\topic31\wiremock\mappings\stock.json</span></div><pre><code>{
+  "mappings": [
+    {
+      "priority": 1,
+      "request": { "method": "GET", "urlPath": "/api/stock/FG100" },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": {
+          "material": "FG100",
+          "description": "Steel Cabinet",
+          "plant": "1000",
+          "storageLocation": "FG01",
+          "unrestrictedStock": 42,
+          "unit": "EA",
+          "source": "ABC Pune warehouse mock"
+        }
+      }
+    },
+    {
+      "priority": 1,
+      "request": { "method": "GET", "urlPath": "/api/stock/RAW001" },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": {
+          "material": "RAW001",
+          "description": "Steel Sheet",
+          "plant": "1000",
+          "storageLocation": "RM01",
+          "unrestrictedStock": 1250,
+          "unit": "KG",
+          "source": "ABC Pune warehouse mock"
+        }
+      }
+    },
+    {
+      "priority": 10,
+      "request": { "method": "GET", "urlPathPattern": "/api/stock/.*" },
+      "response": {
+        "status": 404,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": { "error": "MATERIAL_NOT_FOUND", "message": "No stock record for this material" }
+      }
+    }
+  ]
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · C:\cpi-labs\topic31\wiremock\mappings\ping.json</span></div><pre><code>{
+  "request": { "method": "GET", "urlPath": "/api/ping" },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "text/plain" },
+    "body": "pong from ABC_PUNE mock"
+  }
+}</code></pre></div>
+    <ol class="steps" start="4">
+      <li><strong>Start WireMock</strong> Open a terminal in <code>C:\cpi-labs\topic31\wiremock</code> and run the command below. Keep the window open.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Shell · start WireMock on port 8080</span></div><pre><code>cd C:\cpi-labs\topic31\wiremock
+java -jar wiremock-standalone.jar --port 8080 --root-dir . --verbose
+
+# alternative with Docker (official image), mappings mounted read-only
+docker run --rm -p 8080:8080 -v C:\cpi-labs\topic31\wiremock:/home/wiremock wiremock/wiremock --verbose</code></pre></div>
+    <ol class="steps" start="5">
+      <li><strong>Test the mock locally</strong> In a second terminal run the three curl commands below.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Shell · local tests (no CPI yet)</span></div><pre><code>curl -i http://localhost:8080/api/ping
+curl -i http://localhost:8080/api/stock/FG100
+curl -i http://localhost:8080/api/stock/XYZ999</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span><code>pong from ABC_PUNE mock</code> with HTTP 200, the FG100 JSON with <code>"unrestrictedStock": 42</code>, and HTTP 404 with <code>MATERIAL_NOT_FOUND</code> for XYZ999. The WireMock window logs each request because of <code>--verbose</code>. If port 8080 is taken, stop the other program; do not change the port, the rest of the lab depends on it.</div>
+
+    <h3>Part B: Install Cloud Connector (portable)</h3>
+    <ol class="steps" start="6">
+      <li><strong>Install SapMachine</strong> Download a JDK (not only a JRE) from <a href="https://sapmachine.io" target="_blank" rel="noopener">sapmachine.io</a> in the major version that the Cloud Connector prerequisites list for the release you download. Install it, then check <code>java -version</code>.</li>
+      <li><strong>Download Cloud Connector</strong> Open <a href="https://tools.hana.ondemand.com/#cloud" target="_blank" rel="noopener">tools.hana.ondemand.com/#cloud</a>, section <strong>Cloud Connector</strong>. Pick the <strong>portable</strong> archive for your OS (for Windows the ZIP, for Linux and macOS the tar.gz). Accept the SAP license agreement shown in the dialog.</li>
+      <li><strong>Unpack</strong> Extract to <code>C:\sapcc</code> (a short path without spaces avoids script problems). You should see <code>go.bat</code>, <code>go.sh</code>, a <code>config</code> folder and a <code>plugins</code> folder (exact content varies by release).</li>
+      <li><strong>Set JAVA_HOME and start</strong> In a new terminal run the commands below. Keep this window open as long as you work: closing it stops Cloud Connector.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Shell · start portable Cloud Connector</span></div><pre><code>:: Windows (cmd.exe); adjust the SapMachine folder to your installation
+set "JAVA_HOME=C:\Program Files\SapMachine\JDK\21"
+cd /d C:\sapcc
+go.bat
+
+# Linux / macOS
+export JAVA_HOME=/usr/lib/jvm/sapmachine-21
+cd ~/sapcc
+./go.sh</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>Log lines scroll by and finally a message that the server has started and listens on port 8443. If the script complains that Java is not found or not supported, <code>JAVA_HOME</code> points to the wrong folder or the JDK version is not supported by this Cloud Connector release.</div>
+    <div class="callout info"><span class="c-title">Installer variant (for servers)</span>Windows: run the MSI as administrator, choose the install directory and the JDK directory, keep port 8443, and let it register the Windows service (it starts automatically). Linux: unzip, then install the RPM as root (<code>rpm -i com.sap.scc-ui-&lt;version&gt;.x86_64.rpm</code>), which creates a systemd daemon (commonly named <code>scc_daemon</code>; check SAP Help) and installs to <code>/opt/sap/scc</code>. Production always uses the installer.</div>
+
+    <h3>Part C: First logon and connect the subaccount</h3>
+    <ol class="steps" start="10">
+      <li><strong>Open the admin UI</strong> Browse to <code>https://localhost:8443</code>. Accept the self-signed certificate warning (lab only).</li>
+      <li><strong>Log on</strong> User <code>Administrator</code>, password <code>manage</code>.</li>
+      <li><strong>Change the password</strong> Enter the current password <code>manage</code> and a new strong password twice. Choose <strong>Master (Primary Installation)</strong> when asked for the installation type. Save.</li>
+      <li><strong>Collect BTP data</strong> In another tab open the BTP cockpit → your subaccount → <strong>Overview</strong>. Copy the <strong>Subaccount ID</strong> and note the <strong>Region</strong> (for example Europe (Frankfurt) or US East for many trial accounts). Confirm under <span class="path">Security → Users</span> that your user has <code>Cloud Connector Administrator</code>.</li>
+      <li><strong>Add the subaccount</strong> Back in Cloud Connector click <strong>Add Subaccount</strong> (on first logon the dialog may open by itself). Enter: <strong>Region</strong> = your region, <strong>Subaccount</strong> = the ID, <strong>Display Name</strong> = <code>ABC DEV CPI</code>, <strong>Subaccount User</strong> and <strong>Password</strong> = your BTP login, <strong>Location ID</strong> = <code>ABC_PUNE</code>, <strong>Description</strong> = <code>Topic 31 lab</code>. If your company network needs a proxy, set it in the HTTPS proxy step first. Click <strong>Save</strong> or <strong>Finish</strong>.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>The subaccount page shows <strong>Connected</strong> with a green icon, the tunnel user, the location ID <code>ABC_PUNE</code> and a certificate validity date. In the BTP cockpit, <span class="path">Subaccount → Connectivity → Cloud Connectors</span> now lists one connector with location ID <code>ABC_PUNE</code> and your machine's host name.</div>
+
+    <h3>Part D: Expose the mock through Cloud To On-Premise</h3>
+    <ol class="steps" start="15">
+      <li><strong>Open Access Control</strong> In the left navigation choose your subaccount (display name <code>ABC DEV CPI</code>), then <span class="path">Cloud To On-Premise → Access Control</span>. Click the <strong>Add</strong> (plus) icon above the Mapping Virtual To Internal System table.</li>
+      <li><strong>Back-end type</strong> Choose <strong>Non-SAP System</strong>. Next.</li>
+      <li><strong>Protocol</strong> Choose <strong>HTTP</strong> (WireMock listens on plain HTTP). Next.</li>
+      <li><strong>Internal host and port</strong> Internal Host <code>localhost</code>, Internal Port <code>8080</code>. Next.</li>
+      <li><strong>Virtual host and port</strong> Virtual Host <code>abc-mock-virtual</code>, Virtual Port <code>80</code>. Next.</li>
+      <li><strong>Principal type</strong> <strong>None</strong>. Next.</li>
+      <li><strong>Host in request header</strong> <strong>Use Virtual Host</strong>. Next.</li>
+      <li><strong>Description and check</strong> Description <code>WireMock stock mock, Topic 31</code>. Select <strong>Check Internal Host</strong>. Finish.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>A new row <code>abc-mock-virtual:80</code> → <code>localhost:8080</code>, protocol HTTP, with a green <strong>Reachable</strong> check result. Red "not reachable" means WireMock is not running or listens on another port.</div>
+    <ol class="steps" start="23">
+      <li><strong>Add a resource</strong> Select the new row. In the lower table <strong>Resources Of abc-mock-virtual:80</strong> click <strong>Add</strong>. URL Path <code>/api</code>, Access Policy <strong>Path and all sub-paths</strong>, Description <code>Stock and ping API</code>, make sure it is <strong>Active</strong>. Save.</li>
+    </ol>
+    <div class="callout warn"><span class="c-title">Least privilege, even in a lab</span>Exposing <code>/</code> with all sub-paths would also open WireMock's own admin API under <code>/__admin</code>, which lets anyone with access to your subaccount change your stubs. Exposing only <code>/api</code> keeps it closed. In real projects, apply the same habit to SAP back ends: never expose <code>/</code> of an S/4HANA system.</div>
+
+    <h3>Part E: Test the connection from CPI before building anything</h3>
+    <ol class="steps" start="24">
+      <li><strong>Open Connectivity Tests</strong> In Integration Suite go to <span class="path">Monitor → Integrations and APIs → Manage Security → Connectivity Tests</span> (tile name and position may differ by release).</li>
+      <li><strong>Cloud Connector tab</strong> Open the <strong>Cloud Connector</strong> tab, enter Location ID <code>ABC_PUNE</code> and click <strong>Send</strong>.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>A success message stating that the Cloud Connector for this location could be reached (exact text varies by release). An error here means the problem is between CPI and Cloud Connector (location ID, connection state, region), not in your mapping. This test does not check virtual hosts or resources: it only proves the tunnel.</div>
+
+    <h3>Part F: Build the iFlow</h3>
+    <div class="code"><div class="code-head"><span>XML · stock-request.xml (input payload)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;StockRequest&gt;
+  &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+  &lt;Material&gt;FG100&lt;/Material&gt;
+  &lt;Plant&gt;1000&lt;/Plant&gt;
+&lt;/StockRequest&gt;</code></pre></div>
+    <ol class="steps" start="26">
+      <li><strong>Create the iFlow</strong> <span class="path">Design → Integrations and APIs → ABC_Order_Integration → Edit → Add → Integration Flow</span>. Name <code>ABC_CPI_to_Mock_OnPremPing</code>, description <code>Topic 31: stock lookup through Cloud Connector</code>. OK, open it, click <strong>Edit</strong>.</li>
+      <li><strong>Sender</strong> Rename the Sender to <code>Client</code>, connect it to Start with <strong>HTTPS</strong>. Address <code>/abc/onprem/stock</code>, Authorization <strong>User Role</strong>, role <code>ESBMessaging.send</code>, clear <strong>CSRF Protected</strong> for the lab.</li>
+      <li><strong>Content Modifier "Read Material"</strong> Add a Content Modifier after Start. Exchange Property: Name <code>material</code>, Source Type <strong>XPath</strong>, Source Value <code>/StockRequest/Material</code>, Data Type <code>java.lang.String</code>. Second property: <code>orderId</code>, XPath <code>/StockRequest/OrderID</code>, <code>java.lang.String</code>. Message Header: <code>SAP_ApplicationID</code>, Source Type <strong>Expression</strong>, Value <code>${property.orderId}</code>.</li>
+      <li><strong>Request Reply</strong> From the palette group <span class="path">Call → External Call</span> add <strong>Request Reply</strong> after the Content Modifier.</li>
+      <li><strong>Receiver participant</strong> Rename the Receiver to <code>ABC_Pune_Warehouse_Mock</code>. Connect Request Reply to it and choose adapter <strong>HTTP</strong>.</li>
+      <li><strong>HTTP Connection tab</strong> Address <code>http://abc-mock-virtual:80/api/stock/${property.material}</code>; Query empty; <strong>Proxy Type</strong> <strong>On-Premise</strong>; <strong>Location ID</strong> <code>ABC_PUNE</code>; Method <strong>GET</strong>; Authentication <strong>None</strong>; Timeout (in ms) <code>60000</code>; <strong>Throw Exception on Failure</strong> selected.</li>
+      <li><strong>HTTP header settings</strong> Request Headers: leave empty (do not forward the caller's headers to the back end). Response Headers: <code>Content-Type</code>.</li>
+      <li><strong>Content Modifier "Reply headers"</strong> After Request Reply add a Content Modifier. Message Header <code>X-ABC-Route</code>, Constant <code>via Cloud Connector ABC_PUNE</code>.</li>
+      <li><strong>Save and deploy</strong> Click <strong>Save</strong>, then <strong>Deploy</strong>. Open <span class="path">Monitor → Integrations and APIs → Manage Integration Content</span> and wait for status <strong>Started</strong>. Copy the endpoint URL shown there.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>Deployment status Started, endpoint <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/onprem/stock</code> (the exact host is shown in your own tenant). Deployment does not test the back end: a wrong virtual host only fails at runtime.</div>
+
+    <h3>Part G: Call it and verify</h3>
+    <ol class="steps" start="35">
+      <li><strong>Get a token and call</strong> Use the OAuth client of <a href="07-first-iflow.html">Topic 7</a>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Shell · call the iFlow</span></div><pre><code>TOKEN=$(curl -s -X POST "https://&lt;subdomain&gt;.authentication.eu10.hana.ondemand.com/oauth/token" \
+  -u "&lt;clientid&gt;:&lt;clientsecret&gt;" -d "grant_type=client_credentials" | sed -E 's/.*"access_token":"([^"]+)".*/\1/')
+
+curl -i -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/onprem/stock" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" \
+  --data-binary @stock-request.xml</code></pre></div>
+    <h3>Expected output</h3>
+    <div class="code"><div class="code-head"><span>HTTP · response</span></div><pre><code>HTTP/1.1 200 OK
+Content-Type: application/json
+X-ABC-Route: via Cloud Connector ABC_PUNE
+
+{"material":"FG100","description":"Steel Cabinet","plant":"1000","storageLocation":"FG01","unrestrictedStock":42,"unit":"EA","source":"ABC Pune warehouse mock"}</code></pre></div>
+    <ol class="steps" start="36">
+      <li><strong>Check WireMock</strong> The WireMock window logs <code>GET /api/stock/FG100</code>. Note the <code>Host</code> header: <code>abc-mock-virtual</code> (because Host In Request Header = Use Virtual Host).</li>
+      <li><strong>Check Cloud Connector</strong> Open <span class="path">ABC DEV CPI → Monitor</span> (or Cloud To On-Premise monitoring, by release). The mapping <code>abc-mock-virtual:80</code> shows recent requests with their duration.</li>
+      <li><strong>Check CPI</strong> <span class="path">Monitor → Integrations and APIs → Monitor Message Processing</span>: status <strong>Completed</strong>, application ID <code>4500000101</code>.</li>
+      <li><strong>Negative test</strong> Change the material to <code>XYZ999</code> and call again. Expect HTTP 500 from CPI and, in the MPL, an error that the receiver returned 404 with the <code>MATERIAL_NOT_FOUND</code> body.</li>
+      <li><strong>Resource test</strong> In Cloud Connector temporarily change the resource path from <code>/api</code> to <code>/apix</code>. Call again: the call is rejected by Cloud Connector before it reaches WireMock (the WireMock log shows nothing). Restore <code>/api</code>.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>Four different results for four configurations: success, 404 from the back end (WireMock logs it), rejection by Cloud Connector (WireMock logs nothing, Cloud Connector logs an access denial), and, if you stop Cloud Connector, a failure in the CPI connectivity layer. Learning to tell these apart is the single most useful skill of this topic.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 Expressions used in the lab</h3>
+    <table>
+      <thead><tr><th>Where</th><th>Expression</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Content Modifier property <code>material</code></td><td><code>/StockRequest/Material</code></td><td>XPath to the material number in the request</td></tr>
+        <tr><td>HTTP Address</td><td><code>http://abc-mock-virtual:80/api/stock/${property.material}</code></td><td>Virtual host and port from Cloud Connector, dynamic path segment from the property</td></tr>
+        <tr><td>HTTP Location ID</td><td><code>ABC_PUNE</code> or <code>${property.locationId}</code></td><td>Selects the Cloud Connector; can be dynamic or externalised</td></tr>
+        <tr><td>Header <code>SAP_ApplicationID</code></td><td><code>${property.orderId}</code></td><td>Makes the message searchable by order in Monitor</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Dynamic paths need validation</span>Because the material ends up in a URL path, a value such as <code>../../__admin</code> could try to escape the allowed resource. Cloud Connector would still block paths outside <code>/api</code>, but validate the value in CPI anyway (Variation 2).</div>
+
+    <h3>5.2 Groovy: log the target and route details for support</h3>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/LogOnPremTarget.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    def material = message.getProperty("material") as String
+    def location = (message.getProperty("locationId") ?: "ABC_PUNE") as String
+    def target   = "http://abc-mock-virtual:80/api/stock/" + material
+
+    def log = messageLogFactory.getMessageLog(message)
+    if (log != null) {
+        log.setStringProperty("OnPremTarget", target)
+        log.setStringProperty("LocationID", location)
+        log.addCustomHeaderProperty("Material", material)
+    }
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>getProperty("material")</code></td><td>Reads the property set by the Content Modifier.</td></tr>
+        <tr><td><code>?: "ABC_PUNE"</code></td><td>Elvis operator: default location when no property is set.</td></tr>
+        <tr><td><code>setStringProperty</code></td><td>Writes a key/value into the MPL; visible in the message's log details.</td></tr>
+        <tr><td><code>addCustomHeaderProperty</code></td><td>Makes the material searchable as a custom header in Monitor (<a href="08-monitoring-debugging.html">Topic 8</a>).</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Variation 1: json-server instead of WireMock</h3>
+    <p>json-server builds a REST API from one JSON file: every top-level array becomes a collection with GET, POST, PUT, PATCH and DELETE. It is ideal when you want CPI to <em>write</em> to a fake back end.</p>
+    <div class="code"><div class="code-head"><span>JSON · C:\cpi-labs\topic31\db.json</span></div><pre><code>{
+  "stock": [
+    { "id": "FG100",  "description": "Steel Cabinet", "plant": "1000", "unrestrictedStock": 42,   "unit": "EA" },
+    { "id": "RAW001", "description": "Steel Sheet",   "plant": "1000", "unrestrictedStock": 1250, "unit": "KG" },
+    { "id": "PACK01", "description": "Carton Box",    "plant": "1000", "unrestrictedStock": 800,  "unit": "EA" }
+  ],
+  "goodsMovements": []
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Shell · run json-server on port 8080</span></div><pre><code>cd C:\cpi-labs\topic31
+npx json-server db.json --port 8080
+
+curl http://localhost:8080/stock/FG100
+curl -X POST http://localhost:8080/goodsMovements -H "Content-Type: application/json" \
+  -d "{\"material\":\"FG100\",\"quantity\":2,\"orderId\":\"4500000101\"}"</code></pre></div>
+    <p>Cloud Connector changes: same mapping <code>abc-mock-virtual:80</code> → <code>localhost:8080</code>; replace the resource <code>/api</code> with two resources <code>/stock</code> and <code>/goodsMovements</code> (Path and all sub-paths). CPI change: Address <code>http://abc-mock-virtual:80/stock/${property.material}</code>. Command-line options differ between json-server major versions (the 0.17 line uses <code>--watch db.json</code>); check the project README.</p>
+
+    <h3>Variation 2: Validate the dynamic value before the call</h3>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/ValidateMaterial.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    def material = (message.getProperty("material") ?: "") as String
+    if (!(material ==~ /[A-Z0-9]{1,18}/)) {
+        throw new IllegalArgumentException("Invalid material '" + material + "': only A-Z and 0-9, max 18 characters")
+    }
+    return message
+}</code></pre></div>
+    <p>The regular expression allows exactly what an SAP material number may contain in ABC's numbering scheme. Anything else fails the message before it touches the network.</p>
+
+    <h3>Variation 3: HTTPS back end with a server certificate</h3>
+    <p>Real back ends speak HTTPS. Start WireMock additionally on an HTTPS port and map it with protocol <strong>HTTPS</strong>:</p>
+    <div class="code"><div class="code-head"><span>Shell · WireMock with HTTPS on 8443 would clash with Cloud Connector, so use 9443</span></div><pre><code>java -jar wiremock-standalone.jar --port 8080 --https-port 9443 --root-dir .
+openssl s_client -connect localhost:9443 -showcerts &lt;/dev/null | openssl x509 -noout -subject -issuer -dates</code></pre></div>
+    <table>
+      <thead><tr><th>Cloud Connector field</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Protocol</td><td>HTTPS</td></tr>
+        <tr><td>Internal Host / Port</td><td><code>localhost</code> / <code>9443</code></td></tr>
+        <tr><td>Virtual Host / Port</td><td><code>abc-mock-tls-virtual</code> / <code>443</code></td></tr>
+        <tr><td>CPI Address</td><td><code>http://abc-mock-tls-virtual:443/api/stock/FG100</code> (still <code>http://</code> in CPI)</td></tr>
+      </tbody>
+    </table>
+    <p>WireMock uses a self-signed certificate. Depending on Cloud Connector's back-end trust settings the call succeeds or fails with a TLS handshake error logged in Cloud Connector. That is exactly the "certificate" row of the troubleshooting table in Chapter 8: import the back-end CA into Cloud Connector's trust store, do not switch off validation in production.</p>
+
+    <h3>Variation 4: Dynamic Location ID from a header</h3>
+    <p>ABC plans a second plant in Chennai with its own Cloud Connector <code>ABC_CHENNAI</code> and the same virtual host names. One iFlow serves both:</p>
+    <div class="code"><div class="code-head"><span>Text · Content Modifier and HTTP adapter</span></div><pre><code>Exchange Property  locationId  Expression  ${header.X-ABC-Plant-Location}
+HTTP Location ID   ${property.locationId}
+Allowed values     ABC_PUNE | ABC_CHENNAI   (check with a Router before the call)</code></pre></div>
+    <p>Add <code>X-ABC-Plant-Location</code> to the HTTPS sender's <strong>Allowed Header(s)</strong> in the iFlow's Runtime Configuration, otherwise the header is dropped (<a href="09-content-modifier.html">Topic 9</a>).</p>
+
+    <h3>Variation 5: TCP mapping for SFTPGo or Mailpit</h3>
+    <table>
+      <thead><tr><th>Back end</th><th>CC protocol</th><th>Internal</th><th>Virtual</th><th>CPI adapter setting</th></tr></thead>
+      <tbody>
+        <tr><td>SFTPGo</td><td>TCP</td><td><code>localhost:2022</code></td><td><code>sftp-virtual:22</code></td><td>SFTP Address <code>sftp-virtual:22</code>, Proxy Type On-Premise, Location ID <code>ABC_PUNE</code></td></tr>
+        <tr><td>Mailpit SMTP</td><td>TCP</td><td><code>localhost:1025</code></td><td><code>mailpit-virtual:1025</code></td><td>Mail Address <code>mailpit-virtual:1025</code>, Proxy Type On-Premise</td></tr>
+      </tbody>
+    </table>
+    <p>TCP mappings have no resources: the whole port is open to your subaccount. Test SSH with <span class="path">Connectivity Tests → SSH</span> using Proxy Type On-Premise (see <a href="29-mail-sftp-compression.html">Topic 29</a>).</p>
+
+    <h3>Variation 6: The same idea in plain Apache Camel</h3>
+    <p>CPI's HTTP adapter with an on-premise proxy is conceptually a Camel HTTP endpoint with a proxy configuration. Locally you can see the idea by pointing a Camel route at WireMock directly (no tunnel), which helps when you debug mapping-independent HTTP behaviour:</p>
+    <div class="code"><div class="code-head"><span>YAML · Camel route (camel-jbang), local only</span></div><pre><code>- route:
+    from:
+      uri: "timer:stock?period=10000"
+      steps:
+        - setHeader:
+            name: CamelHttpMethod
+            constant: GET
+        - to: "http://localhost:8080/api/stock/FG100"
+        - log: "Stock answer: ${body}"</code></pre></div>
+    <p>Run with <code>camel run stock-route.camel.yaml</code> after installing Camel JBang from <a href="https://camel.apache.org" target="_blank" rel="noopener">camel.apache.org</a>. CPI's own Camel version and components are managed by SAP.</p>
+
+    <h3>Variation 7: Install Cloud Connector as a Linux service (lab VM)</h3>
+    <p>To practise the production variant without a Windows server, use a Linux VM (a supported SUSE or Red Hat release; check SAP Help for the list). The commands show the usual flow; file names include the version you downloaded.</p>
+    <div class="code"><div class="code-head"><span>Shell · Linux installer flow (run as root)</span></div><pre><code># 1. JDK: install SapMachine (package or archive) and note its path
+java -version
+
+# 2. unpack the downloaded installer archive and install the RPM
+unzip sapcc-&lt;version&gt;-linux-x64.zip -d /tmp/scc
+rpm -i /tmp/scc/com.sap.scc-ui-&lt;version&gt;.x86_64.rpm
+
+# 3. check the daemon (service name per SAP Help, commonly scc_daemon)
+systemctl status scc_daemon
+ss -tlnp | grep 8443
+
+# 4. open https://&lt;vm-host&gt;:8443 from your browser and continue as in Part C</code></pre></div>
+    <table>
+      <thead><tr><th>Step</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>rpm -i</code></td><td>Installs below <code>/opt/sap/scc</code> and registers the daemon so it starts at boot.</td></tr>
+        <tr><td><code>systemctl status</code></td><td>Shows whether the service is active; logs are in the installation's log folder.</td></tr>
+        <tr><td><code>ss -tlnp</code></td><td>Confirms the admin UI listens on 8443.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Variation 8: Expose a second path with "Path only"</h3>
+    <p>Add a resource <code>/api/ping</code> with access policy <strong>Path only</strong> and delete the <code>/api</code> resource. Now <code>GET http://abc-mock-virtual:80/api/ping</code> works but <code>/api/stock/FG100</code> is denied. Re-add <code>/api/stock</code> with Path and all sub-paths. This is how you expose exactly one health-check URL to monitoring while keeping the rest closed.</p>
+    <table>
+      <thead><tr><th>Resource</th><th>Policy</th><th><code>/api/ping</code></th><th><code>/api/stock/FG100</code></th><th><code>/__admin/mappings</code></th></tr></thead>
+      <tbody>
+        <tr><td><code>/api</code></td><td>Path and all sub-paths</td><td>Allowed</td><td>Allowed</td><td>Denied</td></tr>
+        <tr><td><code>/api/ping</code></td><td>Path only</td><td>Allowed</td><td>Denied</td><td>Denied</td></tr>
+        <tr><td><code>/api/stock</code></td><td>Path and all sub-paths</td><td>Denied</td><td>Allowed</td><td>Denied</td></tr>
+        <tr><td><code>/</code></td><td>Path and all sub-paths</td><td>Allowed</td><td>Allowed</td><td>Allowed (dangerous)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>ABC moves its order processing to CPI. Three interface families must reach systems in the Pune data centre: S/4HANA <code>S4D</code> OData APIs for sales orders and business partners (Topic 32), BAPIs over RFC for pricing simulation (Topic 33), and the internal SFTP server that feeds the warehouse label printers (Topic 29). Security requires: no inbound firewall ports, only named services exposed, every change audited, and the setup must survive a server failure.</p>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  subgraph CLOUD["BTP subaccounts"]
+    D["abc-dev CPI"]
+    Q["abc-qa CPI"]
+    P["abc-prod CPI"]
+  end
+  subgraph PUNE["ABC Pune DC"]
+    M["SCC master scc01"]
+    SH["SCC shadow scc02"]
+    S4D["S4D client 100"]
+    S4Q["S4Q"]
+    S4P["S4P"]
+    FT["Internal SFTP"]
+  end
+  D -->|"ABC_PUNE"| M
+  Q -->|"ABC_PUNE"| M
+  P -->|"ABC_PUNE_PRD"| M
+  SH -.->|"monitors and replicates"| M
+  M --> S4D
+  M --> S4Q
+  M --> S4P
+  M --> FT
+</pre>
+      <div class="diagram-caption">Figure: One HA pair serves three subaccounts. Each subaccount sees only the systems mapped for it.</div>
+    </div>
+
+    <h3>Configuration decisions and reasons</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Installation</td><td>Installer (MSI) on two Windows servers, master and shadow</td><td>Runs as a service, survives reboots, supported for production, HA</td></tr>
+        <tr><td>Production separation</td><td>Separate Cloud Connector pair for production in larger setups; here prod subaccount with its own location ID <code>ABC_PUNE_PRD</code></td><td>Non-production admins must not be able to change production mappings; many companies insist on a separate pair</td></tr>
+        <tr><td>Virtual host names</td><td>Same virtual host in every subaccount: <code>s4d-virtual:44300</code> in dev, mapped to S4D; in QA mapped to S4Q; in prod to S4P</td><td>iFlows are transported without changing the address; only Cloud Connector decides the real target</td></tr>
+        <tr><td>Resources</td><td>One resource per OData service (<code>/sap/opu/odata/sap/API_SALES_ORDER_SRV</code>, <code>/sap/opu/odata/sap/API_BUSINESS_PARTNER</code>), RFC prefix <code>BAPI_SALESORDER_</code> plus exact <code>BAPI_TRANSACTION_COMMIT</code></td><td>Least privilege, easy review</td></tr>
+        <tr><td>Authentication</td><td>Technical user <code>CPI_S4D_TECH</code> via security material <code>ABC_S4_USER</code> (Basic); principal propagation only for the planned Fiori-triggered approval flow</td><td>Timer and system-triggered flows have no end user</td></tr>
+        <tr><td>Back-end TLS</td><td>HTTPS to S/4 with system certificate signed by ABC CA</td><td>Encryption inside the DC and mutual trust</td></tr>
+        <tr><td>Monitoring</td><td>E-mail alerts from Cloud Connector, audit level on, weekly certificate expiry check</td><td>A disconnected tunnel stops every on-premise interface</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build summary</h3>
+    <ol>
+      <li>Basis installs master <code>scc01.abc.local</code> and shadow <code>scc02.abc.local</code>, replaces the UI certificate, switches UI logon to LDAP with groups <code>SCC_ADMIN</code> and <code>SCC_DISPLAY</code>.</li>
+      <li>Connects <code>abc-dev</code> and <code>abc-qa</code> with location ID <code>ABC_PUNE</code>, <code>abc-prod</code> with <code>ABC_PUNE_PRD</code>.</li>
+      <li>Creates mappings per subaccount: <code>s4d-virtual:44300</code> (HTTPS), an RFC mapping for S4D (<a href="33-rfc-idoc-adapters.html">Topic 33</a>), <code>sftp-virtual:22</code> (TCP).</li>
+      <li>Adds resources as listed above; exports a configuration backup to the Basis share.</li>
+      <li>CPI developers set Proxy Type On-Premise and Location ID as externalised parameters (<code>ABC_PUNE</code> in dev and QA, <code>ABC_PUNE_PRD</code> in prod).</li>
+    </ol>
+
+    <h3>Test data in and result out</h3>
+    <table>
+      <thead><tr><th>Test</th><th>Input</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td>Tunnel</td><td>Connectivity Tests → Cloud Connector, <code>ABC_PUNE</code></td><td>Success</td></tr>
+        <tr><td>OData read</td><td>GET <code>http://s4d-virtual:44300/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder('4500000101')</code></td><td>HTTP 200, sales order with customer <code>500000</code></td></tr>
+        <tr><td>Not exposed</td><td>GET <code>http://s4d-virtual:44300/sap/bc/gui/sap/its/webgui</code></td><td>Rejected by Cloud Connector, logged as access denied</td></tr>
+        <tr><td>Failover drill</td><td>Stop master service</td><td>Shadow takes over; calls resume after a short interruption</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Monitoring in production</h3>
+    <p>Operations watch three places: the CPI Message Processing Monitor (failed messages, Topic 8), the Cloud Connector monitor (back-end availability and slow requests) and the BTP cockpit's Cloud Connectors page (is the connector connected?). Alerts from Cloud Connector go to <code>integration-support@abc-manufacturing.example.com</code>. A monthly review compares exposed resources with the interface list and removes anything unused.</p>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>How to test, layer by layer</h3>
+    <ol class="steps">
+      <li><strong>Back end alone</strong> On the Cloud Connector machine: <code>curl -i http://localhost:8080/api/ping</code>. Proves the back end is up and reachable from where Cloud Connector runs.</li>
+      <li><strong>Mapping</strong> In Cloud Connector Access Control, the <strong>Check availability</strong> icon on the mapping row. Proves internal host and port.</li>
+      <li><strong>Tunnel</strong> CPI Connectivity Tests → Cloud Connector with the location ID. Proves CPI to Cloud Connector.</li>
+      <li><strong>End to end</strong> Call the iFlow with curl, Postman or Bruno: method POST, URL <code>https://&lt;tenant-runtime-host&gt;/http/abc/onprem/stock</code>, header <code>Authorization: Bearer &lt;token&gt;</code>, <code>Content-Type: application/xml</code>, body <code>stock-request.xml</code>.</li>
+      <li><strong>Trace</strong> Set the iFlow log level to Trace (<a href="08-monitoring-debugging.html">Topic 8</a>) to see the request and response of the Request Reply step.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Shell · quick checks on the Cloud Connector machine</span></div><pre><code># back end reachable from the SCC host?
+curl -i http://localhost:8080/api/ping
+# is Cloud Connector listening?
+curl -k -I https://localhost:8443
+# Windows: which process owns 8080 and 8443?
+netstat -ano | findstr ":8080 :8443"</code></pre></div>
+
+    <h3>The same call in Bruno (open source)</h3>
+    <div class="code"><div class="code-head"><span>Bruno · ABC CPI/onprem-stock.bru</span></div><pre><code>meta {
+  name: onprem-stock
+  type: http
+  seq: 1
+}
+
+post {
+  url: https://{{runtimeHost}}/http/abc/onprem/stock
+  body: xml
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+headers {
+  Content-Type: application/xml
+}
+
+body:xml {
+  &lt;StockRequest&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Material&gt;FG100&lt;/Material&gt;
+    &lt;Plant&gt;1000&lt;/Plant&gt;
+  &lt;/StockRequest&gt;
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Client setting</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Environment variable <code>runtimeHost</code></td><td>Your runtime host, for example <code>&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com</code></td></tr>
+        <tr><td>Environment variable <code>accessToken</code></td><td>Token from the OAuth request of Topic 7 (or configure OAuth2 client credentials in the collection auth)</td></tr>
+        <tr><td>Postman / Hoppscotch</td><td>Same method, URL, headers and body; Authorization type Bearer Token or OAuth 2.0 client credentials</td></tr>
+      </tbody>
+    </table>
+
+    <h3>What to check in Monitor</h3>
+    <ul>
+      <li>MPL status Completed or Failed; the error text of a failed Request Reply step.</li>
+      <li>In trace: the step's outgoing URL (virtual host) and the response code.</li>
+      <li>Custom header <code>Material</code> and the MPL properties <code>OnPremTarget</code>, <code>LocationID</code> if you added the script of 5.2.</li>
+      <li>In Cloud Connector: monitor entries for <code>abc-mock-virtual:80</code>, and the log for access denials.</li>
+    </ul>
+
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>Happy path</td><td>Material FG100</td><td>HTTP 200, stock 42</td><td>curl output, MPL Completed, WireMock log</td></tr>
+        <tr><td>Second material</td><td>RAW001</td><td>HTTP 200, stock 1250 KG</td><td>curl output</td></tr>
+        <tr><td>Unknown material</td><td>XYZ999</td><td>CPI fails, receiver returned 404</td><td>MPL error, WireMock logs the call</td></tr>
+        <tr><td>Invalid value (Variation 2)</td><td><code>../__admin</code></td><td>Fails in script before any call</td><td>MPL error from ValidateMaterial, no WireMock log</td></tr>
+        <tr><td>Resource missing</td><td>Resource path renamed to <code>/apix</code></td><td>Rejected by Cloud Connector</td><td>No WireMock log, access denial in Cloud Connector log</td></tr>
+        <tr><td>Wrong location ID</td><td>Location ID <code>ABC_PUNE1</code></td><td>Fails in connectivity layer</td><td>MPL error mentions the Cloud Connector or proxy; Connectivity Test with that ID also fails</td></tr>
+        <tr><td>Cloud Connector stopped</td><td>Close the go.bat window</td><td>Fails in connectivity layer</td><td>Cockpit shows no connected connector</td></tr>
+        <tr><td>Back end stopped</td><td>Stop WireMock</td><td>Fails, back end not reachable</td><td>Mapping check turns red; Cloud Connector logs a connection failure</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+    <p>Exact error texts vary between adapter versions and Cloud Connector releases. Learn the <em>symptoms</em> and the layer they point to.</p>
+
+    <h3>Problem 1: Location ID mismatch</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead><tbody>
+      <tr><td>Call fails immediately with an HTTP 503-type error from the connectivity proxy saying no Cloud Connector is connected for this location; Connectivity Test fails for that ID</td><td>MPL, Connectivity Tests</td><td>Location ID in the adapter differs from Cloud Connector (typo, case, empty vs set)</td><td>Compare <span class="path">BTP cockpit → Connectivity → Cloud Connectors</span> with the adapter field; correct and redeploy</td><td>Externalise Location ID; copy, never retype</td></tr>
+    </tbody></table>
+
+    <h3>Problem 2: Cloud Connector not connected</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead><tbody>
+      <tr><td>All on-premise calls fail; Connectivity Test fails for every location</td><td>MPL, cockpit</td><td>Service stopped, portable window closed, proxy or firewall change, expired subaccount certificate</td><td>Start the service, check <span class="path">Configuration → Cloud</span> proxy, refresh the subaccount certificate, click Connect</td><td>Installer variant, HA shadow, e-mail alerts, certificate calendar</td></tr>
+    </tbody></table>
+
+    <h3>Problem 3: Back end not reachable (503 from Cloud Connector)</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead><tbody>
+      <tr><td>HTTP 503 (service unavailable) in CPI; mapping check shows not reachable</td><td>MPL, Cloud Connector Access Control</td><td>Back end down, wrong internal host or port, DNS on the SCC host cannot resolve the name, internal firewall between SCC and back end</td><td>Test with curl or telnet <em>from the SCC machine</em>; correct internal host/port</td><td>Use DNS names, not IPs; monitor back-end availability</td></tr>
+    </tbody></table>
+
+    <h3>Problem 4: Resource not exposed</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead><tbody>
+      <tr><td>HTTP 403-type access denied response; back end logs nothing; Cloud Connector logs a denied request for the path</td><td>MPL, Cloud Connector log</td><td>Path not in resources, policy "Path only" while the call uses a sub-path, resource inactive, virtual host or port not mapped</td><td>Add or correct the resource, use "Path and all sub-paths" for OData services</td><td>Document resources per interface; test <code>$metadata</code> and an entity set</td></tr>
+    </tbody></table>
+
+    <h3>Problem 5: Certificate and TLS errors</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead><tbody>
+      <tr><td>Handshake failure, call fails with a TLS or certificate error; Cloud Connector log shows the TLS problem towards the back end</td><td>Cloud Connector log, MPL</td><td>Back-end certificate not trusted, host name mismatch, expired system certificate, or <code>https://</code> used in the CPI address</td><td>Import the back-end CA into Cloud Connector trust, renew certificates, use <code>http://</code> with the virtual host in CPI</td><td>Certificate expiry monitoring in both Cloud Connector and STRUST</td></tr>
+    </tbody></table>
+
+    <h3>Problem 6: Wrong region or subaccount when connecting</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead><tbody>
+      <tr><td>Add Subaccount fails with an authentication or "subaccount not found" style message</td><td>Cloud Connector UI</td><td>Region does not match the subaccount, display name used instead of ID, user lacks the role collection, password of an IdP user</td><td>Use the authentication data file from the cockpit; assign <code>Cloud Connector Administrator</code></td><td>Write the connection data into the landscape document</td></tr>
+    </tbody></table>
+
+    <h3>Problem 7: Links and redirects point to internal hosts</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead><tbody>
+      <tr><td>OData <code>__metadata</code> URIs or <code>Location</code> headers contain <code>s4dapp01.abc.local</code>; follow-up calls fail</td><td>Trace payload</td><td>Back end builds URLs from its own host name</td><td>Set Host In Request Header to the option that gives correct links; do not follow absolute links in iFlows, build URLs from the virtual host</td><td>Use relative resource paths only</td></tr>
+    </tbody></table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["On-premise call fails"] --> B{"Connectivity Test OK for this Location ID"}
+  B -->|"No"| C["Check location ID, SCC connected, region, certificate"]
+  B -->|"Yes"| D{"Request visible in SCC monitor or log"}
+  D -->|"No"| E["Virtual host or port not mapped, wrong address in iFlow"]
+  D -->|"Yes, denied"| F["Add or fix resource and access policy"]
+  D -->|"Yes, forwarded"| G{"Backend answered"}
+  G -->|"No"| H["Internal host, port, DNS, TLS trust"]
+  G -->|"Yes, 4xx or 5xx"| I["Application error: auth, data, service not active"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshoot layer by layer: tunnel, mapping, resource, back end, application.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>The Cloud Connector is critical infrastructure.</strong> When it is down, every on-premise interface stops. Treat it like a production system: HA pair, patching window, monitoring, named owners.</li>
+      <li><strong>Same virtual host everywhere.</strong> Keep virtual host names identical in dev, QA and prod subaccounts and let each subaccount's mapping point to its own back end. Your iFlows then need no address change during transport (Topic 38).</li>
+      <li><strong>Upgrades.</strong> Cloud Connector releases come several times a year and old versions go out of support. JDK updates are separate. Plan both; read the release notes for changed defaults.</li>
+      <li><strong>Payload trace is personal data on disk.</strong> Enable it only for a ticket, ideally with four-eyes approval, and switch it off afterwards.</li>
+      <li><strong>Timeouts stack.</strong> CPI adapter timeout, connectivity proxy, Cloud Connector and back-end ICM timeouts all apply. A long-running BAPI or OData batch may hit the shortest one; measure and align.</li>
+      <li><strong>Throughput.</strong> One Cloud Connector handles a lot, but big file transfers and many parallel calls compete for its connections and memory. Size the JVM heap per SAP sizing guidance and watch the monitor's resource view.</li>
+      <li><strong>Principal propagation needs a user.</strong> It works for user-triggered flows. For background flows use a technical user and document why.</li>
+    </ul>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Expose exact service paths and RFC prefixes</td><td>Expose <code>/</code> with all sub-paths or RFC prefix <code>*</code></td></tr>
+        <tr><td>Use virtual names that reveal nothing (<code>s4d-virtual</code>)</td><td>Reuse internal host names or IPs as virtual hosts</td></tr>
+        <tr><td>Use the installer and an HA shadow in production</td><td>Run production on a portable install on someone's PC</td></tr>
+        <tr><td>Externalise Location ID and addresses</td><td>Hard-code <code>ABC_PUNE</code> into fifty iFlows</td></tr>
+        <tr><td>Keep audit logging on and review mappings regularly</td><td>Leave old test mappings active "just in case"</td></tr>
+        <tr><td>Use LDAP logon with separate admin and display roles</td><td>Share the <code>Administrator</code> password in a team chat</td></tr>
+        <tr><td>Separate production from non-production connectors</td><td>Let dev admins change production mappings</td></tr>
+        <tr><td>Test layer by layer (curl on SCC host, mapping check, Connectivity Test, iFlow)</td><td>Debug only from the CPI MPL</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">War story: the forgotten certificate</span>A retailer's interfaces all failed on a Monday morning. The subaccount certificate in Cloud Connector had expired over the weekend; nobody had alerts configured. Twelve hours of backlog later, the team added e-mail alerts and a calendar entry 30 days before expiry for every certificate in the chain.</div>
+    <div class="callout warn"><span class="c-title">War story: the root path</span>During go-live pressure a consultant exposed <code>/</code> with all sub-paths on an ECC system "to save time". A security review months later found that the SAP GUI for HTML and admin services were reachable from the subaccount. The fix took a week of re-testing every interface to find which paths were really used. Expose precise paths from day one.</div>
+    <div class="callout warn"><span class="c-title">War story: the location ID with a space</span>An iFlow worked in dev and failed in QA. The QA location ID had been typed as <code>ABC_PUNE </code> with a trailing space in Cloud Connector. The Connectivity Test without the space failed, which pointed at it. Copy values, never retype.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is SAP Cloud Connector and why is it needed?</summary><div class="answer"><p>An on-premise agent that opens an outbound TLS tunnel to the BTP Connectivity service of a subaccount. Cloud applications such as CPI reach on-premise systems through this tunnel (reverse invoke) without inbound firewall ports, and only for explicitly allowed hosts, ports and resources.</p></div></details>
+    <details class="qa"><summary>Q2. What is a virtual host?</summary><div class="answer"><p>An alias host and port that cloud applications use. Cloud Connector maps it to the real internal host and port, hiding internal names and allowing the same address across landscapes.</p></div></details>
+    <details class="qa"><summary>Q3. What is the location ID for?</summary><div class="answer"><p>It distinguishes several Cloud Connectors connected to the same subaccount. The adapter's Location ID must match the one configured in the Cloud Connector; empty means the default location.</p></div></details>
+    <details class="qa"><summary>Q4. What is the default admin UI port and initial user?</summary><div class="answer"><p>HTTPS port 8443, user <code>Administrator</code> with password <code>manage</code>, which must be changed at first logon.</p></div></details>
+    <details class="qa"><summary>Q5. Portable or installer: which for production?</summary><div class="answer"><p>The installer (MSI or RPM), which runs as an operating-system service. The portable version is for development and tests.</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. CPI must call an OData service on S/4 on-premise. List every configuration step.</summary><div class="answer"><p>Cloud Connector: subaccount connected with location ID; mapping ABAP System, HTTPS, internal host and port, virtual host and port, principal type None (or X.509); resource <code>/sap/opu/odata/sap/&lt;SERVICE&gt;</code> with all sub-paths. CPI: security material for the technical user; OData receiver with <code>http://&lt;virtual&gt;:&lt;port&gt;/sap/opu/odata/sap/&lt;SERVICE&gt;</code>, Proxy Type On-Premise, Location ID, Basic auth; test with Connectivity Tests, then an iFlow.</p></div></details>
+    <details class="qa"><summary>Q7. Two plants each have their own Cloud Connector. How does one iFlow reach both?</summary><div class="answer"><p>Connect both to the subaccount with different location IDs and the same virtual host names; set Location ID dynamically (<code>${property.locationId}</code>) from a header or a value mapping, validating allowed values.</p></div></details>
+    <details class="qa"><summary>Q8. The same iFlow must hit S4D in dev and S4P in prod without changes. How?</summary><div class="answer"><p>Same virtual host in both subaccounts, mapped to different internal hosts; externalise Location ID and credentials. Transport the iFlow unchanged.</p></div></details>
+    <details class="qa"><summary>Q9. CPI must write files to an internal SFTP server. What changes compared to HTTP?</summary><div class="answer"><p>Cloud Connector mapping with protocol TCP (no resources, whole port exposed); SFTP adapter Address <code>virtual-host:port</code>, Proxy Type On-Premise, Location ID; host key and credentials as usual; test with Connectivity Tests SSH using On-Premise.</p></div></details>
+    <details class="qa"><summary>Q10. A Fiori-triggered approval must post in S/4 with the approver's own user. How?</summary><div class="answer"><p>Principal propagation: adapter Authentication Principal Propagation with Proxy Type On-Premise; Cloud Connector mapping Principal Type X.509 Certificate, CA certificate and subject pattern, synchronised trust; S/4 trusts the system certificate and maps certificates to users with rule-based mapping. The inbound call must carry a user context.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. The back end logs nothing, Cloud Connector logs a denied request. Cause?</summary><div class="answer"><p>The path is not covered by an active resource (missing resource, "Path only" policy, inactive), or virtual host/port not mapped. Fix resources.</p></div></details>
+    <details class="qa"><summary>Q12. Connectivity Test for <code>ABC_PUNE</code> fails, but the Cloud Connector UI shows Connected. What do you check?</summary><div class="answer"><p>That the connected subaccount is the one the tenant runs in (region and ID), that the location ID matches exactly (case, spaces), and whether it is connected to a different subaccount than you think.</p></div></details>
+    <details class="qa"><summary>Q13. HTTPS mapping fails with a handshake error. What next?</summary><div class="answer"><p>Read the Cloud Connector log, check the back-end certificate chain with <code>openssl s_client</code> from the SCC host, import the CA into Cloud Connector trust, check host name and expiry, and make sure the CPI address uses <code>http://</code> with the virtual host.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. Design Cloud Connector for a company with dev, QA, prod and two data centres.</summary><div class="answer"><p>HA pair per data centre (master/shadow), production separated (own pair or at least own location IDs and admin roles), same virtual host names per stage, least-privilege resources, LDAP logon, audit and alerts, backups, upgrade plan, location IDs externalised in iFlows.</p></div></details>
+    <details class="qa"><summary>Q15. Does S/4HANA need Cloud Connector to call CPI?</summary><div class="answer"><p>No. CPI endpoints are public HTTPS; S/4 calls them outbound with OAuth or certificates through the corporate proxy. Cloud Connector is for cloud-to-on-premise calls (and special on-premise-to-cloud service channels).</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw the path of an OData GET from an iFlow to S4D and mark where each security control applies.</summary><div class="answer"><p>iFlow (credentials from security material, Location ID) → connectivity proxy (subaccount and location check) → TLS tunnel (certificate-authenticated, outbound from Pune) → Cloud Connector (virtual host mapping, resource allow list, audit) → HTTPS to S4D (system certificate, trust) → S/4 (user authorisations, service activation). Failure at each point produces a different symptom (Chapter 8).</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">T-L-M-R</div>
+      <p><strong>"Tunnel, Location, Mapping, Resource"</strong>: every on-premise call passes these four gates in this order. When a call fails, ask which gate closed.</p>
+      <p><strong>One-line trick:</strong> CPI knows the <em>virtual</em> world, Cloud Connector knows the <em>real</em> world, and the resource list is the bouncer.</p>
+      <p><strong>Real-life analogy:</strong> a receptionist (Cloud Connector) with a phone line out of the building (tunnel), a room-number translation sheet (virtual to internal host) and a guest list (resources).</p>
+      <div class="flow-line"><span>Install</span><i>→</i><span>Change password</span><i>→</i><span>Add subaccount</span><i>→</i><span>Map host</span><i>→</i><span>Add resource</span><i>→</i><span>Test</span><i>→</i><span>Proxy On-Premise</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Remember</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Download</td><td><code>tools.hana.ondemand.com/#cloud</code>, portable vs installer</td></tr>
+        <tr><td>Runtime</td><td>JDK, for example SapMachine (version per release prerequisites)</td></tr>
+        <tr><td>Admin UI</td><td><code>https://localhost:8443</code>, Administrator / manage</td></tr>
+        <tr><td>Subaccount data</td><td>Region, Subaccount ID, user, Location ID</td></tr>
+        <tr><td>Protocols</td><td>HTTP, HTTPS, RFC, RFC SNC, TCP, TCP SSL, LDAP, LDAPS</td></tr>
+        <tr><td>Access policy</td><td>Path only, or Path and all sub-paths</td></tr>
+        <tr><td>CPI side</td><td>Proxy Type On-Premise + Location ID + <code>http://virtual:port</code></td></tr>
+        <tr><td>Test</td><td>Monitor → Connectivity Tests → Cloud Connector</td></tr>
+        <tr><td>HA</td><td>Master and shadow</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Cloud Connector: 3-minute revision</span><span>Topic 31</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>On-premise agent with an outbound TLS tunnel to the BTP Connectivity service; reverse invoke; allow list of virtual hosts and resources.</td></tr>
+          <tr><td>Why it exists</td><td>Reach private systems from the cloud without inbound firewall ports, hiding internal names, with audit.</td></tr>
+          <tr><td>Key settings</td><td>Region, Subaccount ID, Location ID; Back-end Type, Protocol, Internal/Virtual Host and Port, Principal Type, Host In Request Header; resources with access policy.</td></tr>
+          <tr><td>Expressions to remember</td><td><code>http://s4d-virtual:44300/...</code>, Location ID <code>ABC_PUNE</code> or <code>${property.locationId}</code>.</td></tr>
+          <tr><td>Typical errors</td><td>Location mismatch, connector disconnected, back end not reachable (503), resource not exposed (denied), certificate/TLS.</td></tr>
+          <tr><td>Performance tip</td><td>Align timeouts across CPI, proxy, SCC and back end; size the JVM; avoid huge transfers through one connector at peak.</td></tr>
+          <tr><td>Security tip</td><td>Least-privilege resources, LDAP logon, audit on, payload trace off, certificate expiry alerts.</td></tr>
+          <tr><td>Interview one-liner</td><td>"CPI talks to a virtual host; Cloud Connector decides, behind ABC's firewall, whether and where that goes."</td></tr>
+          <tr><td>Memory trick</td><td>T-L-M-R: Tunnel, Location, Mapping, Resource.</td></tr>
+          <tr><td>Senior tip</td><td>Same virtual hosts in every stage, HA pair, separate production, externalised Location ID.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. Which direction is the tunnel opened in, and on which port?</summary><div class="answer"><p>Outbound from Cloud Connector to BTP, over HTTPS port 443.</p></div></details>
+    <details class="qa"><summary>2. Why does the CPI address use <code>http://</code> with an HTTPS back end?</summary><div class="answer"><p>The tunnel already encrypts CPI to Cloud Connector; the back-end protocol (HTTPS) is set in the Cloud Connector mapping.</p></div></details>
+    <details class="qa"><summary>3. Which access policy does an OData service need?</summary><div class="answer"><p>Path and all sub-paths, because entity sets, <code>$metadata</code> and <code>$batch</code> are sub-paths of the service root.</p></div></details>
+    <details class="qa"><summary>4. What does the Cloud Connector connectivity test in CPI prove, and what not?</summary><div class="answer"><p>It proves that a Cloud Connector with that location ID is connected to the tenant's subaccount. It does not check mappings, resources or the back end.</p></div></details>
+    <details class="qa"><summary>5. Name two prerequisites for principal propagation.</summary><div class="answer"><p>A user context in the inbound call, and trust: Cloud Connector CA certificate and subject pattern, synchronised IdP trust, back end trusting the system certificate and mapping certificates to users.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Goods movement posting through Cloud Connector</span>
+      <p><strong>Goal:</strong> Build <code>ABC_CPI_to_Mock_GoodsMovement</code> that posts a goods movement to json-server on your laptop through Cloud Connector and returns the created record.</p>
+      <p><strong>Input file:</strong></p>
+      <div class="code"><div class="code-head"><span>JSON · goods-movement.json</span></div><pre><code>{ "orderId": "4500000102", "material": "PACK01", "quantity": 50, "plant": "1000", "movementType": "261" }</code></pre></div>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>json-server with <code>db.json</code> from Variation 1 on <code>localhost:8080</code>.</li>
+        <li>Cloud Connector resources <code>/stock</code> and <code>/goodsMovements</code> only; virtual host <code>abc-mock-virtual:80</code>.</li>
+        <li>HTTPS sender <code>/abc/onprem/goodsmovement</code>; HTTP receiver POST <code>http://abc-mock-virtual:80/goodsMovements</code>, Proxy Type On-Premise, Location ID externalised with default <code>ABC_PUNE</code>.</li>
+        <li>Validate material with the Variation 2 script.</li>
+        <li><code>SAP_ApplicationID</code> = orderId.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> HTTP 201 with the record including a generated <code>id</code>; the record appears in <code>db.json</code>; a call with material <code>pack-01</code> fails before any network call; a GET to <code>/__admin</code>-style paths through the virtual host is denied by Cloud Connector.</p>
+      <p><strong>Stretch goal:</strong> add a second Cloud Connector location (a second portable instance on another machine or VM with location ID <code>ABC_CHENNAI</code>) and route by a header.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Start json-server; test <code>curl -X POST http://localhost:8080/goodsMovements ...</code> locally.</li>
+          <li>Cloud Connector: edit resources of <code>abc-mock-virtual:80</code>: <code>/stock</code> and <code>/goodsMovements</code>, Path and all sub-paths.</li>
+          <li>iFlow: HTTPS sender; Content Modifier property <code>material</code> via Groovy or JSON to XML plus XPath (Topic 10), <code>orderId</code> likewise; ValidateMaterial script; Request Reply → HTTP POST, header <code>Content-Type: application/json</code> passed in Request Headers.</li>
+          <li>Externalise Location ID: <code>{{CC_LOCATION}}</code> with default <code>ABC_PUNE</code>.</li>
+          <li>Deploy, call with curl, check json-server console, Cloud Connector monitor and MPL.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1065 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S/4HANA via the OData Adapter · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="32-s4hana-odata-adapter.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 32 · Phase 3 · Mastery &amp; Architecture</div>
+    <h1>S/4HANA via the OData Adapter</h1>
+    <p>Consume S/4HANA's released OData APIs from CPI: find them on SAP Business Accelerator Hub, activate them in S/4HANA Cloud or on-premise, model queries with the wizard, page through large result sets, create a sales order with items in one deep insert, handle CSRF tokens, ETags and SAP error messages, and practise everything with the public sandbox, Northwind and open-source mocks.</p>
+    <div class="hero-chips"><span>API_SALES_ORDER_SRV</span><span>API_BUSINESS_PARTNER</span><span>OData V2 / V4</span><span>Query modelling wizard</span><span>Deep insert</span><span>CSRF token</span><span>ETag / If-Match</span><span>Process in Pages</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>S/4HANA offers several integration technologies: IDocs, BAPIs over RFC (Topic 33), SOAP services and, for most modern scenarios, <strong>OData APIs</strong>. SAP publishes a curated set of <strong>released</strong> APIs (stable, documented, supported for customer use) on the <strong>SAP Business Accelerator Hub</strong> (<code>api.sap.com</code>, formerly API Business Hub). For sales orders the classic one is <code>API_SALES_ORDER_SRV</code> (OData V2); for customers and suppliers <code>API_BUSINESS_PARTNER</code> (OData V2). Newer APIs are increasingly released as OData V4.</p>
+    <p>You already called the read-only Northwind service in <a href="15-request-reply-enrichers.html">Topic 15</a>. S/4HANA adds what real projects need: authentication, the on-premise path through Cloud Connector (<a href="31-cloud-connector.html">Topic 31</a>), write operations protected by <strong>CSRF tokens</strong>, optimistic locking with <strong>ETags</strong>, large result sets that must be read in <strong>pages</strong>, and rich SAP error messages.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>An OData service is a well-organised filing cabinet with a public index card (<code>$metadata</code>). Each drawer is an entity set (<code>A_SalesOrder</code>), each folder an entity (one sales order), and stapled sub-folders are navigation properties (<code>to_Item</code>). URL options are your request slip: "only folders after 1 November (<code>$filter</code>), only the cover page fields (<code>$select</code>), with their items (<code>$expand</code>), 100 at a time (<code>$top</code>/<code>$skip</code>)". To put a new folder in, you first ask the clerk for a stamp (CSRF token); to change one you must prove you saw the latest version (ETag).</div>
+
+    <h3>Where the OData adapter sits</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  T["Timer or HTTPS sender"] --> CM["Content Modifier: from date"]
+  CM --> RR["Request Reply"]
+  RR --> MP["Mapping or XSLT"]
+  MP --> RC["Request Reply: create order"]
+  RR -. "OData V2 GET A_SalesOrder" .-> S4["S/4HANA API_SALES_ORDER_SRV"]
+  RC -. "OData V2 POST deep insert" .-> S4
+  S4 --- CC["Cloud Connector ABC_PUNE if on-premise"]
+  S4 --- SB["Business Accelerator Hub sandbox for practice"]
+</pre>
+      <div class="diagram-caption">Figure: The OData receiver adapter is used on Request Reply or Content Enricher arrows. On-premise S/4HANA is reached through Cloud Connector; for practice the sandbox replaces it.</div>
+    </div>
+
+    <h3>OData V2 vs V4 at a glance</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>OData V2</th><th>OData V4</th></tr></thead>
+      <tbody>
+        <tr><td>S/4HANA examples</td><td><code>API_SALES_ORDER_SRV</code>, <code>API_BUSINESS_PARTNER</code>, <code>API_PRODUCT_SRV</code></td><td>Newer APIs on the hub labelled OData V4 (check the hub's protocol filter)</td></tr>
+        <tr><td>URL pattern (on-premise)</td><td><code>/sap/opu/odata/sap/&lt;SERVICE&gt;/</code></td><td><code>/sap/opu/odata4/sap/&lt;service&gt;/srvd_a2x/sap/&lt;name&gt;/&lt;version&gt;/</code> (pattern; copy from the hub or service binding)</td></tr>
+        <tr><td>JSON shape</td><td><code>{"d":{"results":[...]}}</code></td><td><code>{"value":[...]}</code></td></tr>
+        <tr><td>Count</td><td><code>$inlinecount=allpages</code> → <code>__count</code></td><td><code>$count=true</code> → <code>@odata.count</code></td></tr>
+        <tr><td>Partial update</td><td><code>MERGE</code> (or <code>PATCH</code>)</td><td><code>PATCH</code></td></tr>
+        <tr><td>Date literal in filter</td><td><code>datetime'2026-11-01T00:00:00'</code></td><td><code>2026-11-01</code> (Edm.Date) or <code>2026-11-01T00:00:00Z</code></td></tr>
+        <tr><td>Contains</td><td><code>substringof('Steel',Name)</code></td><td><code>contains(Name,'Steel')</code></td></tr>
+        <tr><td>CPI adapter</td><td>OData adapter, message protocol OData V2</td><td>OData adapter, message protocol OData V4 (fewer options on some releases)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Released API</td><td>An API SAP has published for customer use with stability guarantees; listed on the Business Accelerator Hub.</td></tr>
+        <tr><td>SAP Business Accelerator Hub</td><td><code>api.sap.com</code>: catalogue of SAP APIs with documentation, EDMX download and a sandbox to try them.</td></tr>
+        <tr><td>Sandbox</td><td>A shared SAP-hosted system behind <code>sandbox.api.sap.com</code> with sample data. Requires an API key, intended for trying read calls.</td></tr>
+        <tr><td>API key</td><td>Personal key from the hub, sent as HTTP header <code>APIKey</code> to the sandbox.</td></tr>
+        <tr><td>EDMX</td><td>The XML file behind <code>$metadata</code>: entity types, keys, properties, navigation properties, function imports.</td></tr>
+        <tr><td>Entity set / entity type</td><td><code>A_SalesOrder</code> (collection) and <code>A_SalesOrderType</code> (structure of one record).</td></tr>
+        <tr><td>Navigation property</td><td>Link from header to items: <code>to_Item</code> from <code>A_SalesOrder</code> to <code>A_SalesOrderItem</code>.</td></tr>
+        <tr><td>Deep insert</td><td>One POST that creates a header together with its child entities (sales order plus items).</td></tr>
+        <tr><td>Function import</td><td>An OData operation that is not plain CRUD, for example releasing or rejecting something; called with GET or POST and parameters.</td></tr>
+        <tr><td>CSRF token</td><td>Cross-Site Request Forgery token. Before a modifying call the client fetches it (<code>X-CSRF-Token: Fetch</code>) and sends it back with the same session cookies.</td></tr>
+        <tr><td>ETag / If-Match</td><td>Version stamp of an entity. Updates send it in <code>If-Match</code>; if someone else changed the record first, the server answers 412 Precondition Failed.</td></tr>
+        <tr><td><code>$batch</code></td><td>One HTTP request carrying several OData operations, optionally in a change set that succeeds or fails as a unit.</td></tr>
+        <tr><td>Communication scenario / arrangement / user / system</td><td>S/4HANA Cloud objects that activate an API and give an external system (CPI) a user. Sales order integration is scenario <code>SAP_COM_0109</code>; business partner <code>SAP_COM_0008</code>.</td></tr>
+        <tr><td>SAP Gateway / <code>/IWFND/MAINT_SERVICE</code></td><td>On-premise: the transaction that activates (registers) an OData V2 service so it is reachable under <code>/sap/opu/odata/</code>.</td></tr>
+        <tr><td>SICF</td><td>Transaction that maintains ICF service nodes; the <code>/sap/opu/odata</code> node must be active.</td></tr>
+        <tr><td>Process in Pages</td><td>OData adapter option to fetch a large result set page by page across iterations of a Looping Process Call.</td></tr>
+        <tr><td>Query modelling wizard</td><td>The adapter's dialog (often opened with a <strong>Select</strong> button next to Resource Path) that reads the EDMX and generates resource path, query options and an XSD.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC's web shop partner sends orders to CPI. CPI must (1) every 15 minutes read sales orders created in <code>S4D</code> since the last run for a reporting feed and (2) create a sales order for customer <code>500000</code> (XYZ Retail Ltd.) with material <code>FG100</code> (Steel Cabinet) whenever a partner order arrives. Both use <code>API_SALES_ORDER_SRV</code> through Cloud Connector <code>ABC_PUNE</code> and virtual host <code>s4d-virtual:44300</code>, client 100. In the lab you use the sandbox for reading and a sandbox or simulated back end for creating.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Service</div><div class="v">API_SALES_ORDER_SRV (V2)</div></div>
+      <div class="data-card"><div class="k">Entity sets</div><div class="v">A_SalesOrder, A_SalesOrderItem</div></div>
+      <div class="data-card"><div class="k">On-premise address</div><div class="v">http://s4d-virtual:44300/sap/opu/odata/sap/API_SALES_ORDER_SRV</div></div>
+      <div class="data-card"><div class="k">Credential</div><div class="v">ABC_S4_USER</div></div>
+      <div class="data-card"><div class="k">Read iFlow</div><div class="v">ABC_S4_to_CPI_SalesOrderQuery</div></div>
+      <div class="data-card"><div class="k">Create iFlow</div><div class="v">ABC_Partner_to_S4_SalesOrderCreate</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>CPI tenant for the labs</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite via booster (<a href="05-integration-suite-setup.html">Topic 5</a>)</td></tr>
+        <tr><td>SAP Business Accelerator Hub account</td><td>API documentation, EDMX download, sandbox and API key</td><td><a href="https://api.sap.com" target="_blank" rel="noopener">api.sap.com</a></td><td>Free with an SAP account</td><td>Mock the API locally with <a href="https://wiremock.org" target="_blank" rel="noopener">WireMock</a></td><td>Log on, open an API, use "Show API Key" (label may differ) to copy your key</td></tr>
+        <tr><td>Northwind public OData</td><td>Second practice service without key</td><td><a href="https://services.odata.org" target="_blank" rel="noopener">services.odata.org</a></td><td>Free public service</td><td>json-server or WireMock</td><td>Read-only V2: <code>https://services.odata.org/V2/Northwind/Northwind.svc/</code>; the site also offers read-write sample services (check the site)</td></tr>
+        <tr><td>S/4HANA (optional)</td><td>Real target</td><td><a href="https://cal.sap.com" target="_blank" rel="noopener">SAP Cloud Appliance Library</a> or a project system</td><td>Paid (hyperscaler costs) / customer licence</td><td>None</td><td>Not needed: sandbox plus mocks cover the lab</td></tr>
+        <tr><td>SAP Cloud Connector</td><td>Reach on-premise S/4HANA or local mocks</td><td><a href="https://tools.hana.ondemand.com/#cloud" target="_blank" rel="noopener">tools.hana.ondemand.com</a></td><td>Free download (SAP software)</td><td>None; JDK: <a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td><td>Set up in <a href="31-cloud-connector.html">Topic 31</a></td></tr>
+        <tr><td>WireMock</td><td>Simulate the create call, CSRF handshake and SAP error responses</td><td><a href="https://wiremock.org" target="_blank" rel="noopener">wiremock.org</a></td><td>Open source</td><td>Itself open source</td><td>Reuse the Topic 31 folder and mapping <code>abc-mock-virtual:80</code></td></tr>
+        <tr><td>curl</td><td>Explore the APIs before building iFlows</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td>Use <code>curl.exe</code> in PowerShell</td></tr>
+        <tr><td>jq</td><td>Read JSON answers</td><td><a href="https://jqlang.org" target="_blank" rel="noopener">jqlang.org</a></td><td>Open source</td><td>Itself open source</td><td>Optional</td></tr>
+        <tr><td>Postman</td><td>Graphical API client; the hub can export Postman-compatible specs</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a></td><td>Keep the API key in an environment variable, never in shared collections</td></tr>
+        <tr><td>Code editor</td><td>Read EDMX, write Groovy and payloads</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>XML and Groovy extensions</td></tr>
+        <tr><td>Apache Groovy</td><td>Test the paging and error scripts locally</td><td><a href="https://groovy-lang.org/download.html" target="_blank" rel="noopener">groovy-lang.org</a></td><td>Open source</td><td>Itself open source</td><td>Mock the Message class as in <a href="21-groovy-basics.html">Topic 21</a></td></tr>
+        <tr><td>SAP Help Portal</td><td>Adapter reference</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Configure the OData V2 Receiver Adapter", "OData V4 Receiver Adapter", "Paging"</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles, tenant capabilities and S/4HANA set-up</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role / object</th><th>Where</th></tr></thead>
+      <tbody>
+        <tr><td>Build and deploy iFlows</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code> (names may differ in newer setups)</td><td>Integration Suite</td></tr>
+        <tr><td>Create user credentials <code>ABC_S4_USER</code> and secure parameter <code>ABC_SANDBOX_APIKEY</code></td><td><code>PI_Administrator</code> or developer role with security material access</td><td>Monitor → Security Material</td></tr>
+        <tr><td>S/4HANA Cloud: activate the API</td><td>Communication System (CPI), Communication User, Communication Arrangement for <code>SAP_COM_0109</code></td><td>Fiori apps Communication Systems / Communication Arrangements</td></tr>
+        <tr><td>S/4HANA on-premise: activate the service</td><td>Transaction <code>/IWFND/MAINT_SERVICE</code> (Add Service, system alias LOCAL, search <code>API_SALES_ORDER_SRV</code>), SICF node <code>/sap/opu/odata</code> active</td><td>SAP GUI, Gateway hub or embedded deployment</td></tr>
+        <tr><td>S/4HANA on-premise: technical user</td><td>System user <code>CPI_S4D_TECH</code> with roles allowing the service (<code>S_SERVICE</code>) and sales order authorisations</td><td><code>SU01</code>, <code>PFCG</code></td></tr>
+        <tr><td>Test the service in S/4</td><td>Gateway client <code>/IWFND/GW_CLIENT</code></td><td>SAP GUI</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">S/4HANA Cloud vs on-premise</span>In S/4HANA Cloud (public edition) you cannot use SAP GUI. APIs are activated only through communication arrangements, which create the inbound service user and show the service URL (<code>https://my&lt;id&gt;-api.s4hana.cloud.sap/sap/opu/odata/sap/API_SALES_ORDER_SRV</code>). Calls go over the internet with Proxy Type Internet. On-premise and private cloud editions activate services in <code>/IWFND/MAINT_SERVICE</code>, secure them with PFCG roles and are reached through Cloud Connector with Proxy Type On-Premise.</div>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="03-data-formats-xml-json-csv.html">Topic 3</a>: XML, JSON, XSD.</li>
+      <li><a href="14-process-call-local-process.html">Topic 14</a>: Local Integration Process and Looping Process Call.</li>
+      <li><a href="15-request-reply-enrichers.html">Topic 15</a>: OData query options on Northwind, Request Reply.</li>
+      <li><a href="16-message-mapping-basics.html">Topic 16</a>: message mapping against a generated XSD.</li>
+      <li><a href="22-groovy-advanced.html">Topic 22</a>: JSON and XML in Groovy, secure store.</li>
+      <li><a href="27-exception-handling-jms-retry.html">Topic 27</a>: exception subprocesses.</li>
+      <li><a href="31-cloud-connector.html">Topic 31</a>: Cloud Connector, virtual host <code>s4d-virtual:44300</code>.</li>
+    </ul>
+
+    <h3>4. Sample files you will use</h3>
+    <table>
+      <thead><tr><th>File</th><th>Purpose</th><th>Shown in</th></tr></thead>
+      <tbody>
+        <tr><td><code>API_SALES_ORDER_SRV.edmx</code></td><td>Metadata downloaded from the hub (API → API Specification → EDMX)</td><td>Chapter 4 Part B</td></tr>
+        <tr><td><code>query-request.xml</code></td><td>Trigger for the read iFlow with the from-date</td><td>Chapter 4 Part C</td></tr>
+        <tr><td><code>partner-order.xml</code></td><td>Partner order for customer 500000, FG100</td><td>Chapter 4 Part E</td></tr>
+        <tr><td><code>SalesOrderCreate.xml</code></td><td>Deep insert payload in the adapter's XML format</td><td>Chapter 4 Part E</td></tr>
+        <tr><td><code>sales-order-deep-insert.json</code></td><td>The same deep insert as raw JSON for curl</td><td>Chapter 5</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5. Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Need</th></tr></thead>
+      <tbody>
+        <tr><td>Hub account and API key</td><td>curl to the sandbox returns HTTP 200 (Part A)</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>EDMX of API_SALES_ORDER_SRV downloaded</td><td>File opens and contains <code>EntityType Name="A_SalesOrderType"</code></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Package <code>ABC_Order_Integration</code> and OAuth client to call iFlows</td><td>Topic 7 works</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Secure parameter <code>ABC_SANDBOX_APIKEY</code></td><td>Visible in Security Material</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Cloud Connector and WireMock (Topic 31)</td><td>Connectivity Test for <code>ABC_PUNE</code> succeeds</td><td><span class="badge optional">Optional</span> (create lab, simulated)</td></tr>
+        <tr><td>Real S/4HANA with SAP_COM_0109 or active service</td><td>GET <code>$metadata</code> returns 200</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Sandbox limits</span>The sandbox is shared, contains sample data, and is meant for trying requests. Writes (POST, PATCH, DELETE) are generally not available or not persisted there; treat a rejected or non-persisted create as expected behaviour and use the simulated back end for the write part of the lab. Never send real customer data to the sandbox.</div>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 What happens under the hood</h3>
+    <p>The OData receiver adapter is an OData <em>client</em> built into CPI. At runtime it (1) builds the URL from Address, Resource Path and Query Options, evaluating expressions such as <code>${property.fromDate}</code>; (2) for modifying operations and with CSRF protection on, first sends a token fetch request and keeps the session cookies; (3) converts the XML body of the message into the OData wire format (Atom XML or JSON) for create and update; (4) sends the request through the internet or the connectivity proxy (Proxy Type On-Premise); (5) converts the response into a simple XML structure named after the entity set and entity type, which replaces the body; (6) on an error status raises an exception that carries the server's message.</p>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant I as iFlow Request Reply
+  participant A as OData adapter
+  participant S as S4 API_SALES_ORDER_SRV
+  I->>A: XML body plus headers and properties
+  A->>S: HEAD or GET with X-CSRF-Token Fetch
+  S-->>A: Token plus session cookies
+  A->>S: POST A_SalesOrder with token and cookies, JSON deep insert
+  S-->>A: 201 Created plus created entity
+  A-->>I: Response as XML A_SalesOrder and A_SalesOrderType
+</pre>
+      <div class="diagram-caption">Figure: A create call. For reads (Query, Read) there is no token fetch and the response XML replaces the body.</div>
+    </div>
+    <p>Memory: the whole response is held in memory as XML. A query returning 50,000 orders with expanded items can be hundreds of MB; that is why paging, <code>$select</code> and server-side filters matter more than any CPI step tuning.</p>
+
+    <h3>3.2 Connection tab</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Connection</td><td><strong>Address</strong></td><td>Service root URL; expressions allowed on current releases</td><td>Base of every call</td><td>On-premise <code>http://s4d-virtual:44300/sap/opu/odata/sap/API_SALES_ORDER_SRV</code>; sandbox <code>https://sandbox.api.sap.com/s4hanacloud/sap/opu/odata/sap/API_SALES_ORDER_SRV</code></td><td>No entity set and no trailing <code>$metadata</code> here</td></tr>
+        <tr><td>Connection</td><td><strong>Proxy Type</strong></td><td>Internet, On-Premise</td><td>Direct call or through Cloud Connector</td><td>On-Premise for S4D, Internet for S/4HANA Cloud and sandbox</td><td>On-Premise plus <code>https://</code> in the address is a classic mistake (Topic 31)</td></tr>
+        <tr><td>Connection</td><td><strong>Location ID</strong></td><td>Text or expression; only with On-Premise</td><td>Selects the Cloud Connector</td><td><code>ABC_PUNE</code></td><td>Must match exactly</td></tr>
+        <tr><td>Connection</td><td><strong>Authentication</strong></td><td>None, Basic, Client Certificate, OAuth2 Client Credentials, OAuth2 SAML Bearer Assertion, Principal Propagation (by release and proxy type)</td><td>Logon to S/4</td><td>Basic with <code>ABC_S4_USER</code></td><td>Sandbox uses None plus the <code>APIKey</code> header</td></tr>
+        <tr><td>Connection</td><td><strong>Credential Name</strong> / Private Key Alias</td><td>Name of security material / keystore alias</td><td>Which secret is used</td><td><code>ABC_S4_USER</code></td><td>Case-sensitive; expressions allowed on newer releases</td></tr>
+        <tr><td>Connection</td><td><strong>CSRF Protected</strong></td><td>Checkbox (selected by default on most releases)</td><td>Fetches and sends the CSRF token automatically for modifying calls</td><td>Selected for S/4</td><td>Clear only if the service does not use CSRF; leaving it on for reads costs nothing</td></tr>
+        <tr><td>Connection</td><td>Reuse Connection</td><td>Checkbox</td><td>Keeps HTTP connections open for subsequent calls</td><td>Selected</td><td>Availability by release</td></tr>
+        <tr><td>Connection</td><td>Timeout</td><td>Number; unit in the field label (often minutes)</td><td>Response wait time</td><td><code>2</code></td><td>Read the unit; large deep inserts or batch calls take longer</td></tr>
+        <tr><td>Connection</td><td>Compress Message / Allow Chunking</td><td>Checkboxes (by release)</td><td>Request compression, chunked transfer</td><td>Default</td><td>Some back ends or proxies reject chunked requests: clear chunking if you see unexplained 4xx on large POSTs</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 Processing tab</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Processing</td><td><strong>Operation Details</strong></td><td>Query (GET), Read (GET), Create (POST), Update (PUT), Merge (MERGE), Patch (PATCH), Delete (DELETE), Function Import (labels and list by release and OData version)</td><td>The OData operation</td><td>Query (GET)</td><td>Query returns a collection, Read one entity by key; Update replaces the whole entity, Merge/Patch only sent fields</td></tr>
+        <tr><td>Processing</td><td><strong>Resource Path</strong></td><td>Entity set, entity with key, navigation path, function import name; expressions allowed</td><td>Appended to Address</td><td><code>A_SalesOrder</code>, <code>A_SalesOrder('${property.salesOrder}')</code>, <code>A_SalesOrder('4500000101')/to_Item</code></td><td>Use the wizard (<strong>Select</strong>) to avoid typos; string keys need quotes</td></tr>
+        <tr><td>Processing</td><td><strong>Query Options</strong></td><td><code>$select</code>, <code>$filter</code>, <code>$expand</code>, <code>$orderby</code>, <code>$top</code>, <code>$skip</code>, <code>$inlinecount</code> joined with <code>&amp;</code>; expressions allowed</td><td>System query options</td><td><code>$select=SalesOrder,SoldToParty,CreationDate&amp;$filter=CreationDate gt datetime'${property.fromDate}'</code></td><td>Do not add <code>$format</code>; spaces are encoded by the adapter</td></tr>
+        <tr><td>Processing</td><td><strong>Custom Query Options</strong></td><td>Non-<code>$</code> parameters</td><td>Service-specific parameters</td><td><code>sap-client=100</code>, <code>sap-language=EN</code></td><td>Without <code>sap-client</code> the user's default client is used: a real cross-client error source</td></tr>
+        <tr><td>Processing</td><td>Content Type</td><td>Atom, JSON (V2; by release)</td><td>Wire format between adapter and service</td><td>JSON</td><td>Inside CPI the body is XML in both cases</td></tr>
+        <tr><td>Processing</td><td>Content Type Encoding</td><td>UTF-8 and others</td><td>Character encoding of requests</td><td>UTF-8</td><td>Keep UTF-8 for names with umlauts and Indian scripts</td></tr>
+        <tr><td>Processing</td><td><strong>Process in Pages</strong></td><td>Checkbox (Query only)</td><td>Fetches the result set page by page when used inside a Looping Process Call</td><td>Selected</td><td>Only meaningful inside a loop; see 3.6</td></tr>
+        <tr><td>Processing</td><td><strong>Page Size</strong></td><td>Number of records per page</td><td>Records per iteration</td><td><code>200</code></td><td>Respect the server's own maximum page size</td></tr>
+        <tr><td>Processing</td><td>Fields / Navigation / Model operation (generated)</td><td>Read-only results of the wizard</td><td>Show what was modelled</td><td>Generated</td><td>Re-run the wizard after EDMX changes</td></tr>
+        <tr><td>Processing</td><td>Request Headers / Response Headers (by release)</td><td>Header names separated by <code>|</code></td><td>Which message headers go out and come back</td><td><code>APIKey|If-Match</code></td><td>If your release has no such field, use the HTTP adapter variant (Chapter 5) for header-heavy cases</td></tr>
+        <tr><td>Processing</td><td>Enable Batch Processing (by release)</td><td>Checkbox</td><td>Sends the body as an OData <code>$batch</code> request</td><td>Cleared</td><td>Needs the special batch XML structure (3.8)</td></tr>
+        <tr><td>Processing</td><td>Timeout (in some releases here instead of Connection)</td><td>Number</td><td>Response wait time</td><td>2</td><td>Check where your release shows it</td></tr>
+      </tbody>
+    </table>
+    <p>Field labels and the exact operation list change between adapter versions; when your tenant shows something different, SAP Help's "Configure the OData V2 Receiver Adapter" page for your release is the reference.</p>
+
+    <h3>3.4 The query modelling wizard</h3>
+    <ol>
+      <li><strong>Connect to System</strong>: choose <strong>Connection Source</strong> Remote (the wizard calls <code>$metadata</code> using Address, Proxy Type, Location ID and credentials) or Local EDMX File (upload the file you downloaded from the hub). Local is reliable when the sandbox needs an API key header or the back end is not reachable yet.</li>
+      <li><strong>Select Entity and Define Operation</strong>: pick Operation (Query, Create ...), the entity set (<code>A_SalesOrder</code>) and the fields; expand navigation properties (<code>to_Item</code>) and pick their fields.</li>
+      <li><strong>Configure Filter and Sorting</strong> (Query only): add filter conditions and sort fields; set Top and Skip.</li>
+      <li><strong>Finish</strong>: the wizard writes Resource Path and Query Options into the channel and generates an XSD (stored in the iFlow resources, for example under <code>src/main/resources/edmx</code> and an XSD folder; paths by release) that you use as source or target in a message mapping.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">Use the generated XSD</span>The XSD tells you the exact XML the adapter expects for create and update (root element = entity set, child = entity type, then properties and navigation properties). Map into it instead of guessing; it is also what makes the deep insert work.</div>
+
+    <h3>3.5 Query options on S/4HANA (V2)</h3>
+    <table>
+      <thead><tr><th>Option</th><th>Example on A_SalesOrder</th><th>Meaning</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>$select</code></td><td><code>$select=SalesOrder,SoldToParty,CreationDate,TotalNetAmount,TransactionCurrency</code></td><td>Only these properties</td><td>When combined with <code>$expand</code>, select item fields as <code>to_Item/Material</code></td></tr>
+        <tr><td><code>$filter</code></td><td><code>CreationDate gt datetime'2026-11-01T00:00:00'</code></td><td>Orders created after the date</td><td><code>CreationDate</code> is Edm.DateTime in this API: use the <code>datetime'...'</code> literal</td></tr>
+        <tr><td><code>$filter</code> combined</td><td><code>SoldToParty eq '500000' and SalesOrderType eq 'OR'</code></td><td>Customer and type</td><td>Numbers stored as strings (customer, material) need quotes</td></tr>
+        <tr><td><code>$expand</code></td><td><code>$expand=to_Item</code></td><td>Header with items</td><td>Payload size explodes; select item fields</td></tr>
+        <tr><td><code>$orderby</code></td><td><code>$orderby=SalesOrder asc</code></td><td>Stable sort</td><td>Mandatory for reliable paging with <code>$skip</code></td></tr>
+        <tr><td><code>$top</code> / <code>$skip</code></td><td><code>$top=100&amp;$skip=200</code></td><td>Third page of 100</td><td>Server may cap page sizes</td></tr>
+        <tr><td><code>$inlinecount</code></td><td><code>$inlinecount=allpages</code></td><td>Total number of matches in the response</td><td>V4: <code>$count=true</code></td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.6 Paging: Process in Pages with a Looping Process Call</h3>
+    <p>Put the Request Reply with the OData channel into a Local Integration Process and call it from a <strong>Looping Process Call</strong> (<a href="14-process-call-local-process.html">Topic 14</a>). With <strong>Process in Pages</strong> selected and a <strong>Page Size</strong>, each iteration returns the next page, and the adapter sets an exchange property telling whether more records exist. The property name is built from the receiver and channel names and ends in <code>hasMoreRecords</code> (pattern <code>&lt;ReceiverName&gt;.&lt;ChannelName&gt;.hasMoreRecords</code>; confirm the exact name in a trace or SAP Help for your release). The loop condition then reads, for receiver <code>S4D</code> and channel <code>SalesOrderQuery</code>:</p>
+    <div class="code"><div class="code-head"><span>Camel Simple · Looping Process Call condition</span></div><pre><code>${property.S4D.SalesOrderQuery.hasMoreRecords} contains 'true'</code></pre></div>
+    <p>Set <strong>Max. Number of Iterations</strong> of the Looping Process Call high enough (orders divided by page size, plus margin); hitting it fails or stops the loop depending on settings. Process each page inside the loop (map, send, append to a data store) instead of collecting everything in memory. The manual alternative with <code>$top</code>/<code>$skip</code> properties is in Chapter 5.</p>
+
+    <h3>3.7 CSRF and ETag handling</h3>
+    <table>
+      <thead><tr><th>Mechanism</th><th>Request</th><th>Response</th><th>CPI handling</th></tr></thead>
+      <tbody>
+        <tr><td>CSRF fetch</td><td>GET or HEAD on the service root with <code>X-CSRF-Token: Fetch</code></td><td>Header <code>x-csrf-token: &lt;value&gt;</code> plus <code>Set-Cookie</code> session cookies</td><td>Automatic with CSRF Protected</td></tr>
+        <tr><td>CSRF use</td><td>POST/PUT/PATCH/MERGE/DELETE with <code>X-CSRF-Token: &lt;value&gt;</code> and the cookies</td><td>Normal answer, or 403 with <code>x-csrf-token: Required</code></td><td>Automatic; with the HTTP adapter you build it yourself (Chapter 5)</td></tr>
+        <tr><td>ETag read</td><td>GET the entity</td><td><code>ETag</code> response header, and in V2 JSON <code>__metadata.etag</code></td><td>Read it from the response (header or payload) into a property</td></tr>
+        <tr><td>ETag use</td><td>Update with <code>If-Match: &lt;etag&gt;</code></td><td>204 No Content, or 412 Precondition Failed if changed, or 428 if the header is missing and required</td><td>Send <code>If-Match</code> as a request header; how the adapter accepts it depends on release (header allow list or ETag support); check SAP Help</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.7a Operations reference with S/4 examples</h3>
+    <table>
+      <thead><tr><th>Operation</th><th>HTTP</th><th>Resource Path example</th><th>Body in CPI</th><th>Typical response</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Query</td><td>GET</td><td><code>A_SalesOrder</code></td><td>None (ignored)</td><td>200, collection XML</td><td>Always filter and select</td></tr>
+        <tr><td>Read</td><td>GET</td><td><code>A_SalesOrder('4500000101')</code></td><td>None</td><td>200, one entity; 404 if not found</td><td>Key string in single quotes</td></tr>
+        <tr><td>Read navigation</td><td>GET</td><td><code>A_SalesOrder('4500000101')/to_Item</code></td><td>None</td><td>200, items</td><td>Modelled as Query on the navigation in the wizard (by release)</td></tr>
+        <tr><td>Create</td><td>POST</td><td><code>A_SalesOrder</code></td><td>Entity XML per XSD, with navigation for deep insert</td><td>201 with created entity</td><td>CSRF needed</td></tr>
+        <tr><td>Update</td><td>PUT</td><td><code>A_SalesOrder('4500000101')</code></td><td>Complete entity</td><td>204 No Content</td><td>Missing fields may be cleared: prefer Merge/Patch</td></tr>
+        <tr><td>Merge / Patch</td><td>MERGE / PATCH</td><td><code>A_SalesOrderItem(SalesOrder='4500000101',SalesOrderItem='10')</code></td><td>Only changed fields</td><td>204 No Content</td><td>Composite keys name every key property</td></tr>
+        <tr><td>Delete</td><td>DELETE</td><td><code>A_SalesOrderItem(SalesOrder='4500000101',SalesOrderItem='20')</code></td><td>None</td><td>204</td><td>Business rules may forbid deletion (use rejection reasons instead)</td></tr>
+        <tr><td>Function Import</td><td>GET or POST (from metadata)</td><td>Function name from the EDMX, parameters as query options</td><td>None or parameters</td><td>Per function definition</td><td>Check the hub documentation for the function's HTTP method and parameters</td></tr>
+      </tbody>
+    </table>
+    <p>An empty 204 response means the body after Request Reply is empty: save anything you still need in properties before the call (<a href="15-request-reply-enrichers.html">Topic 15</a>).</p>
+
+    <h3>3.8 $batch in brief</h3>
+    <p>A <code>$batch</code> request bundles operations in a multipart body; operations inside one <strong>change set</strong> are committed together. In CPI you enable batch processing on the OData V2 receiver and send an XML body that lists the operations; SAP Help documents this structure (a root such as <code>batchParts</code> containing <code>batchChangeSet</code> and parts with a <code>method</code> element and the entity payload). Use the generated XSD or SAP Help example for your release instead of writing it from memory. Typical uses: create 50 orders in one round trip, or update header and items atomically.</p>
+
+    <h3>3.9 OData sender: exposing an OData service from CPI (brief)</h3>
+    <p>CPI can also <em>provide</em> an OData service: in a package add an <strong>OData API</strong> (OData service) artifact, import or define an EDMX, and bind each entity set operation to an integration flow that fetches the data from any back end (SOAP, REST, JDBC). Consumers such as SAPUI5 apps then see a normal OData V2 service. This is a niche pattern today (API Management and CAP are usually preferred); know that it exists and where to find it.</p>
+    <div class="callout s4"><span class="c-title">Release differences</span>The OData V4 receiver supports fewer operations and options than V2 on some releases (for example around paging and batch). The wizard's look and the location of fields (Connection vs Processing tab) also changed over time. Always compare your tenant with SAP Help for its release.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>Two labs. <strong>Lab 1</strong> reads sales orders created after a date from the S/4HANA Cloud sandbox. <strong>Lab 2</strong> creates a sales order for customer <code>500000</code> with material <code>FG100</code> by deep insert, against a real S/4HANA if you have one, or against a simulated back end (WireMock through Cloud Connector from <a href="31-cloud-connector.html">Topic 31</a>). Time: about two hours.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  C1["curl: from date"] -->|"HTTPS abc s4 salesorders query"| A1["Content Modifier: fromDate"]
+  A1 --> G1["Groovy: API key header"]
+  G1 --> R1["Request Reply OData V2 Query"]
+  R1 -->|"Internet"| SB["Sandbox API_SALES_ORDER_SRV"]
+  C2["curl: partner order"] -->|"HTTPS abc s4 salesorders create"| M2["Message Mapping to A_SalesOrder XSD"]
+  M2 --> R2["Request Reply OData V2 Create"]
+  R2 -->|"On-Premise ABC_PUNE"| S4["S4D or simulated backend"]
+</pre>
+      <div class="diagram-caption">Figure: Lab 1 (top) reads from the sandbox over the internet, Lab 2 (bottom) creates through Cloud Connector.</div>
+    </div>
+
+    <h3>Part A: Explore the API with curl (no CPI yet)</h3>
+    <ol class="steps">
+      <li><strong>Find the API</strong> Open <a href="https://api.sap.com" target="_blank" rel="noopener">api.sap.com</a>, search <code>Sales Order (A2X)</code> or <code>API_SALES_ORDER_SRV</code>, open the S/4HANA Cloud version. Note the technical name, the OData version (V2) and the communication scenario (<code>SAP_COM_0109</code>) on the overview.</li>
+      <li><strong>Copy your API key</strong> Log on, then use the "Show API Key" action (label may differ). Store it in an environment variable, never in a file you share.</li>
+      <li><strong>Download the EDMX</strong> On the API page open the API specification / download area and download the EDMX (metadata) file. Save as <code>C:\cpi-labs\topic32\API_SALES_ORDER_SRV.edmx</code>.</li>
+      <li><strong>Call the sandbox</strong> Run the commands below. Quote the URL so that the shell does not interpret <code>$</code> and <code>&amp;</code>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Shell · explore the sandbox (Git Bash or Linux)</span></div><pre><code>export APIKEY='&lt;your-api-key&gt;'
+BASE='https://sandbox.api.sap.com/s4hanacloud/sap/opu/odata/sap/API_SALES_ORDER_SRV'
+
+# service document and metadata
+curl -s -H "APIKey: $APIKEY" -H "Accept: application/json" "$BASE/" | jq .
+curl -s -H "APIKey: $APIKEY" "$BASE/\$metadata" | head -40
+
+# three orders, selected fields
+curl -s -H "APIKey: $APIKEY" -H "Accept: application/json" \
+  "$BASE/A_SalesOrder?\$top=3&amp;\$select=SalesOrder,SoldToParty,CreationDate,TotalNetAmount,TransactionCurrency" | jq .
+
+# orders created after a date, newest first, with the total count
+curl -s -G -H "APIKey: $APIKEY" -H "Accept: application/json" "$BASE/A_SalesOrder" \
+  --data-urlencode "\$filter=CreationDate gt datetime'2020-01-01T00:00:00'" \
+  --data-urlencode "\$select=SalesOrder,SoldToParty,CreationDate" \
+  --data-urlencode "\$orderby=CreationDate desc" \
+  --data-urlencode "\$top=5" \
+  --data-urlencode "\$inlinecount=allpages" | jq '.d.__count, .d.results[].SalesOrder'</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>JSON of the form <code>{"d":{"results":[{"__metadata":{...},"SalesOrder":"...","SoldToParty":"...","CreationDate":"/Date(1700000000000)/"}]}}</code>. Note the V2 JSON date format <code>/Date(milliseconds)/</code>. The sandbox data and dates are SAP sample data; if a recent from-date returns nothing, use an older date such as 2020-01-01. HTTP 401 means the API key header is missing or wrong.</div>
+
+    <h3>Part B: Lab 1 iFlow, read orders created after a date</h3>
+    <div class="code"><div class="code-head"><span>XML · query-request.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;SalesOrderQuery&gt;
+  &lt;CreatedAfter&gt;2020-01-01T00:00:00&lt;/CreatedAfter&gt;
+  &lt;MaxRows&gt;20&lt;/MaxRows&gt;
+&lt;/SalesOrderQuery&gt;</code></pre></div>
+    <ol class="steps" start="5">
+      <li><strong>Store the API key</strong> <span class="path">Monitor → Integrations and APIs → Manage Security → Security Material → Create → Secure Parameter</span>. Name <code>ABC_SANDBOX_APIKEY</code>, Secure Parameter = your key (twice). Deploy.</li>
+      <li><strong>Create the iFlow</strong> In package <code>ABC_Order_Integration</code>: Add → Integration Flow, name <code>ABC_S4_to_CPI_SalesOrderQuery</code>. Open, Edit.</li>
+      <li><strong>Sender</strong> Sender <code>Client</code> → Start with HTTPS, Address <code>/abc/s4/salesorders/query</code>, User Role <code>ESBMessaging.send</code>, CSRF Protected cleared (lab).</li>
+      <li><strong>Content Modifier "Read query"</strong> Exchange properties: <code>fromDate</code> XPath <code>/SalesOrderQuery/CreatedAfter</code> (String); <code>maxRows</code> XPath <code>/SalesOrderQuery/MaxRows</code> (String).</li>
+      <li><strong>Groovy "ValidateAndKey"</strong> Add a Groovy Script step (<span class="path">Message Transformers → Script → Groovy Script</span>) with the script below. It validates the date format (to avoid filter injection), checks the row limit and sets header <code>APIKey</code> from the secure store.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Groovy · script/ValidateAndKey.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import com.sap.it.api.ITApiFactory
+import com.sap.it.api.securestore.SecureStoreService
+
+def Message processData(Message message) {
+    def fromDate = (message.getProperty("fromDate") ?: "") as String
+    if (!(fromDate ==~ /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)) {
+        throw new IllegalArgumentException("CreatedAfter must look like 2026-11-01T00:00:00, got: " + fromDate)
+    }
+    def maxRows = ((message.getProperty("maxRows") ?: "20") as String)
+    if (!(maxRows ==~ /\d{1,4}/) || (maxRows as int) &gt; 1000) {
+        throw new IllegalArgumentException("MaxRows must be a number between 1 and 1000")
+    }
+    message.setProperty("maxRows", maxRows)
+
+    def store = ITApiFactory.getService(SecureStoreService.class, null)
+    def cred  = store.getUserCredential("ABC_SANDBOX_APIKEY")   // secure parameters are read like user credentials
+    message.setHeader("APIKey", new String(cred.getPassword()))
+    return message
+}</code></pre></div>
+    <ol class="steps" start="10">
+      <li><strong>Request Reply and receiver</strong> Add Request Reply after the script. Receiver <code>S4_Sandbox</code>; connect with adapter <strong>OData</strong>, message protocol <strong>OData V2</strong>.</li>
+      <li><strong>Connection tab</strong> Address <code>https://sandbox.api.sap.com/s4hanacloud/sap/opu/odata/sap/API_SALES_ORDER_SRV</code>, Proxy Type <strong>Internet</strong>, Authentication <strong>None</strong>, CSRF Protected may stay selected.</li>
+      <li><strong>Run the wizard</strong> Processing tab → <strong>Select</strong> (next to Resource Path). Connection Source <strong>Local EDMX File</strong>, upload <code>API_SALES_ORDER_SRV.edmx</code>. Click <strong>Step 2</strong> (or Next, by release).</li>
+      <li><strong>Entity and fields</strong> Operation <strong>Query (GET)</strong>, Select Entity <code>A_SalesOrder</code>, fields <code>SalesOrder</code>, <code>SalesOrderType</code>, <code>SoldToParty</code>, <code>CreationDate</code>, <code>TotalNetAmount</code>, <code>TransactionCurrency</code>. Click <strong>Step 3</strong>.</li>
+      <li><strong>Filter and sorting</strong> Add a filter <code>CreationDate</code> greater than any value (you replace it next), sort <code>CreationDate</code> descending, Top <code>20</code>. Finish.</li>
+      <li><strong>Make the query dynamic</strong> Edit Query Options to the text below (one line in the field). Confirm Resource Path = <code>A_SalesOrder</code>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Text · Query Options (Lab 1)</span></div><pre><code>$select=SalesOrder,SalesOrderType,SoldToParty,CreationDate,TotalNetAmount,TransactionCurrency&amp;$filter=CreationDate gt datetime'${property.fromDate}'&amp;$orderby=CreationDate desc&amp;$top=${property.maxRows}</code></pre></div>
+    <ol class="steps" start="16">
+      <li><strong>Send the API key</strong> If your adapter version has a Request Headers field on the Processing tab, enter <code>APIKey</code>. If it has none, use Variation 1 (HTTP adapter) for the sandbox; real S/4 systems use Basic or OAuth and need no extra header.</li>
+      <li><strong>Reply</strong> Content Modifier after Request Reply: header <code>Content-Type</code> = <code>application/xml</code>. Save, Deploy, wait for Started.</li>
+      <li><strong>Call it</strong> With your token from Topic 7:</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Shell · call Lab 1</span></div><pre><code>curl -s -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/s4/salesorders/query" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" \
+  --data-binary @query-request.xml</code></pre></div>
+    <h3>Expected output (shape; values come from the sandbox)</h3>
+    <div class="code"><div class="code-head"><span>XML · response of Lab 1</span></div><pre><code>&lt;A_SalesOrder&gt;
+  &lt;A_SalesOrderType&gt;
+    &lt;SalesOrder&gt;...&lt;/SalesOrder&gt;
+    &lt;SalesOrderType&gt;OR&lt;/SalesOrderType&gt;
+    &lt;SoldToParty&gt;...&lt;/SoldToParty&gt;
+    &lt;CreationDate&gt;2023-05-12T00:00:00.000&lt;/CreationDate&gt;
+    &lt;TotalNetAmount&gt;1250.00&lt;/TotalNetAmount&gt;
+    &lt;TransactionCurrency&gt;USD&lt;/TransactionCurrency&gt;
+  &lt;/A_SalesOrderType&gt;
+  &lt;!-- up to 20 entries --&gt;
+&lt;/A_SalesOrder&gt;</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>XML with root <code>A_SalesOrder</code> (entity set) and repeated <code>A_SalesOrderType</code> (entity type), only the selected fields, newest first. The date format inside CPI is an ISO-like string, not <code>/Date(...)/</code>: the adapter converts it. Verify the exact format in trace before mapping dates.</div>
+
+    <h3>Part C: Lab 2 back end, real S/4HANA or simulated</h3>
+    <table>
+      <thead><tr><th>Option</th><th>Address</th><th>Proxy / auth</th><th>When</th></tr></thead>
+      <tbody>
+        <tr><td>Real S/4HANA on-premise</td><td><code>http://s4d-virtual:44300/sap/opu/odata/sap/API_SALES_ORDER_SRV</code></td><td>On-Premise, <code>ABC_PUNE</code>, Basic <code>ABC_S4_USER</code>, Custom Query Options <code>sap-client=100</code></td><td>Project or CAL system; Cloud Connector resource <code>/sap/opu/odata/sap/API_SALES_ORDER_SRV</code> with sub-paths</td></tr>
+        <tr><td>Real S/4HANA Cloud</td><td><code>https://my&lt;id&gt;-api.s4hana.cloud.sap/sap/opu/odata/sap/API_SALES_ORDER_SRV</code></td><td>Internet, Basic or certificate of the communication user (SAP_COM_0109)</td><td>Customer S/4HANA Cloud tenant</td></tr>
+        <tr><td>Sandbox</td><td>Sandbox URL from Lab 1</td><td>Internet, APIKey header</td><td>Try it: expect the create to be rejected or not persisted</td></tr>
+        <tr><td>Simulated (WireMock)</td><td><code>http://abc-mock-virtual:80/sap/opu/odata/sap/API_SALES_ORDER_SRV</code></td><td>On-Premise, <code>ABC_PUNE</code>, None</td><td>No S/4 available; stubs below; Cloud Connector resource <code>/sap/opu/odata</code> added to the Topic 31 mapping</td></tr>
+      </tbody>
+    </table>
+    <p>The simulated back end answers the CSRF fetch, the <code>$metadata</code> request (serve the EDMX you downloaded) and the POST with a realistic 201 response. Put the EDMX file into WireMock's <code>__files</code> folder as <code>API_SALES_ORDER_SRV.edmx</code>.</p>
+    <div class="code"><div class="code-head"><span>JSON · wiremock/mappings/s4-salesorder.json</span></div><pre><code>{
+  "mappings": [
+    {
+      "request": { "method": "GET", "urlPath": "/sap/opu/odata/sap/API_SALES_ORDER_SRV/$metadata" },
+      "response": { "status": 200, "headers": { "Content-Type": "application/xml" },
+                    "bodyFileName": "API_SALES_ORDER_SRV.edmx" }
+    },
+    {
+      "request": { "method": "ANY", "urlPathPattern": "/sap/opu/odata/sap/API_SALES_ORDER_SRV/?",
+                   "headers": { "X-CSRF-Token": { "equalToIgnoreCase": "Fetch" } } },
+      "response": { "status": 200,
+                    "headers": { "x-csrf-token": "mockToken123==", "Set-Cookie": "SAP_SESSIONID_S4D_100=mock; path=/" } }
+    },
+    {
+      "request": { "method": "POST", "urlPath": "/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder",
+                   "headers": { "X-CSRF-Token": { "equalTo": "mockToken123==" } } },
+      "response": { "status": 201,
+                    "headers": { "Content-Type": "application/json", "Location": "A_SalesOrder('4500000110')" },
+                    "jsonBody": { "d": {
+                      "__metadata": { "type": "API_SALES_ORDER_SRV.A_SalesOrderType" },
+                      "SalesOrder": "4500000110", "SalesOrderType": "OR", "SalesOrganization": "1000",
+                      "DistributionChannel": "10", "OrganizationDivision": "00", "SoldToParty": "500000",
+                      "PurchaseOrderByCustomer": "WEB-77812", "TransactionCurrency": "INR",
+                      "to_Item": { "results": [ { "SalesOrder": "4500000110", "SalesOrderItem": "10",
+                        "Material": "FG100", "RequestedQuantity": "2", "RequestedQuantityUnit": "EA" } ] } } } }
+    },
+    {
+      "priority": 10,
+      "request": { "method": "POST", "urlPath": "/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder" },
+      "response": { "status": 403, "headers": { "x-csrf-token": "Required" }, "body": "CSRF token validation failed" }
+    }
+  ]
+}</code></pre></div>
+    <div class="callout warn"><span class="c-title">A mock is not S/4HANA</span>The stub returns a fixed answer whatever you send and does not check required fields or authorisations. It proves your CPI configuration (proxy, CSRF, payload shape, response parsing), not your business data. The adapter may also be stricter than the stub about response formats; if it cannot parse the mock's answer, check the trace and compare with a real S/4 response.</div>
+
+    <h3>Part D: Lab 2 input and target payloads</h3>
+    <div class="code"><div class="code-head"><span>XML · partner-order.xml (input)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;PartnerOrder&gt;
+  &lt;PartnerOrderNo&gt;WEB-77812&lt;/PartnerOrderNo&gt;
+  &lt;Customer&gt;500000&lt;/Customer&gt;
+  &lt;Currency&gt;INR&lt;/Currency&gt;
+  &lt;Line&gt;
+    &lt;Material&gt;FG100&lt;/Material&gt;
+    &lt;Quantity&gt;2&lt;/Quantity&gt;
+    &lt;Unit&gt;EA&lt;/Unit&gt;
+  &lt;/Line&gt;
+&lt;/PartnerOrder&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · SalesOrderCreate.xml (what the OData adapter expects, per the generated XSD)</span></div><pre><code>&lt;A_SalesOrder&gt;
+  &lt;A_SalesOrderType&gt;
+    &lt;SalesOrderType&gt;OR&lt;/SalesOrderType&gt;
+    &lt;SalesOrganization&gt;1000&lt;/SalesOrganization&gt;
+    &lt;DistributionChannel&gt;10&lt;/DistributionChannel&gt;
+    &lt;OrganizationDivision&gt;00&lt;/OrganizationDivision&gt;
+    &lt;SoldToParty&gt;500000&lt;/SoldToParty&gt;
+    &lt;PurchaseOrderByCustomer&gt;WEB-77812&lt;/PurchaseOrderByCustomer&gt;
+    &lt;TransactionCurrency&gt;INR&lt;/TransactionCurrency&gt;
+    &lt;to_Item&gt;
+      &lt;A_SalesOrderItemType&gt;
+        &lt;Material&gt;FG100&lt;/Material&gt;
+        &lt;RequestedQuantity&gt;2&lt;/RequestedQuantity&gt;
+        &lt;RequestedQuantityUnit&gt;EA&lt;/RequestedQuantityUnit&gt;
+      &lt;/A_SalesOrderItemType&gt;
+    &lt;/to_Item&gt;
+  &lt;/A_SalesOrderType&gt;
+&lt;/A_SalesOrder&gt;</code></pre></div>
+    <p>Sales organisation <code>1000</code>, distribution channel <code>10</code> and division <code>00</code> are ABC's values in <code>S4D</code>; in sandbox or CAL systems use the org data of that system (SAP demo data often uses sales organisation <code>1710</code>). Do not send the sales order number: S/4 assigns it from the number range.</p>
+
+    <h3>Part E: Build Lab 2</h3>
+    <ol class="steps" start="19">
+      <li><strong>Create the iFlow</strong> Name <code>ABC_Partner_to_S4_SalesOrderCreate</code>. Sender HTTPS, Address <code>/abc/s4/salesorders/create</code>.</li>
+      <li><strong>Content Modifier</strong> Property <code>partnerOrderNo</code> XPath <code>/PartnerOrder/PartnerOrderNo</code>; header <code>SAP_ApplicationID</code> = <code>${property.partnerOrderNo}</code>.</li>
+      <li><strong>Add Request Reply and receiver</strong> Receiver <code>S4D</code>, adapter OData V2. Connection: values from the Part C table for your option. Keep <strong>CSRF Protected</strong> selected.</li>
+      <li><strong>Model the create</strong> Processing → Select → Local EDMX File → Operation <strong>Create (POST)</strong>, entity <code>A_SalesOrder</code>, select header fields <code>SalesOrderType</code>, <code>SalesOrganization</code>, <code>DistributionChannel</code>, <code>OrganizationDivision</code>, <code>SoldToParty</code>, <code>PurchaseOrderByCustomer</code>, <code>TransactionCurrency</code>; expand navigation <code>to_Item</code> and select <code>Material</code>, <code>RequestedQuantity</code>, <code>RequestedQuantityUnit</code>. Finish. Resource Path becomes <code>A_SalesOrder</code>; an XSD is generated.</li>
+      <li><strong>Message Mapping</strong> Insert a Message Mapping before the Request Reply. Source: an XSD of <code>partner-order.xml</code> (generate one, <a href="16-message-mapping-basics.html">Topic 16</a>); target: the generated <code>A_SalesOrder</code> XSD. Map <code>Customer</code> → <code>SoldToParty</code>, <code>PartnerOrderNo</code> → <code>PurchaseOrderByCustomer</code>, <code>Currency</code> → <code>TransactionCurrency</code>, <code>Line</code> → <code>A_SalesOrderItemType</code> with Material, Quantity, Unit; constants <code>OR</code>, <code>1000</code>, <code>10</code>, <code>00</code>.</li>
+      <li><strong>Reply</strong> Content Modifier after Request Reply: property <code>salesOrder</code> XPath <code>/A_SalesOrder/A_SalesOrderType/SalesOrder</code>; header <code>X-ABC-SalesOrder</code> = <code>${property.salesOrder}</code>.</li>
+      <li><strong>Error handling</strong> Add an Exception Subprocess with the Groovy error parser of Chapter 5 and an End Message so the caller receives a clean error XML.</li>
+      <li><strong>Save, deploy, call</strong> Save, Deploy, wait for Started in Manage Integration Content, then call it as shown below.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Shell · call Lab 2</span></div><pre><code>curl -i -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/s4/salesorders/create" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" \
+  --data-binary @partner-order.xml</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · expected response (simulated back end)</span></div><pre><code>HTTP/1.1 200 OK
+X-ABC-SalesOrder: 4500000110
+
+&lt;A_SalesOrder&gt;
+  &lt;A_SalesOrderType&gt;
+    &lt;SalesOrder&gt;4500000110&lt;/SalesOrder&gt;
+    &lt;SalesOrderType&gt;OR&lt;/SalesOrderType&gt;
+    &lt;SoldToParty&gt;500000&lt;/SoldToParty&gt;
+    &lt;PurchaseOrderByCustomer&gt;WEB-77812&lt;/PurchaseOrderByCustomer&gt;
+    ...
+    &lt;to_Item&gt;&lt;A_SalesOrderItemType&gt;&lt;SalesOrderItem&gt;10&lt;/SalesOrderItem&gt;&lt;Material&gt;FG100&lt;/Material&gt;...&lt;/A_SalesOrderItemType&gt;&lt;/to_Item&gt;
+  &lt;/A_SalesOrderType&gt;
+&lt;/A_SalesOrder&gt;</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>In trace: two calls to the back end (token fetch, then POST with the token). WireMock logs both; the POST carries <code>X-CSRF-Token: mockToken123==</code> and the cookie. Against a real S/4 the response contains the new number from the number range, and the order is visible in the Manage Sales Orders app or <code>VA03</code>. Against the sandbox you most likely get an error response; read it with the parser of Chapter 5.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 Query Options line by line</h3>
+    <table>
+      <thead><tr><th>Part</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>$select=SalesOrder,...</code></td><td>Six properties only; smaller payload, fewer authorisation surprises on hidden fields.</td></tr>
+        <tr><td><code>$filter=CreationDate gt datetime'${property.fromDate}'</code></td><td>V2 DateTime literal; the property is validated by the script so nothing else can be injected.</td></tr>
+        <tr><td><code>$orderby=CreationDate desc</code></td><td>Newest first; for paging prefer a unique key such as <code>SalesOrder</code>.</td></tr>
+        <tr><td><code>$top=${property.maxRows}</code></td><td>Row limit from the request, capped at 1000 by the script.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 The deep insert as raw JSON with the CSRF handshake (curl)</h3>
+    <p>This is exactly what the adapter does for you. Run it against the simulated back end (locally on <code>localhost:8080</code>) or a real S/4 to see every header.</p>
+    <div class="code"><div class="code-head"><span>JSON · sales-order-deep-insert.json</span></div><pre><code>{
+  "SalesOrderType": "OR",
+  "SalesOrganization": "1000",
+  "DistributionChannel": "10",
+  "OrganizationDivision": "00",
+  "SoldToParty": "500000",
+  "PurchaseOrderByCustomer": "WEB-77812",
+  "TransactionCurrency": "INR",
+  "to_Item": [
+    { "Material": "FG100", "RequestedQuantity": "2", "RequestedQuantityUnit": "EA" }
+  ]
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Shell · CSRF fetch, then POST with token and cookies</span></div><pre><code>BASE='http://localhost:8080/sap/opu/odata/sap/API_SALES_ORDER_SRV'   # or the real S/4 URL with -u user:password
+
+# 1. fetch the token and store the session cookies
+TOKEN=$(curl -s -D - -o /dev/null -c cookies.txt -H "X-CSRF-Token: Fetch" "$BASE/" \
+  | grep -i '^x-csrf-token:' | awk '{print $2}' | tr -d '\r')
+echo "token=$TOKEN"
+
+# 2. deep insert with the same cookies and the token
+curl -i -b cookies.txt -X POST "$BASE/A_SalesOrder" \
+  -H "X-CSRF-Token: $TOKEN" -H "Content-Type: application/json" -H "Accept: application/json" \
+  --data-binary @sales-order-deep-insert.json</code></pre></div>
+    <table>
+      <thead><tr><th>Line</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>-D -</code></td><td>Print response headers to stdout so <code>grep</code> can find the token.</td></tr>
+        <tr><td><code>-c cookies.txt</code> / <code>-b cookies.txt</code></td><td>Save and resend cookies. The token is bound to the session: a token without its cookies is rejected.</td></tr>
+        <tr><td><code>"to_Item": [ ... ]</code></td><td>Deep insert: items inline under the navigation property. SAP Gateway accepts this array form for V2 JSON; some clients wrap it as <code>{"results":[...]}</code>.</td></tr>
+        <tr><td>Quantities as strings</td><td><code>Edm.Decimal</code> values are strings in V2 JSON.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.3 Groovy: parse SAP OData error responses</h3>
+    <p>S/4 returns errors in a standard structure. JSON: <code>{"error":{"code":"...","message":{"lang":"en","value":"..."},"innererror":{"errordetails":[{"code":"...","message":"...","severity":"error"}]}}}</code>. XML: <code>&lt;error xmlns="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata"&gt;&lt;code&gt;...&lt;/code&gt;&lt;message xml:lang="en"&gt;...&lt;/message&gt;&lt;innererror&gt;...&lt;/innererror&gt;&lt;/error&gt;</code>. The script below runs in an Exception Subprocess and turns whatever arrived into one clean XML.</p>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/ParseODataError.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonSlurper
+import groovy.xml.MarkupBuilder
+
+def Message processData(Message message) {
+    def ex = message.getProperty("CamelExceptionCaught")
+    String raw = ""
+    if (ex != null &amp;&amp; ex.metaClass.respondsTo(ex, "getResponseBody")) {
+        raw = ex.getResponseBody() ?: ""          // HTTP adapter exceptions carry the body
+    }
+    if (!raw) {
+        raw = (ex?.getMessage() ?: message.getBody(String) ?: "")   // OData adapter: text is in the message
+    }
+
+    String code = "", text = raw.take(500)
+    List details = []
+    int jsonStart = raw.indexOf("{\"error\"")
+    int xmlStart  = raw.indexOf("&lt;error")
+    try {
+        if (jsonStart &gt;= 0) {
+            def err = new JsonSlurper().parseText(raw.substring(jsonStart)).error
+            code = err.code ?: ""
+            text = err.message?.value ?: text
+            err.innererror?.errordetails?.each { details &lt;&lt; "${it.severity}: ${it.code} ${it.message}" }
+        } else if (xmlStart &gt;= 0) {
+            def err = new XmlSlurper().parseText(raw.substring(xmlStart))
+            code = err.code.text()
+            text = err.message.text() ?: text
+        }
+    } catch (Exception ignore) {
+        // keep the raw text when the payload is not well-formed
+    }
+
+    def sw = new StringWriter()
+    new MarkupBuilder(sw).S4Error {
+        Code(code)
+        Text(text)
+        details.each { Detail(it) }
+    }
+    message.setBody(sw.toString())
+    message.setHeader("Content-Type", "application/xml")
+    message.setHeader("CamelHttpResponseCode", 502)
+    def log = messageLogFactory.getMessageLog(message)
+    log?.addAttachmentAsString("S4 error raw", raw, "text/plain")
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>CamelExceptionCaught</code></td><td>Exchange property holding the exception inside an Exception Subprocess.</td></tr>
+        <tr><td><code>respondsTo(ex, "getResponseBody")</code></td><td>Only some exception classes have this method; checking avoids a second exception.</td></tr>
+        <tr><td><code>indexOf("{\"error\"")</code></td><td>The OData adapter's message often wraps the server text; find the JSON inside it.</td></tr>
+        <tr><td><code>errordetails</code></td><td>SAP puts all application messages (for example "Material FG100 is not defined for sales org") here.</td></tr>
+        <tr><td><code>CamelHttpResponseCode 502</code></td><td>Tells the caller "a back end behind me failed", distinct from a 500 bug in CPI.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Variation 1: Sandbox through the HTTP adapter</h3>
+    <p>Useful when your OData adapter version cannot send the <code>APIKey</code> header. You get raw JSON instead of adapter XML.</p>
+    <div class="code"><div class="code-head"><span>Text · HTTP receiver settings</span></div><pre><code>Address        https://sandbox.api.sap.com/s4hanacloud/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder
+Query          $select=SalesOrder,SoldToParty,CreationDate&amp;$filter=CreationDate%20gt%20datetime'${property.fromDate}'&amp;$top=${property.maxRows}&amp;$format=json
+Proxy Type     Internet
+Method         GET
+Authentication None
+Request Headers  APIKey</code></pre></div>
+    <p>Here you URL-encode spaces yourself (<code>%20</code>), and <code>$format=json</code> is fine because the HTTP adapter does no OData processing. Convert with JSON to XML (<a href="10-converters.html">Topic 10</a>) if needed.</p>
+
+    <h3>Variation 2: Manual paging with $top and $skip</h3>
+    <div class="code"><div class="code-head"><span>Groovy · script/NextPage.groovy (inside the looped local process, after the call)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    int pageSize = (message.getProperty("pageSize") ?: "200") as int
+    int skip     = (message.getProperty("skip") ?: "0") as int
+    def page     = new XmlSlurper().parse(message.getBody(java.io.Reader))
+    int rows     = page.A_SalesOrderType.size()
+
+    message.setProperty("skip", (skip + pageSize) as String)
+    message.setProperty("hasMore", rows == pageSize ? "true" : "false")
+    int total = ((message.getProperty("totalRows") ?: "0") as int) + rows
+    message.setProperty("totalRows", total as String)
+    return message
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Text · settings</span></div><pre><code>Query Options     $select=SalesOrder,SoldToParty,CreationDate&amp;$orderby=SalesOrder&amp;$top=${property.pageSize}&amp;$skip=${property.skip}
+Loop condition    ${property.hasMore} = 'true'
+Initial values    Content Modifier before the loop: pageSize=200, skip=0, hasMore=true</code></pre></div>
+    <p>A page shorter than the page size is the last one. Sorting by the key keeps pages stable while new orders arrive.</p>
+
+    <h3>Variation 3: Update with ETag (Merge)</h3>
+    <div class="code"><div class="code-head"><span>Shell · read ETag, then PATCH with If-Match</span></div><pre><code>ETAG=$(curl -s -u "$S4USER:$S4PASS" -H "Accept: application/json" \
+  "$BASE/A_SalesOrder('4500000101')?\$select=SalesOrder" | jq -r '.d.__metadata.etag')
+
+curl -i -u "$S4USER:$S4PASS" -b cookies.txt -X PATCH "$BASE/A_SalesOrder('4500000101')" \
+  -H "X-CSRF-Token: $TOKEN" -H "If-Match: $ETAG" -H "Content-Type: application/json" \
+  -d '{"PurchaseOrderByCustomer":"WEB-77812-REV1"}'</code></pre></div>
+    <p>In CPI: a Read (GET) first, store the ETag in a property, then Merge/Patch with the <code>If-Match</code> header passed to the adapter (release-dependent, see 3.7). Expect 204 on success and 412 if someone changed the order in between: then re-read and retry or report.</p>
+
+    <h3>Variation 4: Business partner lookup (API_BUSINESS_PARTNER)</h3>
+    <div class="code"><div class="code-head"><span>Text · OData V2 Query on A_BusinessPartner</span></div><pre><code>Address        .../sap/opu/odata/sap/API_BUSINESS_PARTNER
+Resource Path  A_BusinessPartner('${property.customer}')
+Operation      Read (GET)
+Query Options  $select=BusinessPartner,BusinessPartnerFullName,to_BusinessPartnerAddress/CityName,to_BusinessPartnerAddress/Country&amp;$expand=to_BusinessPartnerAddress</code></pre></div>
+    <p>Use it in a Content Enricher (<a href="15-request-reply-enrichers.html">Topic 15</a>) to add customer <code>500000</code>'s name and city to each order.</p>
+
+    <h3>Variation 5: OData V4 and Northwind</h3>
+    <table>
+      <thead><tr><th>Service</th><th>Address</th><th>Example query</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Northwind V2</td><td><code>https://services.odata.org/V2/Northwind/Northwind.svc</code></td><td><code>Orders?$filter=OrderDate gt datetime'1998-01-01T00:00:00'&amp;$expand=Order_Details&amp;$top=5</code></td><td>Same "created after a date" pattern without any key</td></tr>
+        <tr><td>Northwind V4</td><td><code>https://services.odata.org/V4/Northwind/Northwind.svc</code></td><td><code>Orders?$filter=OrderDate gt 1998-01-01T00:00:00Z&amp;$count=true&amp;$top=5</code></td><td>V4 literal and <code>$count</code>; choose message protocol OData V4</td></tr>
+        <tr><td>S/4 V4 API</td><td>From the hub's API page</td><td>Per API</td><td>Check the hub for the exact service path and supported operations</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Variation 7: Test the paging script locally with Groovy</h3>
+    <p>Before deploying, run <code>NextPage.groovy</code> on your machine with a minimal stand-in for the Message class (same approach as <a href="21-groovy-basics.html">Topic 21</a>).</p>
+    <div class="code"><div class="code-head"><span>Groovy · local/TestNextPage.groovy (run with: groovy TestNextPage.groovy)</span></div><pre><code>class FakeMessage {
+    Map props = [:]; Map headers = [:]; def body
+    def getProperty(String k) { props[k] }
+    void setProperty(String k, Object v) { props[k] = v }
+    def getBody(Class c) { c == java.io.Reader ? new StringReader(body) : body }
+}
+
+def page = """&lt;A_SalesOrder&gt;
+  &lt;A_SalesOrderType&gt;&lt;SalesOrder&gt;4500000101&lt;/SalesOrder&gt;&lt;/A_SalesOrderType&gt;
+  &lt;A_SalesOrderType&gt;&lt;SalesOrder&gt;4500000102&lt;/SalesOrder&gt;&lt;/A_SalesOrderType&gt;
+&lt;/A_SalesOrder&gt;"""
+
+def msg = new FakeMessage(body: page, props: [pageSize: "2", skip: "0"])
+int pageSize = msg.getProperty("pageSize") as int
+int skip     = msg.getProperty("skip") as int
+int rows     = new XmlSlurper().parse(msg.getBody(java.io.Reader)).A_SalesOrderType.size()
+msg.setProperty("skip", (skip + pageSize) as String)
+msg.setProperty("hasMore", rows == pageSize ? "true" : "false")
+assert msg.getProperty("skip") == "2"
+assert msg.getProperty("hasMore") == "true"
+println "OK: " + msg.props</code></pre></div>
+    <table>
+      <thead><tr><th>Check</th><th>Expected</th></tr></thead>
+      <tbody>
+        <tr><td>Two rows with page size 2</td><td><code>hasMore = true</code>, <code>skip = 2</code></td></tr>
+        <tr><td>One row with page size 2 (remove one element)</td><td><code>hasMore = false</code></td></tr>
+        <tr><td>Empty <code>&lt;A_SalesOrder/&gt;</code></td><td><code>hasMore = false</code>, loop ends</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Variation 6: $batch create of several orders (concept)</h3>
+    <p>For 50 partner orders in one file, enable batch processing on the receiver and map into the batch structure documented in SAP Help, one change set per order so that a bad order does not roll back the others. Measure: one batch of 50 creates often runs much faster than 50 single calls, but a single slow change set delays the whole response; keep batches moderate (for example 20 to 50).</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>ABC's web shop partner sends confirmed orders as XML. Each must become an S/4HANA sales order in <code>S4D</code> (later <code>S4P</code>) within a minute, and the partner must receive the S/4 order number or a readable error. Additionally, every 15 minutes a reporting feed must deliver all sales orders created since the last successful run to the SFTP folder <code>/inbound/orders</code> of the warehouse partner.</p>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant P as Web shop partner
+  participant C as CPI ABC_Partner_to_S4_SalesOrderCreate
+  participant S as S4D API_SALES_ORDER_SRV
+  participant T as CPI ABC_S4_to_SFTP_SalesOrder
+  participant W as Warehouse SFTP
+  P->>C: POST partner order XML
+  C->>C: Validate, map to A_SalesOrder XSD
+  C->>S: CSRF fetch and deep insert via Cloud Connector
+  S-->>C: 201 with SalesOrder 4500000110
+  C-->>P: 200 with order number
+  T->>T: Timer every 15 minutes, read lastRun from variable
+  T->>S: Query CreationDate after lastRun, in pages of 200
+  S-->>T: Pages of orders
+  T->>W: Write CSV per run
+  T->>T: Update lastRun variable
+</pre>
+      <div class="diagram-caption">Figure: Synchronous create for the partner and an asynchronous delta feed, both using the same API through Cloud Connector.</div>
+    </div>
+
+    <h3>Configuration decisions and reasons</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>API</td><td><code>API_SALES_ORDER_SRV</code> (released, V2)</td><td>Released and stable; deep insert supported; well known by S/4 team</td></tr>
+        <tr><td>Connectivity</td><td>Proxy On-Premise, <code>ABC_PUNE</code>, <code>http://s4d-virtual:44300</code>, <code>sap-client=100</code></td><td>Topic 31 landscape; address unchanged in transport</td></tr>
+        <tr><td>Authentication</td><td>Basic with technical user <code>ABC_S4_USER</code>; certificate-based later</td><td>System-to-system flow without end user</td></tr>
+        <tr><td>Create payload</td><td>Message mapping into the wizard-generated XSD</td><td>Correct structure for deep insert, testable in simulation</td></tr>
+        <tr><td>Idempotency</td><td>Check <code>PurchaseOrderByCustomer</code> before create (Query with <code>$filter=PurchaseOrderByCustomer eq '...'</code>)</td><td>Partner retries must not create duplicate orders (<a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>)</td></tr>
+        <tr><td>Delta read</td><td>Global variable <code>ABC_SO_LastRun</code>, filter on creation date, Process in Pages with page size 200</td><td>Memory-safe, restartable (<a href="24-data-stores-variables.html">Topic 24</a>)</td></tr>
+        <tr><td>Errors</td><td>Exception subprocess with ParseODataError, HTTP 502 to the partner, alert mail on technical errors</td><td>Business errors (wrong material) go back to the partner, technical ones to support</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build summary</h3>
+    <ol>
+      <li>Cloud Connector resource <code>/sap/opu/odata/sap/API_SALES_ORDER_SRV</code> with sub-paths on <code>s4d-virtual:44300</code>.</li>
+      <li>Security material <code>ABC_S4_USER</code>; externalised parameters for address, location ID, credential and client.</li>
+      <li>Create iFlow as in Lab 2 plus a duplicate check Request Reply and a Router.</li>
+      <li>Delta iFlow: Timer, Content Modifier reads variable, Looping Process Call around the paged Query, mapping to CSV, SFTP Send (<a href="29-mail-sftp-compression.html">Topic 29</a>), Write Variable at the end only if everything succeeded.</li>
+    </ol>
+
+    <h3>Test data in and result out</h3>
+    <table>
+      <thead><tr><th>Input</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td>Partner order WEB-77812, customer 500000, FG100 x 2</td><td>Sales order 4500000110 created; partner gets the number</td></tr>
+        <tr><td>Same order resent</td><td>Duplicate check finds 4500000110, returns it without creating a new order</td></tr>
+        <tr><td>Material <code>FG999</code> (not existing)</td><td>S/4 error in <code>errordetails</code>; partner receives <code>S4Error</code> XML with the message, HTTP 502</td></tr>
+        <tr><td>Delta run after three new orders</td><td>CSV with 3 rows on SFTP, variable updated</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Monitoring in production</h3>
+    <p>Application ID = partner order number for the create flow and the run timestamp for the delta flow, so support can search both. Custom header <code>SalesOrder</code> on success. Alerts on failed messages to <code>integration-support@abc-manufacturing.example.com</code>. A weekly check compares the number of partner orders with created sales orders.</p>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>How to test</h3>
+    <ol class="steps">
+      <li><strong>API first</strong> curl against sandbox, mock or S/4 (Part A and 5.2) until the raw call works. Without a working raw call, iFlow debugging is guessing.</li>
+      <li><strong>Metadata</strong> Run the wizard with Remote connection once; if it fails while curl works, the problem is in proxy, location ID or credentials of the channel.</li>
+      <li><strong>Mapping simulation</strong> Test the message mapping with <code>partner-order.xml</code> in the mapping editor before deploying.</li>
+      <li><strong>Postman / Bruno</strong> Method POST, URL <code>https://&lt;runtime-host&gt;/http/abc/s4/salesorders/create</code>, Authorization OAuth2 client credentials or Bearer, header <code>Content-Type: application/xml</code>, body <code>partner-order.xml</code>.</li>
+      <li><strong>Trace</strong> Log level Trace, then open the Request Reply step: you see the generated request body and the response.</li>
+    </ol>
+
+    <h3>The create call in Bruno (open source)</h3>
+    <div class="code"><div class="code-head"><span>Bruno · ABC CPI/s4-salesorder-create.bru</span></div><pre><code>meta {
+  name: s4-salesorder-create
+  type: http
+  seq: 2
+}
+
+post {
+  url: https://{{runtimeHost}}/http/abc/s4/salesorders/create
+  body: xml
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+headers {
+  Content-Type: application/xml
+}
+
+body:xml {
+  &lt;PartnerOrder&gt;
+    &lt;PartnerOrderNo&gt;WEB-77812&lt;/PartnerOrderNo&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Currency&gt;INR&lt;/Currency&gt;
+    &lt;Line&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Unit&gt;EA&lt;/Unit&gt;&lt;/Line&gt;
+  &lt;/PartnerOrder&gt;
+}</code></pre></div>
+
+    <h3>What to check in Monitor</h3>
+    <ul>
+      <li>Status and duration; a create normally takes well under a few seconds.</li>
+      <li>Trace: the XML sent to the adapter matches the generated XSD (no empty <code>to_Item</code>, no sales order number).</li>
+      <li>For queries: the URL with resolved query options in the step's log details (where shown) and the number of returned entities.</li>
+      <li>For paging: one Request Reply per iteration and the <code>hasMoreRecords</code> property turning false on the last page.</li>
+    </ul>
+
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>Read after date</td><td>CreatedAfter 2020-01-01T00:00:00, MaxRows 20</td><td>Up to 20 orders, newest first</td><td>Response XML, MPL Completed</td></tr>
+        <tr><td>Invalid date</td><td>CreatedAfter <code>2020-01-01' or 1 eq 1</code></td><td>Fails in ValidateAndKey before the call</td><td>MPL error text from the script</td></tr>
+        <tr><td>Row limit</td><td>MaxRows 5000</td><td>Rejected by the script</td><td>MPL error</td></tr>
+        <tr><td>Create (mock or S/4)</td><td>partner-order.xml</td><td>Header <code>X-ABC-SalesOrder</code> with the new number</td><td>curl output, WireMock log, VA03 on S/4</td></tr>
+        <tr><td>Missing CSRF</td><td>Clear CSRF Protected, create</td><td>403 with <code>x-csrf-token: Required</code></td><td>Trace, WireMock fallback stub</td></tr>
+        <tr><td>Business error</td><td>Material FG999 on a real S/4</td><td><code>S4Error</code> XML with S/4 message, HTTP 502</td><td>Response and MPL attachment "S4 error raw"</td></tr>
+        <tr><td>Paging</td><td>Page size 2 against Northwind Orders</td><td>Several iterations, all orders collected</td><td>MPL shows one call per iteration</td></tr>
+        <tr><td>Wrong location ID</td><td><code>ABC_PUNE1</code></td><td>Connectivity error before reaching S/4</td><td>MPL, Topic 31 troubleshooting</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+    <p>Exact texts depend on the adapter version and the S/4 release; recognise the pattern and the HTTP status.</p>
+
+    <h3>Problem 1: 401 Unauthorized</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead><tbody>
+      <tr><td>HTTP 401 from the receiver</td><td>MPL, trace</td><td>Wrong or locked user, wrong credential name, sandbox APIKey header missing, S/4 Cloud communication user password changed</td><td>Test the user with curl; check <span class="path">Monitor → Security Material</span>; for the sandbox send <code>APIKey</code></td><td>Certificate-based logon, password rotation process</td></tr>
+    </tbody></table>
+
+    <h3>Problem 2: 403 Forbidden</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead><tbody>
+      <tr><td>403 on create; response header <code>x-csrf-token: Required</code> or text about CSRF token validation</td><td>Trace</td><td>CSRF Protected cleared, cookies lost, or a load balancer routing fetch and POST to different servers</td><td>Select CSRF Protected; check sticky sessions on Web Dispatcher</td><td>Keep the default; test writes early</td></tr>
+      <tr><td>403 without CSRF hint</td><td>Trace</td><td>Missing authorisation (<code>S_SERVICE</code>, sales order objects) or Cloud Connector denying the path</td><td>Check <code>SU53</code>/<code>STAUTHTRACE</code> in S/4, Cloud Connector log</td><td>Role design per API</td></tr>
+    </tbody></table>
+
+    <h3>Problem 3: 404 Not Found</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead><tbody>
+      <tr><td>404 on any call, or "resource not found for segment" style message</td><td>Trace</td><td>Service not activated in <code>/IWFND/MAINT_SERVICE</code>, wrong service name or entity set (case-sensitive), wrong key format</td><td>Activate the service; run the wizard to get exact names</td><td>Smoke-test <code>$metadata</code> after every transport</td></tr>
+    </tbody></table>
+
+    <h3>Problem 4: 400 Bad Request on create</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead><tbody>
+      <tr><td>400 with SAP message in <code>errordetails</code> (for example a missing mandatory field or invalid material)</td><td>Response, ParseODataError output</td><td>Payload does not match the business rules: org data, customer not extended to sales area, material not in sales org, wrong unit</td><td>Read <code>errordetails</code>; test the same data in the Fiori app; correct the mapping or master data</td><td>Validate key data before calling; maintain value mappings</td></tr>
+      <tr><td>400 about property or type</td><td>Trace</td><td>Payload structure not per XSD (element order, property names, number formats)</td><td>Regenerate XSD with the wizard and remap</td><td>Never hand-build the payload string</td></tr>
+    </tbody></table>
+
+    <h3>Problem 5: 412 / 428 on update</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead><tbody>
+      <tr><td>412 Precondition Failed, or 428 Precondition Required</td><td>Trace</td><td>ETag outdated (someone changed the order) or <code>If-Match</code> missing</td><td>Re-read the entity, send the current ETag, retry once</td><td>Read-then-update in the same message; keep the window short</td></tr>
+    </tbody></table>
+
+    <h3>Problem 6: Out of memory or very slow query</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead><tbody>
+      <tr><td>Message runs for minutes, fails with a memory or timeout error</td><td>MPL, tenant health</td><td>No filter, <code>$expand</code> on large sets, no <code>$select</code>, no paging</td><td>Add filter, <code>$select</code>, Process in Pages</td><td>Size estimates in the design document</td></tr>
+    </tbody></table>
+
+    <h3>Problem 7: Wizard cannot load metadata</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead><tbody>
+      <tr><td>Remote connection in the wizard fails</td><td>Wizard dialog</td><td>Credential not deployed, Cloud Connector resource missing <code>$metadata</code> (Path only policy), sandbox needs APIKey</td><td>Use Local EDMX File; fix the resource policy</td><td>Keep EDMX files in Git with the iFlow</td></tr>
+    </tbody></table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["OData call fails"] --> B{"HTTP status"}
+  B -->|"No status, connection error"| C["Topic 31: location ID, Cloud Connector, proxy type"]
+  B -->|"401"| D["User, credential name, API key"]
+  B -->|"403"| E{"CSRF hint in headers"}
+  E -->|"Yes"| F["Select CSRF Protected, sticky sessions"]
+  E -->|"No"| G["S4 authorisations or SCC resource"]
+  B -->|"404"| H["Service active, names, key format"]
+  B -->|"400"| I["Read errordetails, fix mapping or master data"]
+  B -->|"412 or 428"| J["Re-read ETag, send If-Match"]
+  B -->|"500"| K["S4 dump or gateway error log"]
+</pre>
+      <div class="diagram-caption">Figure: Start from the HTTP status. On-premise S/4 additionally offers the Gateway error log (<code>/IWFND/ERROR_LOG</code>) and short dumps (<code>ST22</code>).</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>Prefer released APIs.</strong> Custom Gateway services or unreleased internal services (for example those behind Fiori apps) can change with any upgrade. If no released API fits, document the risk or build a custom service on the S/4 side with clear ownership.</li>
+      <li><strong>Deep insert is all or nothing.</strong> If one item fails, no order is created. That is usually what you want; make sure the partner gets the item-level message.</li>
+      <li><strong>Number ranges and idempotency.</strong> A create that times out in CPI may still succeed in S/4. Retrying blindly creates duplicates. Always check by an external reference (<code>PurchaseOrderByCustomer</code>) before retrying.</li>
+      <li><strong>Server-side page limits.</strong> Some services cap results per request. Without paging you silently get only the first chunk; always compare counts in tests.</li>
+      <li><strong>Dates and time zones.</strong> V2 <code>Edm.DateTime</code> fields such as <code>CreationDate</code> carry a date without meaningful time; <code>Edm.DateTimeOffset</code> fields such as <code>LastChangeDateTime</code> are UTC. Delta reads by "last changed" should use the offset field and a small overlap window.</li>
+      <li><strong>sap-client.</strong> Always set <code>sap-client</code> explicitly on-premise; a user's default client differing between systems causes the strangest transport bugs.</li>
+      <li><strong>Externalise everything.</strong> Address, location ID, credential, client, page size. The same iFlow must run in dev, QA and prod unchanged (<a href="38-ctms-transport.html">Topic 38</a>).</li>
+    </ul>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Use the wizard and the generated XSD</td><td>Type entity and field names by hand</td></tr>
+        <tr><td><code>$select</code> the fields you need</td><td>Read whole entities "just in case"</td></tr>
+        <tr><td>Page with Process in Pages or <code>$top</code>/<code>$skip</code> plus stable sort</td><td>Query a whole entity set in one call</td></tr>
+        <tr><td>Keep CSRF Protected on for writes</td><td>Disable CSRF in S/4 to "make it work"</td></tr>
+        <tr><td>Validate values before building <code>$filter</code></td><td>Concatenate partner input into query options</td></tr>
+        <tr><td>Parse <code>errordetails</code> and return readable errors</td><td>Return raw stack traces to partners</td></tr>
+        <tr><td>Check for duplicates before retrying creates</td><td>Retry creates automatically without an idempotency key</td></tr>
+        <tr><td>Keep EDMX files and XSDs in Git</td><td>Lose track of which metadata version a mapping was built on</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">War story: the 1,000 missing orders</span>A nightly feed always delivered exactly 1,000 orders. Nobody noticed for weeks that the service returned at most that many per call. Paging was added, and a test was introduced that compares <code>$inlinecount</code> with the number of delivered rows.</div>
+    <div class="callout warn"><span class="c-title">War story: duplicates after a timeout</span>A large deep insert with 200 items took longer than the adapter timeout. CPI reported an error, the partner resent, and S/4 had two identical orders. Fix: a duplicate check on the customer reference, a longer timeout for that flow, and splitting very large orders.</div>
+    <div class="callout warn"><span class="c-title">War story: CSRF and two app servers</span>Creates failed randomly with 403 in QA only. QA had two application servers behind a Web Dispatcher without sticky sessions; the token fetch went to one server, the POST to the other. Enabling session stickiness fixed it.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. Where do you find S/4HANA's released OData APIs?</summary><div class="answer"><p>On SAP Business Accelerator Hub (<code>api.sap.com</code>), with documentation, EDMX download, communication scenario and a sandbox.</p></div></details>
+    <details class="qa"><summary>Q2. Difference between Query and Read in the OData adapter?</summary><div class="answer"><p>Query returns a collection from an entity set with query options; Read returns one entity addressed by its key in the resource path.</p></div></details>
+    <details class="qa"><summary>Q3. What does CSRF Protected do?</summary><div class="answer"><p>Before modifying requests the adapter fetches a token with <code>X-CSRF-Token: Fetch</code> and sends it with the session cookies on the POST/PUT/PATCH/DELETE.</p></div></details>
+    <details class="qa"><summary>Q4. How do you activate an OData service on S/4HANA on-premise and in S/4HANA Cloud?</summary><div class="answer"><p>On-premise: <code>/IWFND/MAINT_SERVICE</code> (and an active SICF node), plus a user with authorisations. Cloud: a communication arrangement for the scenario (for sales orders <code>SAP_COM_0109</code>) with communication system and user.</p></div></details>
+    <details class="qa"><summary>Q5. How does the response look inside CPI?</summary><div class="answer"><p>XML with the entity set as root and the entity type per record, for example <code>A_SalesOrder/A_SalesOrderType</code>, with properties as child elements and expanded navigation properties nested.</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. Read all orders created since the last run, possibly 100,000 rows. Design?</summary><div class="answer"><p>Timer, last run in a global variable, Query with <code>$filter</code> on the date and <code>$select</code>, Process in Pages inside a Looping Process Call (or <code>$top</code>/<code>$skip</code> with stable sort), process each page immediately, update the variable only after success.</p></div></details>
+    <details class="qa"><summary>Q7. Create a sales order with items in one call. How?</summary><div class="answer"><p>Create (POST) on <code>A_SalesOrder</code> with the navigation <code>to_Item</code> modelled in the wizard; map into the generated XSD so items sit under <code>to_Item/A_SalesOrderItemType</code>; CSRF Protected on.</p></div></details>
+    <details class="qa"><summary>Q8. The partner may resend orders. How do you avoid duplicates?</summary><div class="answer"><p>Before creating, query by the external reference (<code>PurchaseOrderByCustomer</code> and customer); if found, return the existing number. Optionally an idempotent process call on the partner order number.</p></div></details>
+    <details class="qa"><summary>Q9. No S/4HANA is available for the project's first sprint. How do you build and test?</summary><div class="answer"><p>Use the hub EDMX for modelling (Local EDMX File), the sandbox for reads, and WireMock through Cloud Connector for writes, CSRF and error responses; Northwind for paging tests.</p></div></details>
+    <details class="qa"><summary>Q10. Update the customer reference of an existing order safely.</summary><div class="answer"><p>Read the order to get its ETag, then Merge/Patch only that field with <code>If-Match</code>; handle 412 by re-reading.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. Reads work, creates fail with 403. Cause?</summary><div class="answer"><p>CSRF: protection cleared, cookies not kept, or fetch and POST on different servers. If no CSRF hint appears, missing write authorisations.</p></div></details>
+    <details class="qa"><summary>Q12. Create fails with 400 and a long message. What do you do?</summary><div class="answer"><p>Read <code>innererror/errordetails</code> (with a parser script), reproduce in the Fiori app with the same data, fix mapping or master data (sales area, material in sales org, unit).</p></div></details>
+    <details class="qa"><summary>Q13. The feed always has the same number of rows. Suspicion?</summary><div class="answer"><p>A server-side page limit or a hard <code>$top</code>; implement paging and compare against <code>$inlinecount</code>.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. OData API, BAPI or IDoc for sales order creation?</summary><div class="answer"><p>Released OData API for synchronous, modern, cloud-ready integration (and the only option in S/4HANA Cloud public edition); IDoc for asynchronous mass flows with ALE monitoring and reprocessing; BAPI over RFC for legacy or when no API covers the function (Topic 33).</p></div></details>
+    <details class="qa"><summary>Q15. When would you use $batch?</summary><div class="answer"><p>Many small operations to the same service where round trips dominate, or several changes that must commit atomically in one change set; keep batches moderate and handle per-operation results.</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw the full path of a partner order to an S/4 sales order and back, with every check.</summary><div class="answer"><p>Partner → CPI HTTPS (OAuth) → validation → duplicate query → mapping to XSD → OData adapter (CSRF fetch, POST) → connectivity proxy → Cloud Connector (mapping, resource) → S/4 Gateway (service active, user authorisations) → sales order logic (number range) → 201 → CPI extracts number → partner. Errors: parsed <code>errordetails</code>, 502 to partner, alert for technical failures.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">F-A-C-E-P</div>
+      <p><strong>"Find, Activate, Configure, Exchange, Page"</strong>: find the API on the hub, activate it in S/4, configure the adapter with the wizard, exchange data with CSRF and ETag rules, page large reads.</p>
+      <p><strong>One-line trick:</strong> reads need a filter, writes need a token, updates need an ETag.</p>
+      <p><strong>Real-life analogy:</strong> a bank: you can look at statements with filters (query), but to deposit you need a stamped slip (CSRF token), and to change an account you must show the latest version number (ETag).</p>
+      <div class="flow-line"><span>Hub</span><i>→</i><span>EDMX</span><i>→</i><span>Wizard</span><i>→</i><span>XSD mapping</span><i>→</i><span>CSRF</span><i>→</i><span>Create</span><i>→</i><span>Parse errors</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Remember</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Sales order API</td><td><code>API_SALES_ORDER_SRV</code>, <code>A_SalesOrder</code>, <code>to_Item</code>, scenario <code>SAP_COM_0109</code></td></tr>
+        <tr><td>Business partner API</td><td><code>API_BUSINESS_PARTNER</code>, <code>A_BusinessPartner</code>, scenario <code>SAP_COM_0008</code></td></tr>
+        <tr><td>On-premise activation</td><td><code>/IWFND/MAINT_SERVICE</code>, test in <code>/IWFND/GW_CLIENT</code>, errors in <code>/IWFND/ERROR_LOG</code></td></tr>
+        <tr><td>Sandbox</td><td><code>sandbox.api.sap.com/s4hanacloud/...</code>, header <code>APIKey</code></td></tr>
+        <tr><td>V2 date filter</td><td><code>CreationDate gt datetime'2026-11-01T00:00:00'</code></td></tr>
+        <tr><td>Count</td><td>V2 <code>$inlinecount=allpages</code>, V4 <code>$count=true</code></td></tr>
+        <tr><td>Paging loop condition</td><td>Property ending in <code>hasMoreRecords</code> contains <code>'true'</code></td></tr>
+        <tr><td>CSRF</td><td><code>X-CSRF-Token: Fetch</code>, then token plus cookies</td></tr>
+        <tr><td>ETag</td><td><code>If-Match</code>, 412 when outdated</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>S/4HANA OData: 3-minute revision</span><span>Topic 32</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>CPI's OData receiver consumes S/4's released OData APIs: queries, reads, deep inserts, updates, function imports, batch.</td></tr>
+          <tr><td>Why it exists</td><td>OData is S/4's standard, released, cloud-ready API layer, the only option for many S/4HANA Cloud scenarios.</td></tr>
+          <tr><td>Key settings</td><td>Address, Proxy Type, Location ID, Authentication, CSRF Protected; Operation, Resource Path, Query Options, Custom Query Options (<code>sap-client</code>), Process in Pages and Page Size.</td></tr>
+          <tr><td>Expressions to remember</td><td><code>$filter=CreationDate gt datetime'${property.fromDate}'</code>, <code>A_SalesOrder('${property.salesOrder}')</code>, <code>$expand=to_Item</code>.</td></tr>
+          <tr><td>Typical errors</td><td>401 credentials, 403 CSRF or authorisation, 404 service not active, 400 business data, 412 ETag, memory on unpaged queries.</td></tr>
+          <tr><td>Performance tip</td><td><code>$select</code>, server-side filters, paging, moderate batches.</td></tr>
+          <tr><td>Security tip</td><td>Validate filter input, least-privilege technical user, Cloud Connector resources per service, keys in security material.</td></tr>
+          <tr><td>Interview one-liner</td><td>"Model with the wizard, map into the generated XSD, let the adapter handle CSRF, and page everything big."</td></tr>
+          <tr><td>Memory trick</td><td>F-A-C-E-P: Find, Activate, Configure, Exchange, Page.</td></tr>
+          <tr><td>Senior tip</td><td>Idempotency check before creates; never retry a create blindly after a timeout.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. Which query returns sales orders of customer 500000 created after 1 Nov 2026 with items?</summary><div class="answer"><p><code>A_SalesOrder?$filter=SoldToParty eq '500000' and CreationDate gt datetime'2026-11-01T00:00:00'&amp;$expand=to_Item</code>.</p></div></details>
+    <details class="qa"><summary>2. Why should the sales order number not be in the create payload?</summary><div class="answer"><p>S/4 assigns it from the internal number range; sending one fails or conflicts.</p></div></details>
+    <details class="qa"><summary>3. What two things must the POST carry after a CSRF fetch?</summary><div class="answer"><p>The token in <code>X-CSRF-Token</code> and the session cookies from the fetch response.</p></div></details>
+    <details class="qa"><summary>4. What is the advantage of a Local EDMX File in the wizard?</summary><div class="answer"><p>You can model without connectivity or special headers (sandbox APIKey), and the EDMX can be versioned with the iFlow.</p></div></details>
+    <details class="qa"><summary>5. Where are the detailed SAP messages in an OData error?</summary><div class="answer"><p>In <code>error/innererror/errordetails</code> (JSON) or the <code>innererror</code> element (XML); the top-level message holds only the first one.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Customer-aware order creation</span>
+      <p><strong>Goal:</strong> Extend <code>ABC_Partner_to_S4_SalesOrderCreate</code> so that it checks the customer in <code>API_BUSINESS_PARTNER</code>, rejects blocked or unknown customers, prevents duplicates and creates the order with several items.</p>
+      <p><strong>Input file:</strong></p>
+      <div class="code"><div class="code-head"><span>XML · partner-order-multi.xml</span></div><pre><code>&lt;PartnerOrder&gt;
+  &lt;PartnerOrderNo&gt;WEB-77813&lt;/PartnerOrderNo&gt;
+  &lt;Customer&gt;500000&lt;/Customer&gt;
+  &lt;Currency&gt;INR&lt;/Currency&gt;
+  &lt;Line&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Unit&gt;EA&lt;/Unit&gt;&lt;/Line&gt;
+  &lt;Line&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;10&lt;/Quantity&gt;&lt;Unit&gt;EA&lt;/Unit&gt;&lt;/Line&gt;
+&lt;/PartnerOrder&gt;</code></pre></div>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>Read <code>A_BusinessPartner('500000')</code>; a 404 ends with a business error "Unknown customer".</li>
+        <li>Query <code>A_SalesOrder</code> with <code>$filter=PurchaseOrderByCustomer eq 'WEB-77813'</code>; if found, return the existing number.</li>
+        <li>Deep insert with two items; reply header <code>X-ABC-SalesOrder</code>.</li>
+        <li>All S/4 errors returned as <code>S4Error</code> XML via ParseODataError.</li>
+        <li>Address, location ID, credential and client externalised.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> first call creates (or the mock returns) an order; second call returns the same number without a POST (verify in trace or WireMock log); customer <code>999999</code> yields the unknown-customer error; invalid characters in PartnerOrderNo are rejected before any call.</p>
+      <p><strong>Stretch goal:</strong> add a delta iFlow with Process in Pages that writes all orders of customer 500000 created in the last 7 days to SFTP as CSV.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Content Modifier: properties <code>customer</code>, <code>partnerOrderNo</code>; Groovy validates both with regular expressions.</li>
+          <li>Request Reply OData Read <code>A_BusinessPartner('${property.customer}')</code> with <code>$select=BusinessPartner,BusinessPartnerIsBlocked</code>; Router on blocked flag; exception subprocess maps 404 to "Unknown customer".</li>
+          <li>Save the original body in a property first (<code>${in.body}</code>) and restore it after the lookups.</li>
+          <li>Request Reply OData Query for duplicates with <code>$select=SalesOrder&amp;$top=1</code>; Router: if <code>count(/A_SalesOrder/A_SalesOrderType) &gt; 0</code> reply with that number.</li>
+          <li>Otherwise mapping into the generated XSD (two <code>A_SalesOrderItemType</code> nodes) and Create.</li>
+          <li>Externalise parameters; test with mock stubs for each path (WireMock stubs for business partner found / 404, duplicate found / empty).</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

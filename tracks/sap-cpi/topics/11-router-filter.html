@@ -1,0 +1,1007 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Router &amp; Filter · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="11-router-filter.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 11 · Phase 1 · Foundations</div>
+    <h1>Router &amp; Filter</h1>
+    <p>Send each message down the right path with the Router (XPath or Camel Simple conditions, route order, default route, End Message and Error End), and cut a payload down to only the data you need with the Filter.</p>
+    <div class="hero-chips"><span>Router</span><span>Default Route</span><span>XML vs Non-XML</span><span>${header.Country}</span><span>Error End</span><span>Filter</span><span>Nodelist</span><span>Content Modifier wrap</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>The <strong>Router</strong> implements the Enterprise Integration Pattern <em>Content-Based Router</em>: it looks at the message (body, headers or properties), evaluates a list of conditions in order and sends the message down <strong>exactly one</strong> outgoing branch, called a <strong>route</strong>. If no condition is true, the message takes the <strong>default route</strong>.</p>
+    <p>The <strong>Filter</strong> implements the <em>Message Filter</em> idea in a CPI-specific way: it evaluates one XPath expression and <strong>replaces the body</strong> with the result. It does not stop or discard the message; it keeps only the part of the payload you selected (or a computed value such as a count).</p>
+    <div class="card-grid">
+      <div class="card"><h4>Why a Router?</h4><p>One sender, several receivers or treatments. Indian orders go to the Pune warehouse SFTP, New Zealand orders to the NZ partner by mail, orders without country must fail loudly.</p></div>
+      <div class="card"><h4>Why a Filter?</h4><p>The receiver needs only part of the payload: only NZ orders, only order IDs, or only a yes/no answer. Smaller payloads are cheaper, safer (less personal data) and easier to map.</p></div>
+      <div class="card"><h4>Router is exclusive</h4><p>One message in, one route taken. To send the same message to several receivers you need a Multicast (Topic 13).</p></div>
+      <div class="card"><h4>Filter is not a gate</h4><p>A Filter with no match does not end the message: it continues with an empty (or "false"/"0") body. Combine it with a Router if you need to stop.</p></div>
+    </div>
+    <div class="callout info"><span class="c-title">In simple words</span>The Router is the sorting desk in a post office: each letter is read once and dropped into exactly one bag (Mumbai, Auckland, "unknown address"). The Filter is a pair of scissors: it cuts the page down to the paragraph you need and throws away the rest.</div>
+
+    <h3>Where they sit in an iFlow</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["HTTPS Sender"] --> B["Content Modifier: read Country"]
+  B --> R{"Router"}
+  R -- "Country = IN" --> C["SFTP Receiver Pune"]
+  R -- "Country = NZ" --> D["Filter: NZ data only"]
+  D --> E["Mail Receiver NZ partner"]
+  R -- "Country missing" --> X["Error End"]
+  R -- "Default" --> F["End Message: ignored"]
+</pre>
+      <div class="diagram-caption">Figure: A router with three conditional routes and a default route. The Filter trims the payload on one branch.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Router</td><td>Palette step (<span class="path">Message Routing → Router</span>) that chooses one outgoing route per message.</td></tr>
+        <tr><td>Route</td><td>An outgoing sequence flow (arrow) from the Router. Each route has a name, an expression type and a condition, or is the default.</td></tr>
+        <tr><td>Condition</td><td>A boolean expression. True means "take this route".</td></tr>
+        <tr><td>Expression Type</td><td><strong>XML</strong> (XPath on the body) or <strong>Non-XML</strong> (Camel Simple style on headers and properties). All routes of one Router use the same type.</td></tr>
+        <tr><td>Route order</td><td>The sequence in which conditions are evaluated. First true condition wins.</td></tr>
+        <tr><td>Default route</td><td>The route taken when no condition is true. It has no condition.</td></tr>
+        <tr><td>XPath</td><td>Language to address and test XML nodes, e.g. <code>/Orders/Order/Country = 'NZ'</code>.</td></tr>
+        <tr><td>Camel Simple</td><td>Expression language with <code>${header.X}</code>, <code>${property.X}</code>, <code>${in.body}</code>, used in Non-XML conditions.</td></tr>
+        <tr><td>End Message</td><td>End event of the main Integration Process. The message leaves normally (to a receiver, or back to a synchronous caller) and the status is Completed.</td></tr>
+        <tr><td>End Event</td><td>Plain end event, used to close a Local Integration Process or a subprocess (Topic 14).</td></tr>
+        <tr><td>Error End Event</td><td>Ends processing with an error: the message status becomes Failed and a synchronous caller gets an error response.</td></tr>
+        <tr><td>Terminate Message</td><td>Stops processing of the message immediately without error. Useful to silently drop messages.</td></tr>
+        <tr><td>Filter</td><td>Palette step (<span class="path">Message Filters → Filter</span>) that replaces the body with the result of an XPath.</td></tr>
+        <tr><td>Value Type</td><td>The type of the Filter result: Node, Nodelist, String, Boolean or Integer.</td></tr>
+        <tr><td>Node vs Nodelist</td><td>Node keeps only the first matching element; Nodelist keeps all matching elements one after another.</td></tr>
+        <tr><td>Well-formed XML</td><td>XML with exactly one root element. A Nodelist with several matches is not well-formed until you wrap it.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Router, Filter and their neighbours</h3>
+    <table>
+      <thead><tr><th>Step</th><th>Changes the body?</th><th>Number of outgoing paths taken</th><th>Typical question it answers</th></tr></thead>
+      <tbody>
+        <tr><td>Router</td><td>No</td><td>Exactly one</td><td>"Where should this message go?"</td></tr>
+        <tr><td>Filter</td><td>Yes, replaced by the XPath result</td><td>One (it is a normal step)</td><td>"Which part of the data do I keep?"</td></tr>
+        <tr><td>Multicast (Topic 13)</td><td>No (each branch gets a copy)</td><td>All branches</td><td>"Who all needs this message?"</td></tr>
+        <tr><td>Splitter (Topic 12)</td><td>Yes, one smaller message per record</td><td>One path, executed per split</td><td>"How do I treat each record separately?"</td></tr>
+        <tr><td>Content Modifier with XPath (Topic 9)</td><td>Only if you set the body</td><td>One</td><td>"What is the value of X?" (store it, do not cut the body)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>S/4HANA <code>S4D</code> sends each released sales order. Orders for Indian customers go to the warehouse SFTP <code>sftp.abc-warehouse.example.com</code> as before; orders for New Zealand go to an NZ distributor; US and DE orders are not part of this interface yet and must be ignored without error; an order without country is a data error and must fail so that support sees it. For the monthly NZ report, a second iFlow keeps only NZ orders from the full order list.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Router iFlow</div><div class="v">ABC_S4_to_Multi_SalesOrderRouting</div></div>
+      <div class="data-card"><div class="k">Filter iFlow</div><div class="v">ABC_S4_to_Mail_NZOrderReport</div></div>
+      <div class="data-card"><div class="k">Countries</div><div class="v">IN, NZ, US, DE</div></div>
+      <div class="data-card"><div class="k">Lab endpoints</div><div class="v">/abc/route/order, /abc/filter/nz</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+    <p>Like the converters, Router and Filter need no backend. You can simulate real receivers with Content Modifiers that write a "routed to" text, or with a local mock server if you want real HTTP calls.</p>
+
+    <h3>2.1 Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Integration Suite tenant</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Topic 5</td></tr>
+        <tr><td>SAP Integration Suite (Cloud Integration)</td><td>Build, simulate and deploy the iFlows</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing / free tier</a></td><td>Trial / free tier / paid</td><td>None: SAP service. Practise the Content-Based Router and Message Filter patterns locally with <a href="https://camel.apache.org" target="_blank" rel="noopener">Apache Camel</a> (<code>choice()</code> / <code>filter()</code>)</td><td>Cloud Integration capability active</td></tr>
+        <tr><td>SAP Help Portal</td><td>Router, Filter, events reference</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>Not applicable</td><td>Search "Define Router" and "Define Filter"</td></tr>
+        <tr><td>API client</td><td>Send one order per test case</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">Postman</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a>, <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a>, <a href="https://curl.se" target="_blank" rel="noopener">curl</a></td><td>Create one saved request per country</td></tr>
+        <tr><td>Code editor</td><td>Payloads, Groovy script</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>XML and Groovy extensions</td></tr>
+        <tr><td>Apache Groovy</td><td>Run the routing-header script locally first</td><td><a href="https://groovy-lang.org/download.html" target="_blank" rel="noopener">groovy-lang.org</a></td><td>Open source</td><td>Not applicable</td><td>Optional; needs a JDK such as <a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td></tr>
+        <tr><td>xmllint / Saxon-HE</td><td>Test XPath conditions and filter expressions</td><td><a href="https://gitlab.gnome.org/GNOME/libxml2" target="_blank" rel="noopener">libxml2</a>, <a href="https://www.saxonica.com/download/java.xml" target="_blank" rel="noopener">Saxon-HE</a></td><td>Open source</td><td>Not applicable</td><td><code>xmllint --xpath "/Orders/Order/Country = 'NZ'" order.xml</code></td></tr>
+        <tr><td>Mock receiver (optional)</td><td>See real HTTP calls per route</td><td><a href="https://wiremock.org" target="_blank" rel="noopener">WireMock</a></td><td>Open source</td><td><a href="https://github.com/typicode/json-server" target="_blank" rel="noopener">json-server</a></td><td>Must be reachable from CPI (public test host or Cloud Connector, Topic 31)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2.2 Roles and tenant capabilities</h3>
+    <ul>
+      <li><code>PI_Integration_Developer</code> (or the equivalent booster role collection) to design and deploy.</li>
+      <li><code>PI_Administrator</code> or <code>PI_Business_Expert</code> to read MPLs and traces.</li>
+      <li>Service key (plan <code>integration-flow</code>, role <code>ESBMessaging.send</code>) to call the HTTPS endpoints (<a href="07-first-iflow.html">Topic 7</a>).</li>
+    </ul>
+
+    <h3>2.3 Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="03-data-formats-xml-json-csv.html">Topic 3</a>: XPath predicates such as <code>[Country='NZ']</code>.</li>
+      <li><a href="06-cpi-architecture-camel.html">Topic 6</a>: headers vs properties vs body.</li>
+      <li><a href="09-content-modifier.html">Topic 9</a>: creating headers from XPath and wrapping bodies.</li>
+      <li><a href="10-converters.html">Topic 10</a>: if your input is JSON, convert to XML before XML conditions.</li>
+    </ul>
+
+    <h3>2.4 Sample files</h3>
+    <table>
+      <thead><tr><th>File</th><th>Content</th><th>Used in</th></tr></thead>
+      <tbody>
+        <tr><td><code>order_IN.xml</code>, <code>order_NZ.xml</code>, <code>order_US.xml</code>, <code>order_nocountry.xml</code></td><td>One order each</td><td>Router lab, Chapter 4</td></tr>
+        <tr><td><code>orders_all.xml</code></td><td>Five orders, two of them NZ</td><td>Filter lab, Chapter 4</td></tr>
+        <tr><td><code>SetRoutingHeaders.groovy</code></td><td>Derives Region and Country headers</td><td>Chapter 5</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2.5 Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Tenant and package <code>ABC_Order_Integration</code></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Service key for HTTPS calls</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>API client with saved requests</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Local XPath tool</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Local Groovy</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Mock receiver</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 Router at runtime</h3>
+    <p>Under the hood the Router is a Camel <em>choice</em>. For each message it walks through the routes in their configured order, evaluates each condition against the current exchange and forwards the exchange to the first route whose condition is true. Nothing is copied: the same exchange (body, headers, properties) continues on the chosen route. If no condition is true, the default route is used.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Message enters Router"] --> B["Evaluate route 1 condition"]
+  B -- "true" --> R1["Continue on route 1"]
+  B -- "false" --> C["Evaluate route 2 condition"]
+  C -- "true" --> R2["Continue on route 2"]
+  C -- "false" --> D["Evaluate route 3 condition"]
+  D -- "true" --> R3["Continue on route 3"]
+  D -- "false" --> DF["Continue on default route"]
+</pre>
+      <div class="diagram-caption">Figure: Conditions are evaluated in order; only one route is ever taken.</div>
+    </div>
+    <ul>
+      <li><strong>XML conditions</strong> parse the body as XML. If the body is not XML (for example JSON), the evaluation fails and the message errors. Convert first.</li>
+      <li><strong>Non-XML conditions</strong> read headers and properties only; they do not parse the body, so they are cheaper for big payloads.</li>
+      <li>An XPath comparison against a node set is true if <strong>any</strong> node matches. <code>/Orders/Order/Country = 'NZ'</code> is true for a list of 10 orders as long as one is NZ. Router decisions are per message, not per record: split first (Topic 12) if each order must be routed individually.</li>
+    </ul>
+
+    <h3>3.2 Router configuration reference</h3>
+    <table>
+      <thead><tr><th>Object</th><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Router step</td><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Label in canvas and MPL</td><td><code>Route_by_Country</code></td><td>Visible in monitoring, name it</td></tr>
+        <tr><td>Router step</td><td>Processing</td><td>Route table (columns for order, route name, condition, default; labels may differ by release)</td><td>Read and reorder</td><td>Overview of all routes and their evaluation order</td><td>1 IN, 2 NZ, 3 NoCountry, Default</td><td>The order here, not the drawing position on the canvas, decides evaluation</td></tr>
+        <tr><td>Route (arrow)</td><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Route label on the canvas and in the table</td><td><code>IN_Warehouse</code></td><td>Shows up in the MPL steps; makes "which route did it take?" easy</td></tr>
+        <tr><td>Route (arrow)</td><td>Processing</td><td><strong>Expression Type</strong></td><td>XML, Non-XML</td><td>Language of the condition</td><td>XML</td><td>All routes of one Router must use the same type; mixing gives a check error</td></tr>
+        <tr><td>Route (arrow)</td><td>Processing</td><td><strong>Condition</strong></td><td>XPath boolean expression (XML) or Simple-style expression (Non-XML)</td><td>True means this route is taken</td><td><code>/Orders/Order/Country = 'IN'</code></td><td>Strings in single quotes. Non-XML operators need spaces around them</td></tr>
+        <tr><td>Route (arrow)</td><td>Processing</td><td><strong>Default Route</strong></td><td>Checkbox</td><td>Marks the fallback route; its condition is ignored</td><td>Checked on <code>Default_Ignore</code></td><td>Exactly one default route per Router is expected; the editor complains otherwise (wording varies)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 Condition syntax</h3>
+    <h4>XML (XPath) conditions</h4>
+    <table>
+      <thead><tr><th>Need</th><th>Condition</th></tr></thead>
+      <tbody>
+        <tr><td>Equals</td><td><code>/Orders/Order/Country = 'NZ'</code></td></tr>
+        <tr><td>Not equals</td><td><code>/Orders/Order/Country != 'NZ'</code></td></tr>
+        <tr><td>Either of two</td><td><code>/Orders/Order/Country = 'US' or /Orders/Order/Country = 'DE'</code></td></tr>
+        <tr><td>Both</td><td><code>/Orders/Order/Country = 'IN' and /Orders/Order/Item/Quantity &gt; 100</code></td></tr>
+        <tr><td>Element missing or empty</td><td><code>not(/Orders/Order/Country) or normalize-space(/Orders/Order/Country) = ''</code></td></tr>
+        <tr><td>Element exists</td><td><code>/Orders/Order/Country</code> (a node set is true when not empty)</td></tr>
+        <tr><td>Count based</td><td><code>count(/Orders/Order) &gt; 1</code></td></tr>
+        <tr><td>Anywhere in document</td><td><code>//Country = 'NZ'</code> (slower on big payloads)</td></tr>
+        <tr><td>With namespace</td><td><code>/ns0:Orders/ns0:Order/ns0:Country = 'NZ'</code> plus <code>xmlns:ns0=urn:abc:orders</code> in Runtime Configuration</td></tr>
+      </tbody>
+    </table>
+    <h4>Useful XPath functions in route conditions</h4>
+    <table>
+      <thead><tr><th>Function</th><th>Condition</th><th>True when</th></tr></thead>
+      <tbody>
+        <tr><td><code>starts-with</code></td><td><code>starts-with(/Orders/Order/OrderID, '45')</code></td><td>Order number begins with 45</td></tr>
+        <tr><td><code>contains</code></td><td><code>contains(/Orders/Order/Customer, '5000')</code></td><td>Customer contains 5000</td></tr>
+        <tr><td><code>translate</code></td><td><code>translate(/Orders/Order/Country, 'nz', 'NZ') = 'NZ'</code></td><td>Country is NZ in any case mix (XPath 1.0 has no upper-case function)</td></tr>
+        <tr><td><code>normalize-space</code></td><td><code>normalize-space(/Orders/Order/Country) = 'NZ'</code></td><td>Ignores leading and trailing spaces</td></tr>
+        <tr><td><code>number</code></td><td><code>number(/Orders/Order/Item/Price) &gt;= 10000</code></td><td>Numeric comparison of a text value</td></tr>
+        <tr><td><code>sum</code></td><td><code>sum(/Orders/Order/Item/Quantity) &gt; 500</code></td><td>Total quantity over 500</td></tr>
+        <tr><td><code>string-length</code></td><td><code>string-length(/Orders/Order/OrderID) != 10</code></td><td>Malformed order number (good for an error route)</td></tr>
+      </tbody>
+    </table>
+    <p>Which XPath version the Router supports can depend on the step version; the functions above are XPath 1.0 and therefore safe. Test anything fancier in Simulation.</p>
+    <p>In the Condition field you type the operators as plain text (<code>&gt;</code>, <code>&lt;</code>); the escaping shown on this web page is only for HTML.</p>
+
+    <h4>Non-XML (Camel Simple) conditions</h4>
+    <table>
+      <thead><tr><th>Operator</th><th>Example</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>=</code></td><td><code>${header.Country} = 'NZ'</code></td><td>Equals</td></tr>
+        <tr><td><code>!=</code></td><td><code>${header.Country} != 'NZ'</code></td><td>Not equals</td></tr>
+        <tr><td><code>&gt;</code>, <code>&gt;=</code>, <code>&lt;</code>, <code>&lt;=</code></td><td><code>${property.OrderValue} &gt; 100000</code></td><td>Comparison (make sure the value is numeric)</td></tr>
+        <tr><td><code>and</code>, <code>or</code></td><td><code>${header.Country} = 'IN' and ${header.Priority} = 'HIGH'</code></td><td>Combine conditions</td></tr>
+        <tr><td><code>contains</code>, <code>not contains</code></td><td><code>${header.Customer} contains '5000'</code></td><td>Substring test</td></tr>
+        <tr><td><code>in</code>, <code>not in</code></td><td><code>${header.Country} in 'US,DE'</code></td><td>Value in a comma-separated list</td></tr>
+        <tr><td><code>regex</code>, <code>not regex</code></td><td><code>${header.OrderID} regex '45[0-9]{8}'</code></td><td>Regular expression match</td></tr>
+      </tbody>
+    </table>
+    <h4>Non-XML condition test matrix</h4>
+    <p>Headers present on the message: <code>Country = NZ</code>, <code>Region = APAC</code>, <code>OrderID = 4500000102</code>; property <code>OrderValue = 75000</code>.</p>
+    <table>
+      <thead><tr><th>Condition</th><th>Result</th><th>Comment</th></tr></thead>
+      <tbody>
+        <tr><td><code>${header.Country} = 'NZ'</code></td><td>true</td><td>Exact match</td></tr>
+        <tr><td><code>${header.Country} = 'nz'</code></td><td>false</td><td>Comparison is case-sensitive</td></tr>
+        <tr><td><code>${header.Country} in 'IN,NZ'</code></td><td>true</td><td>List membership</td></tr>
+        <tr><td><code>${header.Region} = 'APAC' and ${property.OrderValue} &gt; 50000</code></td><td>true</td><td>Both parts true</td></tr>
+        <tr><td><code>${header.OrderID} regex '45[0-9]{8}'</code></td><td>true</td><td>Ten-digit order number starting with 45</td></tr>
+        <tr><td><code>${header.OrderID} contains '0102'</code></td><td>true</td><td>Substring</td></tr>
+        <tr><td><code>${header.Country} != 'NZ' or ${header.Region} = 'EMEA'</code></td><td>false</td><td>Both parts false</td></tr>
+        <tr><td><code>${header.Plant} = '1000'</code></td><td>false</td><td>Header does not exist: evaluates against an empty value, no error. Typos in header names fail silently</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Spaces matter</span>Write <code>${header.Country} = 'NZ'</code> with spaces around <code>=</code>. Without spaces the expression may not be parsed as a comparison. Header names are case-sensitive: <code>${header.country}</code> is a different header than <code>${header.Country}</code>.</div>
+
+    <h3>3.4 Ending a route: End Message, Terminate, Error End</h3>
+    <table>
+      <thead><tr><th>Event</th><th>Where allowed</th><th>Resulting MPL status</th><th>Synchronous caller gets</th><th>Use on a route when...</th></tr></thead>
+      <tbody>
+        <tr><td>End Message</td><td>Main Integration Process (several allowed)</td><td>Completed</td><td>The current body (HTTP 200)</td><td>The route finished normally, possibly after a receiver call</td></tr>
+        <tr><td>Terminate Message</td><td>Integration processes</td><td>Completed (processing simply stops; check SAP Help for details in your release)</td><td>Response of the processed message so far</td><td>You want to drop the message silently (e.g. US/DE orders out of scope)</td></tr>
+        <tr><td>Error End Event</td><td>Integration processes and subprocesses</td><td>Failed</td><td>An error (HTTP 500)</td><td>The data is wrong and support must see it (order without country)</td></tr>
+        <tr><td>Escalation End Event</td><td>Integration processes</td><td>Escalated</td><td>An error response</td><td>A business problem that is not a technical failure (Topic 27)</td></tr>
+        <tr><td>End Event</td><td>Local Integration Process, Exception Subprocess</td><td>Returns to the caller process</td><td>Not applicable</td><td>Closing a Local Integration Process (Topic 14)</td></tr>
+      </tbody>
+    </table>
+    <p>Routes can each have their own End Message, or several routes can join into one shared step or End Message. Joining keeps the canvas tidy when all routes finish the same way.</p>
+    <h4>What a synchronous caller sees per ending</h4>
+    <p>Same input order, the route ends differently. The HTTPS caller (Postman) sees:</p>
+    <table>
+      <thead><tr><th>Route ends with</th><th>HTTP status</th><th>Response body</th><th>MPL status</th></tr></thead>
+      <tbody>
+        <tr><td>Content Modifier → End Message</td><td>200</td><td>The body set by the Content Modifier, e.g. <code>&lt;RoutingResult&gt;...&lt;/RoutingResult&gt;</code></td><td>Completed</td></tr>
+        <tr><td>Directly End Message (no step on the route)</td><td>200</td><td>The unchanged input body (the order XML is echoed)</td><td>Completed</td></tr>
+        <tr><td>Error End Event</td><td>500</td><td>An error text from the runtime (wording varies; do not parse it in the client)</td><td>Failed</td></tr>
+        <tr><td>Error End Event with an Exception Subprocess that sets a body</td><td>Depends on the subprocess design (Topic 27)</td><td>Your own error body, e.g. <code>&lt;Error&gt;Country missing&lt;/Error&gt;</code></td><td>Failed (or as designed)</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Echo trap</span>A route that goes straight to End Message returns the original payload to the caller. For an external sender this can leak internal data. Set a small acknowledgement body on every route of a synchronous iFlow.</div>
+    <div class="callout s4"><span class="c-title">Release note</span>Event and step names follow the current Cloud Foundry editor. Older Neo tenants and older step versions show the same concepts; labels and the route table layout can differ slightly. If your editor offers to migrate a Router or Filter to a newer version, read the version notes in SAP Help first.</div>
+
+    <h3>3.5 Filter at runtime</h3>
+    <p>The Filter evaluates one XPath against the body and writes the result as the new body. Headers and properties are untouched. The <strong>Value Type</strong> decides the shape of the result.</p>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Label</td><td><code>Filter_NZ_Orders</code></td><td></td></tr>
+        <tr><td>Processing</td><td><strong>XPath Expression</strong></td><td>XPath</td><td>What to keep or compute</td><td><code>/Orders/Order[Country='NZ']</code></td><td>Namespaced payloads need namespace mapping in Runtime Configuration</td></tr>
+        <tr><td>Processing</td><td><strong>Value Type</strong></td><td>Boolean, Integer, Node, Nodelist, String</td><td>Shape of the new body</td><td>Nodelist</td><td>Nodelist with several hits is not well-formed XML until wrapped</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Every Value Type with the same input</h4>
+    <div class="code"><div class="code-head"><span>XML · orders_all.xml (input for all Filter examples)</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;Amount&gt;30000&lt;/Amount&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;Amount&gt;4500&lt;/Amount&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000103&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;US&lt;/Country&gt;&lt;Amount&gt;32500&lt;/Amount&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000104&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;Amount&gt;75000&lt;/Amount&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000105&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;DE&lt;/Country&gt;&lt;Amount&gt;15000&lt;/Amount&gt;&lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+
+    <p><strong>Nodelist</strong>, XPath <code>/Orders/Order[Country='NZ']</code>: all matching <code>Order</code> elements, one after another, with no common root.</p>
+    <div class="code"><div class="code-head"><span>XML · result (NOT well-formed: two roots)</span></div><pre><code>&lt;Order&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;Amount&gt;4500&lt;/Amount&gt;&lt;/Order&gt;
+&lt;Order&gt;&lt;OrderID&gt;4500000104&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;Amount&gt;75000&lt;/Amount&gt;&lt;/Order&gt;</code></pre></div>
+
+    <p><strong>Node</strong>, same XPath: only the first match.</p>
+    <div class="code"><div class="code-head"><span>XML · result</span></div><pre><code>&lt;Order&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;Amount&gt;4500&lt;/Amount&gt;&lt;/Order&gt;</code></pre></div>
+
+    <p><strong>String</strong>, XPath <code>/Orders/Order[Country='NZ']/OrderID</code>: the text value of the first match (XPath string() semantics).</p>
+    <div class="code"><div class="code-head"><span>Text · result</span></div><pre><code>4500000102</code></pre></div>
+
+    <p><strong>Boolean</strong>, XPath <code>count(/Orders/Order[Country='NZ']) &gt; 0</code>:</p>
+    <div class="code"><div class="code-head"><span>Text · result</span></div><pre><code>true</code></pre></div>
+
+    <p><strong>Integer</strong>, XPath <code>count(/Orders/Order[Country='NZ'])</code>:</p>
+    <div class="code"><div class="code-head"><span>Text · result</span></div><pre><code>2</code></pre></div>
+
+    <p><strong>No match</strong> (XPath <code>/Orders/Order[Country='JP']</code>, Nodelist): the body becomes empty. The message is <em>not</em> stopped. Design what happens next (Router on an empty body, or Terminate).</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["Body: 5 orders"] --> F["Filter XPath"]
+  F --> N1["Nodelist: all NZ orders, no root"]
+  F --> N2["Node: first NZ order"]
+  F --> N3["String: 4500000102"]
+  F --> N4["Boolean: true"]
+  F --> N5["Integer: 2"]
+  N1 --> W["Content Modifier wraps with NZOrders root"]
+</pre>
+      <div class="diagram-caption">Figure: One XPath, five possible result shapes. Only Nodelist usually needs wrapping.</div>
+    </div>
+
+    <h3>3.6 Route evaluation, payload by payload</h3>
+    <p>Routes of the Lab A Router (Chapter 4), in order: 1 <code>/Orders/Order/Country = 'IN'</code>, 2 <code>/Orders/Order/Country = 'NZ'</code>, 3 <code>not(/Orders/Order/Country) or normalize-space(/Orders/Order/Country) = ''</code>, default. Walk through each payload exactly as the engine does.</p>
+    <div class="code"><div class="code-head"><span>XML · payload P1</span></div><pre><code>&lt;Orders&gt;&lt;Order&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;/Order&gt;&lt;/Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · payload P2</span></div><pre><code>&lt;Orders&gt;&lt;Order&gt;&lt;OrderID&gt;4500000103&lt;/OrderID&gt;&lt;Country&gt;US&lt;/Country&gt;&lt;/Order&gt;&lt;/Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · payload P3</span></div><pre><code>&lt;Orders&gt;&lt;Order&gt;&lt;OrderID&gt;4500000110&lt;/OrderID&gt;&lt;Country&gt;   &lt;/Country&gt;&lt;/Order&gt;&lt;/Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · payload P4 (batch, two orders)</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>Payload</th><th>Route 1 (IN)</th><th>Route 2 (NZ)</th><th>Route 3 (missing)</th><th>Route taken</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td>P1</td><td>true</td><td>not evaluated</td><td>not evaluated</td><td>IN_Warehouse</td><td>First true wins, evaluation stops</td></tr>
+        <tr><td>P2</td><td>false</td><td>false</td><td>false</td><td>Default_Ignore</td><td>No condition true</td></tr>
+        <tr><td>P3</td><td>false</td><td>false</td><td>true</td><td>NoCountry (Error End)</td><td><code>normalize-space</code> turns spaces into an empty string</td></tr>
+        <tr><td>P4</td><td>true</td><td>not evaluated</td><td>not evaluated</td><td>IN_Warehouse (whole batch, including the NZ order)</td><td>Node-set comparison is true if any Country equals IN</td></tr>
+      </tbody>
+    </table>
+    <p>P4 is the most important line in this table: the NZ order travels to the Indian warehouse. If you swap routes 1 and 2, the whole batch goes to NZ instead. Neither is right; the fix is splitting (Topic 12).</p>
+
+    <h3>3.7 Where the Router can read data from</h3>
+    <table>
+      <thead><tr><th>Source of the decision</th><th>Expression type</th><th>Example condition</th><th>Typical producer</th></tr></thead>
+      <tbody>
+        <tr><td>Body element</td><td>XML</td><td><code>/Orders/Order/Country = 'NZ'</code></td><td>The sender payload</td></tr>
+        <tr><td>Message header</td><td>Non-XML</td><td><code>${header.Country} = 'NZ'</code></td><td>Content Modifier, Groovy, sender adapter (HTTP headers allowed in the sender's header settings)</td></tr>
+        <tr><td>Exchange property</td><td>Non-XML</td><td><code>${property.NZCount} = 0</code></td><td>Content Modifier (XPath, expression), Groovy, earlier lookup</td></tr>
+        <tr><td>Adapter header such as an HTTP query parameter</td><td>Non-XML</td><td><code>${header.CamelHttpQuery} contains 'test=true'</code></td><td>HTTPS sender (the query string arrives in <code>CamelHttpQuery</code>)</td></tr>
+        <tr><td>Result of a lookup</td><td>Non-XML</td><td><code>${property.TargetSystem} = 'WH_PUNE'</code></td><td>Value Mapping in a mapping or Groovy (Topic 17)</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Headers or properties?</span>Headers can leave CPI (they may be sent to HTTP receivers if allowed). Properties stay inside the iFlow. For internal routing decisions a property is the cleaner choice; use a header when you also want the value visible to a receiver or when an adapter produced it (Topic 6).</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>Lab A builds the country router. Lab B builds the NZ filter with a wrapper. Each route in Lab A writes a short XML result so you can see in Postman which route was taken; in a real project these would be receiver adapters.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  S["HTTPS /abc/route/order"] --> R{"Route_by_Country"}
+  R -- "1 IN_Warehouse" --> A["CM_Route_IN"]
+  R -- "2 NZ_Partner" --> B["CM_Route_NZ"]
+  R -- "3 NoCountry" --> X["Error End"]
+  R -- "Default_Ignore" --> C["CM_Route_Default"]
+  A --> E["End Message"]
+  B --> E
+  C --> E
+</pre>
+      <div class="diagram-caption">Figure: Lab A design. Three routes join one End Message; the error route ends in Error End.</div>
+    </div>
+
+    <h3>Lab A: route by Country</h3>
+    <ol class="steps">
+      <li><strong>Create the iFlow</strong> <span class="path">Integration Suite → Design → Integrations and APIs → ABC_Order_Integration → Edit → Add → Integration Flow</span>. Name <code>ABC_Postman_to_Postman_OrderRouter</code>. Add, open, <strong>Edit</strong>.</li>
+      <li><strong>Sender</strong> Connect Sender to Start with <strong>HTTPS</strong>, Address <code>/abc/route/order</code>.</li>
+      <li><strong>Know the payload</strong> One order per message:
+<div class="code"><div class="code-head"><span>XML · order_NZ.xml</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000102&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;NZ&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;100&lt;/Quantity&gt;&lt;Price&gt;45&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+      The other files differ only in Country (<code>IN</code>, <code>US</code>) or have no <code>&lt;Country&gt;</code> element at all (<code>order_nocountry.xml</code>).</li>
+      <li><strong>Add the Router</strong> From <span class="path">Message Routing → Router</span> drop the Router on the line between Start and End. Name it <code>Route_by_Country</code>. The existing arrow from the Router to End is the first route.</li>
+      <li><strong>Add three Content Modifiers</strong> Drop three Content Modifiers below the Router: <code>CM_Route_IN</code>, <code>CM_Route_NZ</code>, <code>CM_Route_Default</code>.</li>
+      <li><strong>Draw the routes</strong> Click the Router, use the arrow icon to drag a connection to each Content Modifier. Remove the original Router to End arrow (select it, delete). Then connect each Content Modifier to the <strong>End</strong> event.</li>
+      <li><strong>Add the Error End</strong> From the palette <span class="path">Events → Error End Event</span> (label may differ by release) drop it right of the Router and draw a fourth route from the Router to it.</li>
+      <li><strong>Configure route IN</strong> Click the arrow to <code>CM_Route_IN</code>. General: Name <code>IN_Warehouse</code>. Processing: Expression Type <strong>XML</strong>, Condition <code>/Orders/Order/Country = 'IN'</code>.</li>
+      <li><strong>Configure route NZ</strong> Arrow to <code>CM_Route_NZ</code>: Name <code>NZ_Partner</code>, XML, Condition <code>/Orders/Order/Country = 'NZ'</code>.</li>
+      <li><strong>Configure the error route</strong> Arrow to Error End: Name <code>NoCountry</code>, XML, Condition <code>not(/Orders/Order/Country) or normalize-space(/Orders/Order/Country) = ''</code>.</li>
+      <li><strong>Configure the default route</strong> Arrow to <code>CM_Route_Default</code>: Name <code>Default_Ignore</code>, check <strong>Default Route</strong>. The condition field becomes irrelevant.</li>
+      <li><strong>Check the route order</strong> Click the Router itself, open <strong>Processing</strong>. You see the route table. Make sure the order is IN_Warehouse, NZ_Partner, NoCountry, then the default. Reorder with the arrows/drag option in the table if needed.
+        <div class="callout tip"><span class="c-title">What you should see</span>Four rows. The default row shows the default flag and no condition. If the editor shows a warning icon on the Router, hover it: usually a missing default or mixed expression types.</div></li>
+      <li><strong>Fill CM_Route_IN</strong> Message Body tab, Type Expression:
+<div class="code"><div class="code-head"><span>Content Modifier · CM_Route_IN body</span></div><pre><code>&lt;RoutingResult&gt;
+  &lt;OrderID&gt;${xpath./Orders/Order/OrderID}&lt;/OrderID&gt;
+  &lt;Route&gt;IN_Warehouse&lt;/Route&gt;
+  &lt;Target&gt;sftp.abc-warehouse.example.com/inbound/orders&lt;/Target&gt;
+&lt;/RoutingResult&gt;</code></pre></div>
+      If <code>${xpath...}</code> is not supported in your body expression, first create a property <code>OrderID</code> on the Exchange Property tab with Source Type <strong>XPath</strong>, Source Value <code>/Orders/Order/OrderID</code>, Data Type <code>java.lang.String</code>, and use <code>${property.OrderID}</code> in the body (the property approach always works, Topic 9).</li>
+      <li><strong>Fill CM_Route_NZ and CM_Route_Default</strong> Same pattern with Route <code>NZ_Partner</code> / Target <code>NZ distributor mail</code> and Route <code>Default_Ignore</code> / Target <code>none</code>. Recommended: in a Content Modifier before the Router create property <code>OrderID</code> by XPath once, and reference <code>${property.OrderID}</code> in all three bodies.</li>
+      <li><strong>Set Content-Type</strong> In each route Content Modifier add header <code>Content-Type</code> = <code>application/xml</code> (or set it once before the Router).</li>
+      <li><strong>Simulate</strong> Start point after Start, end point before End. Run with <code>order_NZ.xml</code>.
+        <div class="callout tip"><span class="c-title">What you should see</span>The simulation highlights the NZ_Partner route and the body shows <code>&lt;Route&gt;NZ_Partner&lt;/Route&gt;</code>.</div></li>
+      <li><strong>Save and deploy</strong> Save, Deploy, wait for <strong>Started</strong> in <span class="path">Monitor → Integrations and APIs → Manage Integration Content</span>.</li>
+      <li><strong>Test all four files</strong>
+<div class="code"><div class="code-head"><span>curl · route tests</span></div><pre><code>BASE="https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/route/order"
+for f in order_IN.xml order_NZ.xml order_US.xml order_nocountry.xml; do
+  echo "== $f"
+  curl -s -w "\nHTTP %{http_code}\n" -X POST "$BASE" \
+    -u "&lt;clientid&gt;:&lt;clientsecret&gt;" \
+    -H "Content-Type: application/xml" --data-binary @"$f"
+done</code></pre></div></li>
+      <li><strong>Verify the results</strong>
+<div class="code"><div class="code-head"><span>Expected responses</span></div><pre><code>== order_IN.xml
+&lt;RoutingResult&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Route&gt;IN_Warehouse&lt;/Route&gt;...&lt;/RoutingResult&gt;
+HTTP 200
+== order_NZ.xml
+&lt;RoutingResult&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Route&gt;NZ_Partner&lt;/Route&gt;...&lt;/RoutingResult&gt;
+HTTP 200
+== order_US.xml
+&lt;RoutingResult&gt;&lt;OrderID&gt;4500000103&lt;/OrderID&gt;&lt;Route&gt;Default_Ignore&lt;/Route&gt;...&lt;/RoutingResult&gt;
+HTTP 200
+== order_nocountry.xml
+(error response from CPI)
+HTTP 500</code></pre></div>
+        <div class="callout tip"><span class="c-title">What you should see in Monitor</span>Three messages <strong>Completed</strong>, one <strong>Failed</strong>. Open the failed MPL: the last step is the Error End on route NoCountry.</div></li>
+    </ol>
+
+    <h3>Lab B: keep only NZ orders with Filter, then wrap</h3>
+    <ol class="steps">
+      <li><strong>Create the iFlow</strong> Name <code>ABC_Postman_to_Postman_NZFilter</code>, HTTPS Address <code>/abc/filter/nz</code>.</li>
+      <li><strong>Add the Filter</strong> <span class="path">Message Filters → Filter</span> between Start and End. Name <code>Filter_NZ_Orders</code>.</li>
+      <li><strong>Configure it</strong> Processing tab: XPath Expression <code>/Orders/Order[Country='NZ']</code>, Value Type <strong>Nodelist</strong>.</li>
+      <li><strong>Add the wrapper</strong> Content Modifier after the Filter, Name <code>CM_Wrap_NZOrders</code>. Message Body, Type Expression:
+<div class="code"><div class="code-head"><span>Content Modifier · CM_Wrap_NZOrders body</span></div><pre><code>&lt;NZOrders&gt;${in.body}&lt;/NZOrders&gt;</code></pre></div>
+      Message Header: <code>Content-Type</code> Constant <code>application/xml</code>.</li>
+      <li><strong>Simulate with orders_all.xml</strong>
+        <div class="callout tip"><span class="c-title">What you should see</span>After the Filter: two <code>&lt;Order&gt;</code> elements without a root. After the wrapper: a well-formed document.</div></li>
+      <li><strong>Deploy and call</strong>
+<div class="code"><div class="code-head"><span>curl · filter test</span></div><pre><code>curl -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/filter/nz" \
+  -u "&lt;clientid&gt;:&lt;clientsecret&gt;" \
+  -H "Content-Type: application/xml" --data-binary @orders_all.xml</code></pre></div></li>
+      <li><strong>Check the output</strong>
+<div class="code"><div class="code-head"><span>XML · expected Lab B output</span></div><pre><code>&lt;NZOrders&gt;&lt;Order&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;Amount&gt;4500&lt;/Amount&gt;&lt;/Order&gt;
+&lt;Order&gt;&lt;OrderID&gt;4500000104&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;Amount&gt;75000&lt;/Amount&gt;&lt;/Order&gt;&lt;/NZOrders&gt;</code></pre></div>
+      Whitespace between elements may differ; the structure is what counts.</li>
+      <li><strong>Prove the empty case</strong> Send a file with no NZ order. The result is <code>&lt;NZOrders&gt;&lt;/NZOrders&gt;</code> with status Completed. Decide whether that is acceptable (Chapter 5, Variation 3 shows how to stop instead).</li>
+      <li><strong>Try every Value Type</strong> Edit the Filter, change Value Type to <strong>Node</strong>, redeploy and call again: only order 4500000102 remains. Then <strong>Integer</strong> with XPath <code>count(/Orders/Order[Country='NZ'])</code>: the response is <code>&lt;NZOrders&gt;2&lt;/NZOrders&gt;</code> because the wrapper still runs. Restore Nodelist when done.</li>
+    </ol>
+
+    <h3>Lab C: Groovy header plus Non-XML Router</h3>
+    <p>Same goal as Lab A, but the decision value is cleaned and derived in Groovy and the Router uses Non-XML conditions. This is the pattern most production iFlows use.</p>
+    <ol class="steps">
+      <li><strong>Copy Lab A</strong> In the package, select <code>ABC_Postman_to_Postman_OrderRouter</code>, use the <strong>Actions</strong> menu (three dots) → <strong>Copy</strong> (label may differ by release). New name <code>ABC_Postman_to_Postman_OrderRouterGroovy</code>. Open, Edit.</li>
+      <li><strong>Change the address</strong> Sender HTTPS Address <code>/abc/route/order-groovy</code> (two deployed iFlows cannot share an address).</li>
+      <li><strong>Add a Groovy Script step</strong> <span class="path">Message Transformers → Script → Groovy Script</span>, drop between Start and the Router. Name <code>GS_SetRoutingHeaders</code>.</li>
+      <li><strong>Create the script</strong> Click the script step, use the <strong>Create</strong> (or "+") icon to create a new script file. Paste <code>SetRoutingHeaders.groovy</code> from Chapter 5.1. Click <strong>OK</strong> to return to the iFlow. In real projects you would reference it from the script collection <code>ABC_Common_Scripts</code> (Topic 21).</li>
+      <li><strong>Switch every route to Non-XML</strong> Click each route arrow, set Expression Type <strong>Non-XML</strong>, and enter:
+<div class="code"><div class="code-head"><span>Non-XML conditions · Lab C</span></div><pre><code>IN_Warehouse   ${header.Country} = 'IN'
+NZ_Partner     ${header.Country} = 'NZ'
+NoCountry      ${header.Region} = 'MISSING'
+Default_Ignore (Default Route checked)</code></pre></div>
+      Change all routes before saving; a half-converted Router (some XML, some Non-XML) is flagged by the editor.</li>
+      <li><strong>Simulate with a messy value</strong> Input <code>&lt;Country&gt; nz &lt;/Country&gt;</code>.
+        <div class="callout tip"><span class="c-title">What you should see</span>After the Groovy step the simulation's header view shows <code>Country = NZ</code> and <code>Region = APAC</code>; the NZ_Partner route is highlighted. Lab A would have chosen the default route for the same payload.</div></li>
+      <li><strong>Deploy and call</strong> POST to <code>/http/abc/route/order-groovy</code> with each sample file. Results equal Lab A, plus the messy-value case is now routed correctly.</li>
+      <li><strong>Search by Region in Monitor</strong> In <span class="path">Monitor → Integrations and APIs → Monitor Message Processing</span> open the filter options and search by custom header property <code>Region</code> = <code>APAC</code> (the field for custom properties may be under an advanced or "more filters" section, depending on release).</li>
+    </ol>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 Groovy: set routing headers, then route with Non-XML conditions</h3>
+    <p>Why use Groovy for routing at all? When the decision needs logic that XPath cannot express cleanly (look-up lists, derived regions, cleaning input) or when you want the routing value visible as a header in monitoring. For a simple value, a Content Modifier header with Source Type XPath is enough (Topic 9).</p>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/SetRoutingHeaders.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    def body = message.getBody(java.io.Reader)
+    def order = new XmlSlurper().parse(body)
+
+    // 1. read and clean the country (trim, upper case)
+    def country = order.Order[0].Country.text()?.trim()?.toUpperCase() ?: ""
+
+    // 2. derive a region from a small lookup
+    def apac = ["IN", "NZ", "AU", "SG"]
+    def emea = ["DE", "FR", "GB"]
+    def region = apac.contains(country) ? "APAC" :
+                 emea.contains(country) ? "EMEA" :
+                 country ? "OTHER" : "MISSING"
+
+    // 3. publish as headers for the Router and for monitoring
+    message.setHeader("Country", country)
+    message.setHeader("Region", region)
+
+    def log = messageLogFactory.getMessageLog(message)
+    if (log != null) {
+        log.addCustomHeaderProperty("Region", region)
+    }
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line(s)</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>getBody(java.io.Reader)</code></td><td>Streams the body into the parser without making a String copy</td></tr>
+        <tr><td><code>order.Order[0].Country.text()</code></td><td>XmlSlurper starts at the root (<code>Orders</code>), so <code>Order[0]</code> is the first order. <code>text()</code> returns "" when missing</td></tr>
+        <tr><td><code>?.trim()?.toUpperCase() ?: ""</code></td><td>Safe navigation: no NullPointerException; " nz " becomes "NZ"</td></tr>
+        <tr><td><code>apac.contains(country)</code></td><td>Lookup list; in real projects use Value Mapping (Topic 17) instead of hardcoding</td></tr>
+        <tr><td><code>setHeader("Region", region)</code></td><td>Router reads it with <code>${header.Region}</code></td></tr>
+        <tr><td><code>addCustomHeaderProperty</code></td><td>Makes Region searchable in Monitor Message Processing</td></tr>
+      </tbody>
+    </table>
+    <p>Router routes (all <strong>Non-XML</strong>):</p>
+    <div class="code"><div class="code-head"><span>Non-XML conditions · Route_by_Region</span></div><pre><code>1  APAC_Route     ${header.Region} = 'APAC'
+2  EMEA_Route     ${header.Region} = 'EMEA'
+3  Missing_Error  ${header.Region} = 'MISSING'
+   Default        (Default Route checked)</code></pre></div>
+    <p>Input <code>&lt;Country&gt; nz &lt;/Country&gt;</code> gives headers <code>Country=NZ</code>, <code>Region=APAC</code> and takes APAC_Route. The XML router would have sent it to default because <code>' nz '</code> is not <code>'NZ'</code>.</p>
+
+    <h3>5.2 Variation 1: XML router with namespaces</h3>
+    <div class="code"><div class="code-head"><span>XML · namespaced input</span></div><pre><code>&lt;ns0:Orders xmlns:ns0="urn:abc:orders"&gt;
+  &lt;ns0:Order&gt;&lt;ns0:OrderID&gt;4500000102&lt;/ns0:OrderID&gt;&lt;ns0:Country&gt;NZ&lt;/ns0:Country&gt;&lt;/ns0:Order&gt;
+&lt;/ns0:Orders&gt;</code></pre></div>
+    <ol>
+      <li>Click an empty area of the canvas, open <strong>Runtime Configuration</strong>, field <strong>Namespace Mapping</strong>: <code>xmlns:abc=urn:abc:orders</code>.</li>
+      <li>Condition: <code>/abc:Orders/abc:Order/abc:Country = 'NZ'</code>. The prefix you use (<code>abc</code>) does not have to match the payload prefix (<code>ns0</code>); the URI must match.</li>
+    </ol>
+
+    <h3>5.3 Variation 2: route order trap</h3>
+    <div class="code"><div class="code-head"><span>Wrong order</span></div><pre><code>1  APAC_All     ${header.Region} = 'APAC'
+2  NZ_Special   ${header.Country} = 'NZ'      &lt;-- never reached for NZ
+   Default</code></pre></div>
+    <div class="code"><div class="code-head"><span>Correct order: most specific first</span></div><pre><code>1  NZ_Special   ${header.Country} = 'NZ'
+2  APAC_All     ${header.Region} = 'APAC'
+   Default</code></pre></div>
+
+    <h3>5.4 Variation 3: Filter plus Router to stop on empty result</h3>
+    <p>After Lab B, add a Router with Non-XML conditions on a property set by a Content Modifier:</p>
+    <div class="code"><div class="code-head"><span>Content Modifier · CM_CountNZ (before the Filter), Exchange Property</span></div><pre><code>Name: NZCount   Source Type: XPath   Source Value: count(/Orders/Order[Country='NZ'])   Data Type: java.lang.Integer</code></pre></div>
+    <div class="code"><div class="code-head"><span>Router · conditions</span></div><pre><code>1  NoNZ   ${property.NZCount} = 0     → Terminate Message (nothing to send)
+   Default                           → Filter, wrap, Mail Receiver</code></pre></div>
+    <p>If <code>java.lang.Integer</code> is not offered or the comparison behaves like a string comparison in your release, use Data Type <code>java.lang.String</code> and compare with <code>'0'</code>.</p>
+
+    <h3>5.5 Variation 4: Filter with predicates and functions</h3>
+    <table>
+      <thead><tr><th>Goal</th><th>XPath</th><th>Value Type</th><th>Result for orders_all.xml</th></tr></thead>
+      <tbody>
+        <tr><td>Big NZ orders</td><td><code>/Orders/Order[Country='NZ' and Amount &gt; 50000]</code></td><td>Nodelist</td><td>Order 4500000104 only</td></tr>
+        <tr><td>All order IDs except India</td><td><code>/Orders/Order[Country!='IN']/OrderID</code></td><td>Nodelist</td><td><code>&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;OrderID&gt;4500000103&lt;/OrderID&gt;...</code></td></tr>
+        <tr><td>Total NZ amount</td><td><code>sum(/Orders/Order[Country='NZ']/Amount)</code></td><td>String</td><td><code>79500</code> (number formatting may differ)</td></tr>
+        <tr><td>Any DE order?</td><td><code>boolean(/Orders/Order[Country='DE'])</code></td><td>Boolean</td><td><code>true</code></td></tr>
+        <tr><td>Last order</td><td><code>/Orders/Order[last()]</code></td><td>Node</td><td>Order 4500000105</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.6 Variation 5: JSON input</h3>
+    <p>XML conditions and the Filter need XML. With JSON input either convert first (Topic 10: JSON to XML) or extract the value into a header with Groovy and use Non-XML conditions:</p>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/SetCountryFromJson.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonSlurper
+
+def Message processData(Message message) {
+    def json = new JsonSlurper().parse(message.getBody(java.io.Reader))
+    message.setHeader("Country", (json.Order?.Country ?: "").toString().toUpperCase())
+    return message
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · input</span></div><pre><code>{ "Order": { "OrderID": "4500000106", "Country": "nz" } }</code></pre></div>
+    <p>Header after the script: <code>Country = NZ</code>; condition <code>${header.Country} = 'NZ'</code> is true. The body stays JSON for the receiver.</p>
+
+    <h3>5.7 Variation 6: Filter on a namespaced payload</h3>
+    <p>S/4HANA and SOAP payloads usually carry namespaces, often a <strong>default namespace</strong> (no prefix). That is the number one reason a correct-looking Filter returns nothing.</p>
+    <div class="code"><div class="code-head"><span>XML · input with default namespace</span></div><pre><code>&lt;Orders xmlns="urn:abc:orders"&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000103&lt;/OrderID&gt;&lt;Country&gt;US&lt;/Country&gt;&lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>XPath in Filter</th><th>Runtime Configuration namespace mapping</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td><code>/Orders/Order[Country='NZ']</code></td><td>none</td><td>Empty body: unprefixed names in XPath mean "no namespace", but the elements are in <code>urn:abc:orders</code></td></tr>
+        <tr><td><code>/abc:Orders/abc:Order[abc:Country='NZ']</code></td><td><code>xmlns:abc=urn:abc:orders</code></td><td>The NZ order</td></tr>
+        <tr><td><code>/*[local-name()='Orders']/*[local-name()='Order'][*[local-name()='Country']='NZ']</code></td><td>none</td><td>The NZ order (namespace-agnostic, verbose, slower; use only as a quick fix)</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>XML · Filter output with the mapped prefix (Nodelist)</span></div><pre><code>&lt;Order xmlns="urn:abc:orders"&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;/Order&gt;</code></pre></div>
+    <p>Note the output element keeps its namespace (shown here as a namespace declaration on the element; the exact serialisation may differ). If you wrap it with <code>&lt;NZOrders&gt;${in.body}&lt;/NZOrders&gt;</code>, the wrapper is in no namespace while the children are in <code>urn:abc:orders</code>. Make sure the receiver's XSD expects exactly that.</p>
+
+    <h3>5.8 Variation 7: Filter result into a property instead of the body</h3>
+    <p>Sometimes you want the count or a value but must keep the original body. The Filter always overwrites the body, so use a Content Modifier with an XPath-based property instead:</p>
+    <div class="code"><div class="code-head"><span>Content Modifier · Exchange Property tab</span></div><pre><code>Action: Create   Name: NZCount     Source Type: XPath   Source Value: count(/Orders/Order[Country='NZ'])   Data Type: java.lang.String
+Action: Create   Name: FirstNZ     Source Type: XPath   Source Value: /Orders/Order[Country='NZ'][1]/OrderID  Data Type: java.lang.String</code></pre></div>
+    <p>Body before and after: unchanged (all five orders). Properties after: <code>NZCount = 2</code>, <code>FirstNZ = 4500000102</code>. Rule of thumb: <strong>Filter when you want to change the body, Content Modifier XPath when you only want to know something.</strong></p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>"Released sales orders from S/4HANA must go to the right fulfilment partner by ship-to country: IN to the Pune warehouse SFTP, NZ to the NZ distributor by mail with only NZ data, US and DE ignored for now. Orders without country must raise an alert. Each month, support needs a list of all NZ orders."</p>
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant S4 as S/4HANA S4D
+  participant CPI as ABC_S4_to_Multi_SalesOrderRouting
+  participant WH as Warehouse SFTP
+  participant NZ as NZ distributor mail
+  participant OPS as Support mailbox
+  S4->>CPI: Sales order XML via Cloud Connector
+  CPI->>CPI: Groovy sets Country and Region headers
+  CPI->>WH: Route IN - CSV file via SFTP
+  CPI->>NZ: Route NZ - mail with filtered NZ XML
+  CPI->>OPS: Route Missing - alert via Exception Subprocess
+  CPI->>CPI: Default - Terminate Message
+</pre>
+      <div class="diagram-caption">Figure: Production routing design. Each message takes exactly one of the four arrows leaving CPI, mirroring the Router routes.</div>
+    </div>
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>XML or Non-XML conditions</td><td>Non-XML on headers set by Groovy</td><td>Country is cleaned (trim, upper case) once; condition evaluation does not re-parse the body; headers visible in Monitor</td></tr>
+        <tr><td>Granularity</td><td>One order per message (S/4 sends single orders)</td><td>Router decides per message; if batches arrive, split first (Topic 12)</td></tr>
+        <tr><td>Out-of-scope countries</td><td>Default route to Terminate Message</td><td>Completed status, no alert noise</td></tr>
+        <tr><td>Missing country</td><td>Route to Error End, Exception Subprocess sends mail</td><td>Failed status is visible and alertable</td></tr>
+        <tr><td>NZ payload</td><td>Filter removes internal fields not needed by the partner (keeps only selected elements via XPath on a mapped structure)</td><td>Data minimisation for an external partner</td></tr>
+        <tr><td>Future countries</td><td>Region lookup via Value Mapping instead of hardcoded lists</td><td>Business can add countries without redeploying code</td></tr>
+      </tbody>
+    </table>
+    <h3>Build summary</h3>
+    <ol>
+      <li>Sender: IDoc or SOAP from S/4HANA (Topic 33); for the lab, HTTPS.</li>
+      <li>Groovy <code>GS_SetRoutingHeaders</code> from <code>ABC_Common_Scripts</code>: Country, Region, plus custom header properties OrderID and Country.</li>
+      <li>Router <code>Route_by_Country</code> (Non-XML): <code>IN_Warehouse</code>, <code>NZ_Partner</code>, <code>Missing_Error</code>, <code>Default_Terminate</code>.</li>
+      <li>IN route: mapping to flat structure, XML to CSV (Topic 10), SFTP receiver to <code>/inbound/orders</code>.</li>
+      <li>NZ route: Filter keeps the <code>Order</code> element, Content Modifier wraps it in <code>&lt;NZOrders&gt;</code>, Mail receiver with credential <code>ABC_GMAIL_SMTP</code> (Topic 29).</li>
+      <li>Missing route: Error End; Exception Subprocess sends an alert mail.</li>
+      <li>Default route: Terminate Message.</li>
+    </ol>
+    <h3>NZ route payload in and out</h3>
+    <div class="code"><div class="code-head"><span>XML · S/4HANA order (simplified)</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000102&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;NZ&lt;/Country&gt;
+    &lt;InternalCostCenter&gt;CC1000&lt;/InternalCostCenter&gt;
+    &lt;Item&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;100&lt;/Quantity&gt;&lt;Price&gt;45&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <p>Filter XPath on the NZ route: <code>/Orders/Order[Country='NZ']/Item</code>, Value Type Nodelist (the partner needs items only, not internal cost centers). Wrapper body: <code>&lt;NZOrders order="${header.OrderID}"&gt;${in.body}&lt;/NZOrders&gt;</code> (header <code>OrderID</code> set in the Groovy step).</p>
+    <div class="code"><div class="code-head"><span>XML · mail attachment to NZ distributor</span></div><pre><code>&lt;NZOrders order="4500000102"&gt;&lt;Item&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;100&lt;/Quantity&gt;&lt;Price&gt;45&lt;/Price&gt;&lt;/Item&gt;&lt;/NZOrders&gt;</code></pre></div>
+    <h3>Test data and results</h3>
+    <table>
+      <thead><tr><th>Order</th><th>Country</th><th>Route</th><th>Outcome</th></tr></thead>
+      <tbody>
+        <tr><td>4500000101</td><td>IN</td><td>IN_Warehouse</td><td>File <code>ORD_4500000101.csv</code> in <code>/inbound/orders</code></td></tr>
+        <tr><td>4500000102</td><td>NZ</td><td>NZ_Partner</td><td>Mail with <code>&lt;NZOrders&gt;</code> attachment</td></tr>
+        <tr><td>4500000103</td><td>US</td><td>Default</td><td>Completed, nothing sent</td></tr>
+        <tr><td>4500000110</td><td>(missing)</td><td>Missing_Error</td><td>Failed, alert to <code>integration-support@abc-manufacturing.example.com</code></td></tr>
+      </tbody>
+    </table>
+    <h3>Monitoring in production</h3>
+    <ul>
+      <li>Custom header properties <code>Region</code> and <code>OrderID</code> on every MPL: support filters by them.</li>
+      <li>Route names appear in the MPL step list, so "which route did it take" is answered without trace.</li>
+      <li>Weekly check: count of Default-route messages. A sudden increase means a new country appeared in S/4.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>How to test</h3>
+    <ul>
+      <li><strong>Postman / Bruno</strong>: one saved request per route, method POST, URL <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/route/order</code>, Basic auth (client ID / secret) or OAuth2 client credentials, header <code>Content-Type: application/xml</code>.</li>
+      <li><strong>Simulation</strong>: fastest way to see which route a payload takes, no deploy needed.</li>
+      <li><strong>Trace</strong>: set log level Trace, call, open the MPL, look at the highlighted path in the trace view.</li>
+      <li><strong>Every route must be tested</strong>, including default and error. A route that was never executed in test is a production incident waiting to happen.</li>
+    </ul>
+    <h3>Simulation, step by step</h3>
+    <ol class="steps">
+      <li><strong>Open the iFlow in edit mode</strong> Simulation works on the design-time model, nothing needs to be deployed.</li>
+      <li><strong>Set the start point</strong> Click the arrow right after the Start event and choose the option to add a simulation start point (a flag icon appears; label may differ by release).</li>
+      <li><strong>Set the end point</strong> Click the arrow into End Message (or into the Error End) and add the simulation end point.</li>
+      <li><strong>Provide input</strong> On the start point, enter the body (paste <code>order_NZ.xml</code>) and any headers or properties the flow expects. For Lab C you need no input headers because Groovy creates them.</li>
+      <li><strong>Run</strong> Start the simulation. The executed path is highlighted. Click the envelope icon on any arrow to see body, headers and properties at that point.</li>
+      <li><strong>Repeat per test file</strong> Change the input and rerun. Simulation cannot call real receivers; place the end point before receiver calls.</li>
+    </ol>
+    <h3>Setting up the API client once</h3>
+    <ol class="steps">
+      <li><strong>Create a collection</strong> In Postman (or Bruno/Hoppscotch) create a collection <code>ABC CPI Topic 11</code>.</li>
+      <li><strong>Collection variables</strong> <code>host</code> = your runtime host (from the iFlow Endpoints tab), <code>clientid</code>, <code>clientsecret</code> from the service key.</li>
+      <li><strong>Collection auth</strong> Type Basic Auth with <code>{{clientid}}</code> / <code>{{clientsecret}}</code>, or OAuth 2.0 client credentials with the token URL from the service key (Topic 7).</li>
+      <li><strong>One request per test case</strong> POST <code>https://{{host}}/http/abc/route/order</code>, Headers <code>Content-Type: application/xml</code>, Body raw XML. Name the requests after the test cases below (TC1 IN, TC2 NZ...).</li>
+      <li><strong>Add a simple test</strong> In the request's test/script tab check the status code (200 or 500 as expected) and that the body contains the expected route name. Run the whole collection after every change.</li>
+    </ol>
+    <h3>What to check in Monitor</h3>
+    <table>
+      <thead><tr><th>Where</th><th>What you look at</th><th>What it tells you</th></tr></thead>
+      <tbody>
+        <tr><td>Monitor Message Processing list</td><td>Status (Completed / Failed), time, iFlow name</td><td>Did each test case end as expected</td></tr>
+        <tr><td>MPL detail: steps / log</td><td>Step names including the route name</td><td>Which route was taken, without trace</td></tr>
+        <tr><td>MPL detail: custom header properties</td><td><code>Region</code>, <code>OrderID</code></td><td>Routing value as seen by the iFlow</td></tr>
+        <tr><td>Trace (log level Trace)</td><td>Body and headers before the Router and after the Filter</td><td>Exact data the condition was evaluated on</td></tr>
+        <tr><td>Error details of a Failed MPL</td><td>Last step and exception text</td><td>Error End reached vs parsing problem in the Router</td></tr>
+      </tbody>
+    </table>
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>#</th><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>IN route</td><td><code>order_IN.xml</code></td><td>Route IN_Warehouse, HTTP 200</td><td>Response body, MPL steps</td></tr>
+        <tr><td>2</td><td>NZ route</td><td><code>order_NZ.xml</code></td><td>Route NZ_Partner</td><td>Response body</td></tr>
+        <tr><td>3</td><td>Default route</td><td><code>order_US.xml</code></td><td>Default_Ignore, Completed</td><td>MPL status</td></tr>
+        <tr><td>4</td><td>Negative: missing country</td><td><code>order_nocountry.xml</code></td><td>Failed, HTTP 500</td><td>MPL Failed, last step Error End</td></tr>
+        <tr><td>5</td><td>Negative: empty country</td><td><code>&lt;Country&gt;&lt;/Country&gt;</code></td><td>Failed (normalize-space catches it)</td><td>MPL</td></tr>
+        <tr><td>6</td><td>Case and spaces</td><td><code>&lt;Country&gt; nz &lt;/Country&gt;</code></td><td>XML router: Default. Groovy/Non-XML router: APAC/NZ</td><td>Compare both iFlows</td></tr>
+        <tr><td>7</td><td>Negative: JSON body to XML router</td><td><code>{"Order":{}}</code></td><td>Failed (body not XML)</td><td>MPL error details</td></tr>
+        <tr><td>8</td><td>Filter: 2 NZ of 5</td><td><code>orders_all.xml</code></td><td>Wrapped 2 orders</td><td>Response body</td></tr>
+        <tr><td>9</td><td>Filter: no NZ</td><td>Only IN orders</td><td><code>&lt;NZOrders&gt;&lt;/NZOrders&gt;</code></td><td>Response body</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h3>Problem 1: Every message takes the default route</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Completed, but always Default</td></tr>
+      <tr><td>Where</td><td>MPL steps, simulation</td></tr>
+      <tr><td>Root cause</td><td>XPath path wrong (root name, case), namespaces not declared, value has spaces or lower case, header name typo in Non-XML</td></tr>
+      <tr><td>Fix</td><td>Trace the body before the Router, test the condition with xmllint, correct it on the route's Processing tab</td></tr>
+      <tr><td>Prevention</td><td>Normalise values once (Groovy/Content Modifier) and route on the clean header</td></tr>
+    </tbody></table>
+
+    <h3>Problem 2: Deployment or check error on the Router</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Warning icon on the Router; save/deploy check complains</td></tr>
+      <tr><td>Where</td><td>iFlow editor, problems/check panel</td></tr>
+      <tr><td>Root cause</td><td>No default route, more than one default, mixed XML and Non-XML routes, a route without condition</td></tr>
+      <tr><td>Fix</td><td>Router → Processing route table; set one default and one expression type</td></tr>
+      <tr><td>Prevention</td><td>Decide XML vs Non-XML before drawing routes</td></tr>
+    </tbody></table>
+
+    <h3>Problem 3: Router fails on a JSON or empty body</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Failed in the Router step with an XML parsing error</td></tr>
+      <tr><td>Where</td><td>MPL error details</td></tr>
+      <tr><td>Root cause</td><td>XML condition on a non-XML body</td></tr>
+      <tr><td>Fix</td><td>Convert JSON to XML first, or switch to Non-XML conditions on headers</td></tr>
+      <tr><td>Prevention</td><td>Know the body format at every point (write it on the canvas as step names)</td></tr>
+    </tbody></table>
+
+    <h3>Problem 4: Wrong route for batch messages</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>A batch with IN and NZ orders goes completely to IN</td></tr>
+      <tr><td>Where</td><td>Receiver complains about foreign orders</td></tr>
+      <tr><td>Root cause</td><td>XPath comparison on a node set is true if any node matches; Router decides once per message</td></tr>
+      <tr><td>Fix</td><td>Split per order before routing (Topic 12), or use Filters per country inside a Multicast (Topic 13)</td></tr>
+      <tr><td>Prevention</td><td>Ask "one record or many per message?" during design</td></tr>
+    </tbody></table>
+
+    <h3>Problem 5: Receiver rejects the Filter output</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Mapping or receiver fails after the Filter with a "content not allowed" or multiple-root type parsing error (wording varies)</td></tr>
+      <tr><td>Where</td><td>Next step or receiver</td></tr>
+      <tr><td>Root cause</td><td>Nodelist with several elements has no root</td></tr>
+      <tr><td>Fix</td><td>Content Modifier body <code>&lt;Root&gt;${in.body}&lt;/Root&gt;</code> right after the Filter</td></tr>
+      <tr><td>Prevention</td><td>Always wrap Nodelist results; test with 2+ matches</td></tr>
+    </tbody></table>
+
+    <h3>Problem 6: Error route returns HTTP 500 but nobody is alerted</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Failed messages pile up unseen</td></tr>
+      <tr><td>Where</td><td>Monitor only</td></tr>
+      <tr><td>Root cause</td><td>Error End without Exception Subprocess or alerting</td></tr>
+      <tr><td>Fix</td><td>Add an Exception Subprocess with a mail receiver (Topic 27) or use a central alerting setup</td></tr>
+      <tr><td>Prevention</td><td>Every Error End must have an owner and a notification path</td></tr>
+    </tbody></table>
+
+    <h3>Problem 7: Filter returns an empty body on S/4HANA payloads</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Completed, body empty after the Filter, although the trace clearly shows matching data</td></tr>
+      <tr><td>Where</td><td>Trace after the Filter step</td></tr>
+      <tr><td>Root cause</td><td>The payload uses a default namespace (<code>xmlns="..."</code> without prefix); the XPath uses unprefixed names</td></tr>
+      <tr><td>Fix</td><td>Declare a prefix for that URI in <strong>Runtime Configuration → Namespace Mapping</strong> and use it in the XPath (Variation 6)</td></tr>
+      <tr><td>Prevention</td><td>Look at the root element of the trace payload for <code>xmlns</code> before writing any XPath</td></tr>
+    </tbody></table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Routing problem"] --> B{"Message Failed?"}
+  B -- "Yes" --> C{"Failed in Router step?"}
+  C -- "Yes" --> D["Body not XML or bad XPath syntax"]
+  C -- "No" --> E["Error End reached or receiver error"]
+  B -- "No" --> F{"Wrong route taken?"}
+  F -- "Always default" --> G["Check path, namespace, case, header name"]
+  F -- "Earlier route wins" --> H["Check route order"]
+  F -- "Batch misrouted" --> I["Split before routing"]
+  F -- "No, output wrong" --> J["Check Filter value type and wrapper"]
+</pre>
+      <div class="diagram-caption">Figure: Decision tree for Router and Filter problems.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>Route on headers, not deep XPath, for big payloads.</strong> Extract the decision value once, then use Non-XML conditions. Each XML condition evaluates XPath on the body.</li>
+      <li><strong>Normalise before you compare.</strong> Real data contains "nz", " NZ", "NZL". Clean once, route on the clean value.</li>
+      <li><strong>Default is a decision, not an afterthought.</strong> Should unknown data be ignored (Terminate), parked (JMS, Topic 27) or failed (Error End)? Agree it with the business owner.</li>
+      <li><strong>Keep route conditions externalizable</strong> where they change often. Many fields accept <code>{{parameter}}</code> placeholders configured per tenant; check whether the condition field does in your release, or route on a Value Mapping result.</li>
+      <li><strong>Filter vs Router.</strong> Filter reshapes the body; Router chooses a path. A frequent anti-pattern is using a Filter expecting the message to stop.</li>
+      <li><strong>Too many routes</strong> (15+) make the canvas unreadable. Consider a lookup table and a dynamic receiver address, or ProcessDirect sub-flows per target.</li>
+      <li><strong>Transport impact.</strong> Route names and conditions are part of the iFlow; changing a country list means a new version and a transport. Value Mapping changes are transported separately.</li>
+    </ul>
+    <h3>Performance notes</h3>
+    <ul>
+      <li><code>//Country</code> scans the whole document; <code>/Orders/Order/Country</code> walks a known path. On a 20 MB payload the difference is noticeable, and every XML route condition is a separate evaluation.</li>
+      <li>A Router with five XML routes can evaluate XPath up to five times per message. One Content Modifier or Groovy step that extracts the value once, followed by Non-XML routes, is cheaper and easier to read.</li>
+      <li>The Filter materialises its result as the new body. Filtering a big document down early (before mappings) reduces memory for every following step.</li>
+      <li>Do not route on values that are only known after an expensive call; reorder the flow so cheap decisions come first (for example, terminate out-of-scope countries before an OData lookup).</li>
+    </ul>
+    <h3>Naming conventions that pay off</h3>
+    <table>
+      <thead><tr><th>Object</th><th>Convention</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td>Router step</td><td><code>Route_by_&lt;Criterion&gt;</code></td><td><code>Route_by_Country</code></td></tr>
+        <tr><td>Route</td><td><code>&lt;Value&gt;_&lt;Target&gt;</code>, default always contains "Default"</td><td><code>NZ_Partner</code>, <code>Default_Park</code></td></tr>
+        <tr><td>Filter</td><td><code>Filter_&lt;What&gt;</code></td><td><code>Filter_NZ_Orders</code></td></tr>
+        <tr><td>Wrapper Content Modifier</td><td><code>CM_Wrap_&lt;Root&gt;</code></td><td><code>CM_Wrap_NZOrders</code></td></tr>
+        <tr><td>Routing headers/properties</td><td>PascalCase business terms</td><td><code>Country</code>, <code>Region</code>, <code>TargetSystem</code></td></tr>
+      </tbody>
+    </table>
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Name every route meaningfully</td><td>Leave "Route 1", "Route 2"</td></tr>
+        <tr><td>Put the most specific condition first</td><td>Put broad conditions before special cases</td></tr>
+        <tr><td>Test every route including default and error</td><td>Only test the happy path</td></tr>
+        <tr><td>Split batches before per-record routing</td><td>Route a batch on <code>//Country</code></td></tr>
+        <tr><td>Wrap Nodelist results</td><td>Send rootless XML to a mapping</td></tr>
+        <tr><td>Use Error End plus alerting for bad data</td><td>Send bad data down the default route silently</td></tr>
+        <tr><td>Add custom header properties for the routing value</td><td>Rely on Trace to find out which route was taken</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">War story: the invisible default</span>A vendor interface routed by company code, with default to Terminate. After an acquisition, a new company code started sending invoices. Every invoice was Completed and silently dropped for three weeks. Lesson: the default route sent to a monitored parking queue plus a weekly count report would have caught it on day one.</div>
+    <div class="callout warn"><span class="c-title">War story: batch routing</span>A project switched S/4 output from single orders to a 15-minute batch "for performance". The Router condition <code>/Orders/Order/Country = 'IN'</code> kept working and sent whole mixed batches to the Indian warehouse. A General Splitter before the Router fixed it; the regression test suite now includes a mixed batch.</div>
+    <div class="callout warn"><span class="c-title">War story: the header typo</span>A Groovy script set header <code>country</code> (lower case), the Router checked <code>${header.Country}</code>. Non-XML conditions do not fail on a missing header, they are simply false, so every message took the default route for two days after go-live. The project added a test case per route to the transport checklist and a rule: routing header names are defined once as constants at the top of the script.</div>
+    <h3>Filter, XSLT or mapping?</h3>
+    <table>
+      <thead><tr><th>Need</th><th>Best tool</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td>Keep matching elements as they are</td><td>Filter (Nodelist) plus wrapper</td><td>Two configuration steps, no code</td></tr>
+        <tr><td>Keep matching elements and rename or reorder fields</td><td>XSLT (Topic 19) or Message Mapping (Topic 16)</td><td>Filter cannot change structure</td></tr>
+        <tr><td>Know a count or a flag, keep the body</td><td>Content Modifier property with XPath</td><td>Filter would destroy the body</td></tr>
+        <tr><td>Remove matching elements, keep the rest</td><td>XSLT identity transform with an empty template</td><td>Filter keeps what matches, it does not delete what matches (unless you invert the predicate and accept losing the root)</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">War story: Node instead of Nodelist</span>A filter for "open items" used Value Type Node. In test there was always one open item; in production the customer had 40 and only the first was sent. Choose Nodelist unless you truly want the first match only.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What does the Router do and how many routes does a message take?</summary><div class="answer"><p>It evaluates route conditions in order and sends the message down the first route whose condition is true, or the default route. Exactly one route per message.</p></div></details>
+    <details class="qa"><summary>Q2. What are the two expression types of a route?</summary><div class="answer"><p>XML (XPath on the body) and Non-XML (Simple-style expressions on headers and properties). All routes of a Router use the same type.</p></div></details>
+    <details class="qa"><summary>Q3. What is the default route?</summary><div class="answer"><p>The route taken when no condition is true. One route is flagged as default and has no condition.</p></div></details>
+    <details class="qa"><summary>Q4. List the Filter value types.</summary><div class="answer"><p>Boolean, Integer, Node, Nodelist, String.</p></div></details>
+    <details class="qa"><summary>Q5. Difference between End Message and Error End?</summary><div class="answer"><p>End Message completes normally (status Completed). Error End ends with an error (status Failed, error response to synchronous callers, exception handling triggered).</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. Orders with Country " nz " go to default. Why and how to fix?</summary><div class="answer"><p>The XPath compares the exact string. Normalise the value (Groovy trim/upper case or XPath <code>normalize-space</code> and <code>translate</code>) and route on the clean header.</p></div></details>
+    <details class="qa"><summary>Q7. You must route orders individually but receive batches. Design?</summary><div class="answer"><p>Splitter (General or Iterating on <code>/Orders/Order</code>) then Router per split message; optionally Gather per target afterwards.</p></div></details>
+    <details class="qa"><summary>Q8. The business wants US and DE ignored but visible in statistics. What do you do?</summary><div class="answer"><p>Default route to a Content Modifier that sets a custom header property (e.g. RoutingResult=IGNORED), then End Message or Terminate. Statistics come from MPL search by that property.</p></div></details>
+    <details class="qa"><summary>Q9. A partner needs only order IDs of NZ orders as XML. Configuration?</summary><div class="answer"><p>Filter XPath <code>/Orders/Order[Country='NZ']/OrderID</code>, Value Type Nodelist, then Content Modifier body <code>&lt;OrderIDs&gt;${in.body}&lt;/OrderIDs&gt;</code>.</p></div></details>
+    <details class="qa"><summary>Q10. When would you set a header with Groovy for routing instead of an XML condition?</summary><div class="answer"><p>When the decision needs logic (lookups, normalisation, derived values), when the body is JSON, or when you want the decision value visible in monitoring and reusable later in the flow.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. The editor shows an error icon on the Router. Typical reasons?</summary><div class="answer"><p>Missing or duplicate default route, mixed expression types, empty condition on a non-default route.</p></div></details>
+    <details class="qa"><summary>Q12. After the Filter, a mapping fails with an XML parsing error. Why?</summary><div class="answer"><p>Nodelist result has multiple top-level elements; wrap it in a root element.</p></div></details>
+    <details class="qa"><summary>Q13. A namespaced condition never matches. What do you check?</summary><div class="answer"><p>That the prefix used in the XPath is declared in Runtime Configuration Namespace Mapping with exactly the same URI as in the payload.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. Router with 20 country routes, or something else?</summary><div class="answer"><p>Prefer a lookup (Value Mapping) producing a target key and a dynamic receiver or ProcessDirect address, or a few routes per receiver type. 20 routes are hard to read, test and transport.</p></div></details>
+    <details class="qa"><summary>Q15. Router vs Multicast vs Filter: when each?</summary><div class="answer"><p>Router: exactly one path by condition. Multicast: same message to several paths. Filter: reduce the body to selected data. They are often combined (Multicast with Filters per branch, or Filter followed by Router on emptiness).</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Design: batch of orders, each must reach a country partner, unknown countries parked, errors alerted, NZ partner only receives NZ fields.</summary><div class="answer"><p>HTTPS/IDoc sender → General Splitter on <code>/Orders/Order</code> → Groovy sets Country, Region → Router (Non-XML): IN → mapping, XML to CSV, SFTP; NZ → Filter/mapping to NZ fields, Mail; missing → Error End; default → JMS parking queue → Exception Subprocess with alert mail. Monitoring with custom header properties OrderID and Country.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">ONE-ORDER-DEFAULT and B-I-N-N-S</div>
+      <p><strong>Router:</strong> ONE route per message, ORDER decides, DEFAULT catches the rest. <strong>Filter value types:</strong> Boolean, Integer, Node, Nodelist, String ("BINNS": the filter puts things in BINS).</p>
+      <p><strong>One-line trick:</strong> "Router chooses the road, Filter chooses the luggage."</p>
+      <p><strong>Real-life analogy:</strong> Post office sorting desk (Router) and scissors (Filter).</p>
+      <div class="flow-line"><span>Normalise value</span><i>→</i><span>Router: first true wins</span><i>→</i><span>Filter on branch</span><i>→</i><span>Wrap Nodelist</span><i>→</i><span>End Message or Error End</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Item</th><th>Remember</th></tr></thead>
+      <tbody>
+        <tr><td>Expression types</td><td>XML = XPath on body; Non-XML = <code>${header.X}</code>, <code>${property.X}</code></td></tr>
+        <tr><td>Operators (Non-XML)</td><td><code>= != &gt; &lt; and or contains in regex</code>, with spaces</td></tr>
+        <tr><td>Default route</td><td>Exactly one, no condition</td></tr>
+        <tr><td>Error End</td><td>Status Failed, error to caller</td></tr>
+        <tr><td>Nodelist</td><td>All matches, no root, wrap with <code>&lt;Root&gt;${in.body}&lt;/Root&gt;</code></td></tr>
+      </tbody>
+    </table>
+    <h3>Five pitfalls in one breath</h3>
+    <table>
+      <thead><tr><th>Pitfall</th><th>Antidote</th></tr></thead>
+      <tbody>
+        <tr><td>Batch routed as one</td><td>Split first</td></tr>
+        <tr><td>Case and spaces</td><td>Normalise first</td></tr>
+        <tr><td>Default namespace</td><td>Map a prefix</td></tr>
+        <tr><td>Rootless Nodelist</td><td>Wrap it</td></tr>
+        <tr><td>Silent default</td><td>Monitor it</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Router and Filter: 3-minute revision</span><span>Topic 11</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Router = content-based router, one route per message. Filter = body becomes XPath result</td></tr>
+          <tr><td>Why it exists</td><td>Different receivers per content; receivers need only part of the data</td></tr>
+          <tr><td>Key settings</td><td>Route Name, Expression Type, Condition, Default Route, route order; Filter XPath and Value Type</td></tr>
+          <tr><td>Expressions/code</td><td><code>/Orders/Order/Country = 'NZ'</code>, <code>${header.Country} = 'NZ'</code>, <code>/Orders/Order[Country='NZ']</code>, <code>&lt;NZOrders&gt;${in.body}&lt;/NZOrders&gt;</code></td></tr>
+          <tr><td>Typical errors</td><td>Always default, mixed expression types, XML condition on JSON, batch misrouted, rootless Nodelist</td></tr>
+          <tr><td>Performance tip</td><td>Extract decision value once, route Non-XML</td></tr>
+          <tr><td>Security tip</td><td>Filter out data the partner does not need (data minimisation)</td></tr>
+          <tr><td>Interview one-liner</td><td>"First true condition wins; default catches the rest; Nodelist needs a wrapper."</td></tr>
+          <tr><td>Memory trick</td><td>Router chooses the road, Filter chooses the luggage</td></tr>
+          <tr><td>Senior tip</td><td>The default route is a business decision: ignore, park or fail, and monitor it</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>Q1. Routes: 1 <code>${header.Region} = 'APAC'</code>, 2 <code>${header.Country} = 'NZ'</code>. An NZ order arrives. Which route?</summary><div class="answer"><p>Route 1, because NZ is in APAC and route 1 is evaluated first.</p></div></details>
+    <details class="qa"><summary>Q2. Filter with Value Type Integer and XPath <code>count(/Orders/Order)</code> on 5 orders gives?</summary><div class="answer"><p>The body becomes <code>5</code>.</p></div></details>
+    <details class="qa"><summary>Q3. Can one Router have one XML route and one Non-XML route?</summary><div class="answer"><p>No, all routes of a Router use the same expression type.</p></div></details>
+    <details class="qa"><summary>Q4. A Filter finds nothing. Does the message stop?</summary><div class="answer"><p>No. It continues with an empty body (or false/0 for Boolean/Integer).</p></div></details>
+    <details class="qa"><summary>Q5. Which event do you use to drop a message silently?</summary><div class="answer"><p>Terminate Message (or route to an End Message without receiver if you want a normal completion with a response).</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Priority router with NZ extract</span>
+      <p><strong>Goal:</strong> Build <code>ABC_Postman_to_Postman_PriorityRouter</code> that routes by amount and country and returns an NZ extract.</p>
+      <p><strong>Input file:</strong></p>
+      <div class="code"><div class="code-head"><span>XML · input</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000107&lt;/OrderID&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;Amount&gt;120000&lt;/Amount&gt;&lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+      <p><strong>Requirements:</strong></p>
+      <ol>
+        <li>Groovy sets headers <code>Country</code> (clean) and <code>Priority</code> = HIGH if Amount greater than 100000 else NORMAL.</li>
+        <li>Non-XML Router: <code>NZ_High</code> (NZ and HIGH), <code>NZ_Normal</code> (NZ), <code>Missing</code> (Country empty, Error End), default.</li>
+        <li>NZ routes return a Filter result: Nodelist of NZ orders wrapped in <code>&lt;NZOrders&gt;</code> with an attribute <code>priority="${header.Priority}"</code>.</li>
+        <li>Custom header properties <code>OrderID</code>, <code>Priority</code> on the MPL.</li>
+      </ol>
+      <p><strong>Acceptance criteria:</strong> 4 test files (NZ high, NZ normal, US, no country) produce 3 Completed and 1 Failed; route names visible in MPL.</p>
+      <p><strong>Stretch goal:</strong> Replace the APAC/EMEA lists with a Value Mapping lookup.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <p>HTTPS → Groovy (XmlSlurper reads Country and Amount, sets headers, addCustomHeaderProperty) → Router Non-XML: 1 <code>${header.Country} = 'NZ' and ${header.Priority} = 'HIGH'</code>, 2 <code>${header.Country} = 'NZ'</code>, 3 <code>${header.Country} = ''</code> to Error End (if the empty comparison misbehaves in your release, let Groovy set Country to <code>MISSING</code> and compare with that), default → CM "ignored". NZ routes → Filter <code>/Orders/Order[Country='NZ']</code> Nodelist → CM body <code>&lt;NZOrders priority="${header.Priority}"&gt;${in.body}&lt;/NZOrders&gt;</code> → End Message.</p>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

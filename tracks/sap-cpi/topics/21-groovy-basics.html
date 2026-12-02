@@ -1,0 +1,1277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Groovy Scripting Basics · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="21-groovy-basics.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 21 · Phase 2 · Production Readiness</div>
+    <h1>Groovy Scripting Basics</h1>
+    <p>Learn when a script is the right tool and when it is not, write Groovy against the CPI Message API (body, headers, properties, attachments, message log), share scripts through a Script Collection, test them with simulation in the iFlow editor and on your own laptop with the open-source Groovy CLI, and log safely in production.</p>
+    <div class="hero-chips"><span>Groovy Script step</span><span>Script Collection</span><span>processData(Message)</span><span>getBody(String)</span><span>setHeader / setProperty</span><span>messageLogFactory</span><span>addAttachmentAsString</span><span>Groovy CLI</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p><strong>Groovy</strong> is an open-source programming language that runs on the Java Virtual Machine (JVM). It reads like a lighter, friendlier Java: you can write almost any Java line and it works, but you can also skip semicolons, types and boilerplate. Cloud Integration lets you drop a <strong>Groovy Script</strong> step into an iFlow. At runtime, CPI hands your script the current message, your code reads or changes it, and the message continues to the next step.</p>
+    <p>Why does it exist? The standard steps you met so far (Content Modifier in <a href="09-content-modifier.html">Topic 9</a>, converters in <a href="10-converters.html">Topic 10</a>, Router in <a href="11-router-filter.html">Topic 11</a>, mappings and XSLT in Topics 16 to 20) cover most needs. Real projects still hit cases they cannot express cleanly: a total that must be computed with exact decimal rounding, a header whose value depends on three conditions, a log entry that must be written only in some situations, a date in a strange partner format, or a loop over a structure. Instead of forcing these into ten clumsy steps, you write ten lines of Groovy.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Think of an iFlow as a factory assembly line. The standard steps are machines bought from SAP: reliable, documented, the same in every factory. A Groovy script is a small custom workbench where a skilled technician does exactly what you tell them. The workbench is powerful, but nobody else knows what it does unless you write it down, and if the technician makes a mistake the whole line stops. Use the machines first, the workbench when no machine fits.</div>
+
+    <h3>When to script and when to use a standard step</h3>
+    <p>This is the first question an experienced consultant asks, and interviewers love it. The rule of thumb: <strong>configuration before code</strong>. A standard step is visible in the model, understood by every CPI developer, supported by SAP and optimized for the runtime. A script is a black box until someone opens it.</p>
+    <table>
+      <thead><tr><th>Requirement</th><th>Standard step first</th><th>Script is justified when</th></tr></thead>
+      <tbody>
+        <tr><td>Set a header from a fixed value or an XPath</td><td>Content Modifier (Topic 9)</td><td>Almost never: a script here is an anti-pattern</td></tr>
+        <tr><td>Route by a field value</td><td>Router with XPath or Simple conditions (Topic 11)</td><td>The condition needs a calculation, a lookup in a list of 200 values, or date logic</td></tr>
+        <tr><td>Structural mapping XML to XML</td><td>Message Mapping (Topic 16) or XSLT (Topic 19)</td><td>Small reshaping of JSON, or the logic is much simpler in code (Topic 22)</td></tr>
+        <tr><td>XML to JSON with standard shape</td><td>XML to JSON converter (Topic 10)</td><td>You need exact control over arrays, number types or field names</td></tr>
+        <tr><td>Sum amounts with exact rounding</td><td>XPath <code>sum()</code> in a Content Modifier gives a double</td><td>Money: use <code>BigDecimal</code> in Groovy (this topic and Topic 22)</td></tr>
+        <tr><td>Write the payload to the monitoring log</td><td>Trace log level (Topic 8), Persist step (Topic 25)</td><td>You need a named attachment or custom header properties for search: script with <code>messageLogFactory</code></td></tr>
+        <tr><td>Read a password at runtime</td><td>Adapter Credential Name field (Topic 30)</td><td>You must build a signature or a token yourself: <code>SecureStoreService</code> (Topic 22)</td></tr>
+        <tr><td>Validate a payload against a schema</td><td>XML Validator (Topic 23)</td><td>Business rules beyond the schema (cross-field checks)</td></tr>
+        <tr><td>Generate a running number</td><td>Number Range in Content Modifier (Topic 9)</td><td>Rarely: number range API in Topic 22</td></tr>
+        <tr><td>Dynamic file name for SFTP</td><td>Content Modifier with Simple <code>${date:now:...}</code></td><td>The name depends on business rules (country code mapping, sequence per partner)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Where it sits</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["HTTPS sender"] --> B["Content Modifier: SourceSystem header"]
+  B --> C["Groovy: SetOrderHeaders"]
+  C --> D["Groovy from Script Collection: LogAttachment"]
+  D --> E["Content Modifier: reply body"]
+  E --> F["Reply to caller"]
+  G["Script Collection ABC_Common_Scripts"] -. "referenced by" .-> D
+</pre>
+      <div class="diagram-caption">Figure: The lab iFlow of this topic. One script is local to the iFlow, the other is reused from a Script Collection that other iFlows can reference too.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Groovy</td><td>An Apache open-source JVM language. Java syntax plus shortcuts (closures, GStrings, list and map literals). CPI runs scripts with its own bundled Groovy version.</td></tr>
+        <tr><td>Groovy Script step</td><td>The iFlow step that executes a <code>.groovy</code> file. Found in the palette under the transformation group, then Script (label may differ by release).</td></tr>
+        <tr><td>Script function</td><td>The function CPI calls in your file. Default <code>processData</code>. It receives a <code>Message</code> and must return it.</td></tr>
+        <tr><td><code>Message</code></td><td>CPI's wrapper around the Camel exchange: <code>com.sap.gateway.ip.core.customdev.util.Message</code>. Gives access to body, headers, properties and attachments.</td></tr>
+        <tr><td>Body</td><td>The payload. Read with <code>message.getBody(String)</code>, write with <code>message.setBody(...)</code>.</td></tr>
+        <tr><td>Header</td><td>Name/value pair that can leave the iFlow (adapters may send it). Same thing as <code>${header.X}</code> in Simple.</td></tr>
+        <tr><td>Exchange property</td><td>Name/value pair that stays inside the iFlow. Same thing as <code>${property.X}</code>.</td></tr>
+        <tr><td>Attachment</td><td>Extra binary or text part carried with the message (for example from a SOAP or mail sender). Not the same as an MPL attachment.</td></tr>
+        <tr><td>MPL</td><td>Message Processing Log, the monitoring record of one message (Topic 8).</td></tr>
+        <tr><td><code>messageLogFactory</code></td><td>An object CPI places into every script. <code>messageLogFactory.getMessageLog(message)</code> returns the MPL handle of the current message.</td></tr>
+        <tr><td>MPL attachment</td><td>A text document stored in the MPL (visible in Monitor) written with <code>addAttachmentAsString</code>.</td></tr>
+        <tr><td>Custom header property</td><td>A searchable key in Monitor written with <code>addCustomHeaderProperty</code>.</td></tr>
+        <tr><td>Script Collection</td><td>A package artifact holding reusable scripts and JAR files. iFlows reference it instead of copying the script.</td></tr>
+        <tr><td>Simulation</td><td>Running part of an iFlow in the editor with sample input, without deploying, to see each step's output.</td></tr>
+        <tr><td>GString</td><td>A double-quoted Groovy string with <code>${...}</code> placeholders, evaluated in Groovy (not Camel Simple).</td></tr>
+        <tr><td>Closure</td><td>A block of code you can pass around, written <code>{ x -&gt; ... }</code>. Used by <code>each</code>, <code>collect</code>, <code>find</code>.</td></tr>
+        <tr><td>XmlSlurper</td><td>Groovy class that parses XML into a navigable tree: <code>orders.Order[0].OrderID.text()</code>. Deep dive in Topic 22.</td></tr>
+        <tr><td>Groovy CLI</td><td>The <code>groovy</code> command on your laptop to run scripts locally (open source).</td></tr>
+        <tr><td>SDKMAN</td><td>Open-source tool for installing Java, Groovy and Gradle versions on Linux, macOS, WSL or Git Bash.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC's web shop partner posts orders to CPI. The order desk wants each message in Monitor to show the order number, customer and order total without opening the payload, and support wants the inbound order as an MPL attachment, but only in development and QA (data protection rule: no customer payloads in production logs). The order total must be exact to the paisa (two decimals), which rules out XPath <code>sum()</code>. You build <code>ABC_Partner_to_CPI_OrderEnrich</code> with one iFlow-local script and one shared script from the collection <code>ABC_Common_Scripts</code>.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Package</div><div class="v">ABC_Order_Integration</div></div>
+      <div class="data-card"><div class="k">iFlow</div><div class="v">ABC_Partner_to_CPI_OrderEnrich</div></div>
+      <div class="data-card"><div class="k">Address</div><div class="v">/abc/order/enrich/v1</div></div>
+      <div class="data-card"><div class="k">Script collection</div><div class="v">ABC_Common_Scripts</div></div>
+      <div class="data-card"><div class="k">Local script</div><div class="v">SetOrderHeaders.groovy</div></div>
+      <div class="data-card"><div class="k">Shared script</div><div class="v">LogAttachment.groovy</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Tenant to build, simulate and deploy the lab</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite with Cloud Integration activated (Topic 5)</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Same lab on a project account</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Check entitlements and roles</td></tr>
+        <tr><td>Apache Groovy</td><td>Run and test scripts locally before pasting them into CPI</td><td><a href="https://groovy-lang.org/download.html" target="_blank" rel="noopener">groovy-lang.org/download</a></td><td>Open source (Apache 2.0)</td><td>Itself open source</td><td>Install the same major version your CPI runtime uses (Chapter 3); <code>groovy --version</code></td></tr>
+        <tr><td>JDK</td><td>Groovy needs a Java runtime</td><td><a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td><td>Open source</td><td>Also <a href="https://adoptium.net" target="_blank" rel="noopener">Eclipse Temurin</a></td><td>Use an LTS version (17 or 21)</td></tr>
+        <tr><td>SDKMAN</td><td>One command to install and switch Java and Groovy versions</td><td><a href="https://sdkman.io" target="_blank" rel="noopener">sdkman.io</a></td><td>Open source</td><td>Itself open source; on plain Windows use the Groovy zip or installer</td><td>Works in Linux, macOS, WSL and Git Bash</td></tr>
+        <tr><td>Code editor</td><td>Write Groovy with syntax highlighting</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a> (open-source build)</td><td>Install a Groovy language extension from the marketplace or Open VSX</td></tr>
+        <tr><td>IntelliJ IDEA (optional)</td><td>Best Groovy support: completion, debugger, refactoring</td><td><a href="https://www.jetbrains.com/idea/download/" target="_blank" rel="noopener">jetbrains.com/idea</a></td><td>Free edition available; paid Ultimate</td><td>Open-source core at <a href="https://github.com/JetBrains/intellij-community" target="_blank" rel="noopener">intellij-community</a>; or VSCodium</td><td>Edition names changed over time; check the JetBrains site</td></tr>
+        <tr><td>Postman</td><td>Call the deployed iFlow</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a></td><td>Reuse the Topic 7 collection and environment</td></tr>
+        <tr><td>curl</td><td>Every HTTP call on this page</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td><code>curl.exe</code> on Windows; <code>jq</code> optional for tokens</td></tr>
+        <tr><td>Git</td><td>Version your scripts outside CPI</td><td><a href="https://git-scm.com" target="_blank" rel="noopener">git-scm.com</a></td><td>Open source</td><td>Itself open source</td><td>One repository per package is a common convention</td></tr>
+        <tr><td>SAP Help Portal</td><td>Script API reference</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Define Script" and "Script API"</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Create Script Collection and iFlow, simulate, deploy</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Same as Topic 7</td></tr>
+        <tr><td>Read MPL attachments and trace</td><td><code>PI_Business_Expert</code> or <code>PI_Administrator</code></td><td>MPL attachments can contain business data, so access is restricted</td></tr>
+        <tr><td>Call the endpoint</td><td>Service key of a Process Integration Runtime <code>integration-flow</code> instance with <code>ESBMessaging.send</code></td><td>Reuse <code>abc-iflow-client</code> from Topic 7</td></tr>
+      </tbody>
+    </table>
+    <p>Role collection names can differ in newer setups created with the Integration Suite booster; check the role collections listed in your subaccount. Everything in this topic works in the BTP trial.</p>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="06-cpi-architecture-camel.html">Topic 6</a>: exchange, headers vs properties vs body.</li>
+      <li><a href="07-first-iflow.html">Topic 7</a>: HTTPS sender, deploy, token and curl call.</li>
+      <li><a href="08-monitoring-debugging.html">Topic 8</a>: MPL, attachments, custom header properties, trace.</li>
+      <li><a href="09-content-modifier.html">Topic 9</a>: Content Modifier, Allowed Header(s).</li>
+      <li>No previous programming is required; the crash course in Chapter 3 covers what you need. Java knowledge helps.</li>
+    </ul>
+
+    <h3>4. Sample files you will use</h3>
+    <ul>
+      <li><code>order-enrich.xml</code>: one order with three items (Chapter 4).</li>
+      <li><code>SetOrderHeaders.groovy</code>, <code>LogAttachment.groovy</code> (Chapter 4).</li>
+      <li><code>local/Message.groovy</code>, <code>local/MessageLogFactory.groovy</code>, <code>local/run.groovy</code>: the local test harness (Chapter 5).</li>
+    </ul>
+
+    <h3>5. Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Need</th></tr></thead>
+      <tbody>
+        <tr><td>Tenant with developer role</td><td>Design area opens and you can edit <code>ABC_Order_Integration</code></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Service key and token script from Topic 7</td><td>A token is returned by the curl call</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>JDK installed</td><td><code>java -version</code></td><td><span class="badge optional">Optional</span> (local testing)</td></tr>
+        <tr><td>Groovy installed</td><td><code>groovy --version</code></td><td><span class="badge optional">Optional</span> (local testing)</td></tr>
+        <tr><td>Editor with Groovy highlighting</td><td>Open a <code>.groovy</code> file and see colours</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Git repository for scripts</td><td><code>git status</code> in your scripts folder</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+
+    <h3>6. Install Groovy locally (two ways)</h3>
+    <div class="code"><div class="code-head"><span>Bash · SDKMAN on Linux, macOS, WSL or Git Bash</span></div><pre><code>curl -s "https://get.sdkman.io" | bash
+source "$HOME/.sdkman/bin/sdkman-init.sh"
+sdk list java            # pick an LTS build, for example a SapMachine or Temurin 21 identifier
+sdk install java &lt;identifier-from-the-list&gt;
+sdk list groovy          # pick the major version that matches your CPI runtime (Chapter 3)
+sdk install groovy &lt;version-from-the-list&gt;
+groovy --version         # prints the Groovy and JVM versions</code></pre></div>
+    <div class="code"><div class="code-head"><span>PowerShell · plain Windows with the zip from groovy-lang.org</span></div><pre><code># 1. Install a JDK (SapMachine or Temurin MSI) and check:
+java -version
+# 2. Download the Groovy "SDK bundle" or binary zip from groovy-lang.org/download.html
+# 3. Unzip to C:\tools\groovy-&lt;version&gt;
+# 4. Add C:\tools\groovy-&lt;version&gt;\bin to the PATH of your user, open a new terminal:
+groovy --version</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>A line similar to <code>Groovy Version: 4.0.x JVM: 21...</code>. If the command is not found, the <code>bin</code> folder is not on your PATH, or you did not open a new terminal.</div>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 What happens at runtime</h3>
+    <ol>
+      <li><strong>At deployment</strong> CPI packages the iFlow together with its scripts (and the scripts of referenced Script Collections) and compiles them. A syntax error therefore usually makes the deployment fail, while a runtime error (null value, bad number) fails only the message.</li>
+      <li><strong>When a message reaches the step</strong> CPI wraps the Camel exchange in a <code>Message</code> object, puts two variables into the script's binding (<code>message</code> is passed as parameter; <code>messageLogFactory</code> is available as a script variable) and calls the configured function, by default <code>processData</code>.</li>
+      <li><strong>Your code</strong> reads and changes body, headers, properties and attachments. Changes go directly into the exchange. Returning the message is required by the contract (<code>def Message processData(Message message)</code>).</li>
+      <li><strong>If your code throws an exception</strong> the step fails, Camel marks the exchange as failed, and the exception subprocess (Topic 14 and Topic 27) runs if one exists. Otherwise the MPL ends in status Failed and the sender gets an error (HTTP 500 for a synchronous HTTPS call).</li>
+      <li><strong>Next step</strong> sees the modified message. A header you set is readable as <code>${header.X}</code>, a property as <code>${property.X}</code>, the body as <code>${in.body}</code>.</li>
+    </ol>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Exchange arrives at Groovy step"] --> B["CPI wraps it in Message"]
+  B --> C["Binding: messageLogFactory"]
+  C --> D["Call processData with message"]
+  D --> E{"Exception thrown?"}
+  E -- "No" --> F["Changes stay in exchange"]
+  F --> G["Next step reads headers, properties, body"]
+  E -- "Yes" --> H["Exchange failed"]
+  H --> I{"Exception subprocess?"}
+  I -- "Yes" --> J["Exception subprocess runs"]
+  I -- "No" --> K["MPL Failed, caller gets error"]
+</pre>
+      <div class="diagram-caption">Figure: Lifecycle of one message through a Groovy Script step.</div>
+    </div>
+
+    <div class="callout s4"><span class="c-title">Groovy runtime versions</span>For many years CPI ran scripts on a Groovy 2.4 line. Newer releases add a Groovy 4 script runtime that you can choose per iFlow (the setting and its location may differ by release; check SAP Help for "Groovy" in the iFlow runtime configuration). The language is mostly the same, but some classes moved package: in Groovy 4, <code>XmlSlurper</code> and <code>XmlParser</code> must be imported from <code>groovy.xml</code>; in Groovy 2.4 they were found automatically in <code>groovy.util</code>, and <code>import groovy.xml.XmlSlurper</code> does not exist there. The safest way to know what your tenant runs: write <code>GroovySystem.version</code> into the MPL (lab step 21). Install the same major version locally. Neo tenants are legacy; everything here refers to Cloud Foundry.</div>
+
+    <h3>3.2 Groovy Script step: configuration reference</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Label of the shape in the model and in MPL step lists</td><td><code>Set Order Headers</code></td><td>Default names like "Groovy Script 1" make MPL errors hard to read</td></tr>
+        <tr><td>Processing</td><td><strong>Script File</strong></td><td>A <code>.groovy</code> resource of the iFlow, or a script from a referenced Script Collection</td><td>Which file runs</td><td><code>SetOrderHeaders.groovy</code></td><td>Renaming a file in Resources does not always update every step that points to it; re-assign if in doubt</td></tr>
+        <tr><td>Processing</td><td><strong>Script Function</strong></td><td>Name of a function in the file; empty means <code>processData</code></td><td>Lets one file contain several entry points</td><td><code>setHeaders</code></td><td>The function must take and return <code>Message</code>; a typo fails at runtime, not always at deploy</td></tr>
+        <tr><td>Shape icons</td><td><strong>Create</strong> / <strong>Assign</strong> (icon names may differ by release)</td><td>Create new script, or assign an existing resource or Script Collection script</td><td>Starts the editor or the picker</td><td>Assign → <code>ABC_Common_Scripts</code> → <code>LogAttachment.groovy</code></td><td>Scripts from a collection are read-only inside the iFlow; edit them in the collection</td></tr>
+        <tr><td>Palette</td><td>Script type</td><td>Groovy Script, JavaScript</td><td>Language of the step</td><td>Groovy Script</td><td>JavaScript exists but almost all community and SAP examples use Groovy</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 Script Collection artifact: settings</h3>
+    <table>
+      <thead><tr><th>Area</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Create dialog</td><td><strong>Name</strong></td><td>Free text</td><td>Display name in the package</td><td><code>ABC_Common_Scripts</code></td><td>Use the naming convention from the practice landscape</td></tr>
+        <tr><td>Create dialog</td><td><strong>ID</strong></td><td>Letters, digits, underscore, dot, hyphen</td><td>Technical ID used by references</td><td><code>ABC_Common_Scripts</code></td><td>Cannot be changed later</td></tr>
+        <tr><td>Create dialog</td><td><strong>Description</strong></td><td>Free text</td><td>Shown in the package list</td><td><code>Shared logging and helper scripts</code></td><td>List the scripts it contains; future you will thank you</td></tr>
+        <tr><td>Content</td><td>Scripts</td><td><code>.groovy</code>, <code>.gsh</code>, <code>.js</code> files</td><td>Reusable script files</td><td><code>LogAttachment.groovy</code></td><td>Each file still needs its entry function if used directly by a step</td></tr>
+        <tr><td>Content</td><td>Archives</td><td><code>.jar</code> files (upload)</td><td>Third-party or own Java libraries available to scripts that reference the collection</td><td>A small CSV library JAR</td><td>Check the license and SAP's guidance on allowed libraries; large JARs slow deployment</td></tr>
+        <tr><td>Lifecycle</td><td>Deploy</td><td>Deploy action</td><td>Makes the collection available at runtime</td><td>Deploy after each change</td><td>Referencing iFlows pick up a change only after the collection is redeployed (and, depending on release, the iFlow too: check SAP Help)</td></tr>
+        <tr><td>iFlow</td><td>References (Resources view)</td><td>Add → Script Collection</td><td>Makes the collection's scripts selectable in Groovy steps</td><td><code>ABC_Common_Scripts</code></td><td>The collection must be in the same package (references across packages are not supported in many releases; check SAP Help)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 The Message API (what you can call)</h3>
+    <table>
+      <thead><tr><th>Method</th><th>Returns</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>getBody()</code></td><td>Object</td><td>Body in whatever Java type it currently has (often a stream)</td><td><code>def raw = message.getBody()</code></td><td>Do not assume String; use the typed variant</td></tr>
+        <tr><td><code>getBody(String)</code></td><td>String</td><td>Body converted to text</td><td><code>def xml = message.getBody(String)</code></td><td>Loads the whole payload in memory; fine for KB, think twice for 50 MB (Topic 22)</td></tr>
+        <tr><td><code>getBody(java.io.Reader)</code>, <code>getBody(java.io.InputStream)</code>, <code>getBody(byte[])</code></td><td>Reader / InputStream / bytes</td><td>Typed access for streaming or binary content</td><td><code>def r = message.getBody(Reader)</code></td><td>Streaming details in Topic 22</td></tr>
+        <tr><td><code>setBody(Object)</code></td><td>void</td><td>Replaces the payload</td><td><code>message.setBody(json)</code></td><td>Set a String or byte[] unless you know what later steps accept</td></tr>
+        <tr><td><code>getHeaders()</code></td><td>Map of String to Object</td><td>All headers</td><td><code>message.getHeaders().each { k, v -&gt; ... }</code></td><td>Contains technical Camel headers too</td></tr>
+        <tr><td><code>getHeader(String, Class)</code></td><td>Value converted to the class</td><td>One header, typed</td><td><code>message.getHeader('Country', String)</code></td><td>Returns null if missing; prefer this over <code>getHeaders().get()</code> for type conversion</td></tr>
+        <tr><td><code>setHeader(String, Object)</code></td><td>void</td><td>Create or overwrite a header</td><td><code>message.setHeader('OrderID', id)</code></td><td>Headers may be sent to receivers; keep sensitive data in properties</td></tr>
+        <tr><td><code>setHeaders(Map)</code></td><td>void</td><td>Set several headers</td><td><code>message.setHeaders([A:'1', B:'2'])</code></td><td>Behaviour for existing headers (merge or replace) may vary; set one by one if in doubt</td></tr>
+        <tr><td><code>getProperties()</code></td><td>Map of String to Object</td><td>All exchange properties</td><td><code>message.getProperties().keySet()</code></td><td>Includes SAP internal properties such as <code>SAP_MessageProcessingLogID</code></td></tr>
+        <tr><td><code>getProperty(String)</code></td><td>Object</td><td>One property</td><td><code>message.getProperty('LogPayload')</code></td><td>Returns null if missing; no typed variant, convert yourself</td></tr>
+        <tr><td><code>setProperty(String, Object)</code></td><td>void</td><td>Create or overwrite a property</td><td><code>message.setProperty('OrderTotal', total)</code></td><td>Properties can hold any object (a List, a BigDecimal); headers should stay simple</td></tr>
+        <tr><td><code>setProperties(Map)</code></td><td>void</td><td>Set several properties</td><td><code>message.setProperties(map)</code></td><td>May replace existing ones depending on release; use with care</td></tr>
+        <tr><td><code>getAttachments()</code></td><td>Map of String to <code>javax.activation.DataHandler</code></td><td>Message attachments (SOAP, mail)</td><td><code>message.getAttachments().keySet()</code></td><td>Empty map for an HTTPS call with a plain body</td></tr>
+        <tr><td><code>setAttachments(Map)</code></td><td>void</td><td>Replace message attachments</td><td>see Chapter 5</td><td>Only receivers that support attachments (Mail, SOAP) send them</td></tr>
+        <tr><td><code>getBodySize()</code>, <code>getAttachmentsSize()</code></td><td>long</td><td>Sizes in bytes</td><td><code>message.getBodySize()</code></td><td>Handy for logging size instead of content</td></tr>
+      </tbody>
+    </table>
+    <p>The message log API (from <code>messageLogFactory.getMessageLog(message)</code>):</p>
+    <table>
+      <thead><tr><th>Method</th><th>What it does</th><th>Where you see it</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>setStringProperty(name, value)</code></td><td>Adds a name/value pair to the MPL</td><td>Monitor → message → Logs / properties area (label may differ by release)</td><td>Not searchable; use for context</td></tr>
+        <tr><td><code>addCustomHeaderProperty(name, value)</code></td><td>Adds a searchable business key</td><td>Monitor message list: Custom Header filter, and the message details</td><td>Repeated calls with the same name add several values</td></tr>
+        <tr><td><code>addAttachmentAsString(name, text, mimeType)</code></td><td>Stores a text document in the MPL</td><td>Monitor → message → Attachments</td><td>Counts towards tenant storage and stays as long as the MPL; no customer data in production</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 Groovy crash course for integration people</h3>
+    <p>You do not need to become a Java developer. These are the language features you will use in 95 percent of CPI scripts. Run every snippet locally with <code>groovy crash.groovy</code>.</p>
+    <div class="code"><div class="code-head"><span>Groovy · crash.groovy (part 1: variables and strings)</span></div><pre><code>// Variables: def lets Groovy infer the type, or you can declare one
+def company = 'ABC Manufacturing'        // String
+String plant = '1000'                     // explicitly typed
+int qty = 2                               // primitive int
+def price = 15000.00                      // decimal literals are BigDecimal in Groovy!
+println price.getClass().name             // java.math.BigDecimal
+
+// Strings: single quotes are plain, double quotes are GStrings
+def orderId = '4500000101'
+println 'Order ${orderId}'                // prints: Order ${orderId}   (no interpolation)
+println "Order ${orderId} for ${company}" // prints: Order 4500000101 for ABC Manufacturing
+println "Plant $plant"                    // short form for simple names
+
+// Multi-line strings: handy for building small XML or JSON
+def ack = """&lt;Ack&gt;
+  &lt;OrderID&gt;${orderId}&lt;/OrderID&gt;
+  &lt;Status&gt;RECEIVED&lt;/Status&gt;
+&lt;/Ack&gt;"""
+println ack
+
+// Useful String methods
+println '  4500000101 '.trim()            // remove spaces
+println '42'.padLeft(10, '0')             // 0000000042
+println 'FG100,RAW001'.split(',')[1]      // RAW001
+println 'IN'.toLowerCase()                // in
+println 'Steel Cabinet'.contains('Steel') // true
+println '20261202'.substring(0, 4)        // 2026
+println '2' as Integer                    // 2 (conversion)
+println '12.35' as BigDecimal             // 12.35
+println 'true'.toBoolean()                // true
+
+// == compares values (calls equals), not references as in Java
+println ('IN' == "IN")                    // true</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · crash.groovy (part 2: lists, maps, closures)</span></div><pre><code>// Lists
+def materials = ['FG100', 'RAW001', 'PACK01']
+materials &lt;&lt; 'NEW01'                      // append
+println materials.size()                  // 4
+println materials[0]                      // FG100
+println materials[-1]                     // NEW01 (last)
+
+// Maps (LinkedHashMap, keys are Strings by default, order preserved)
+def prices = [FG100: 15000.00, RAW001: 1249.99]
+prices.PACK01 = 12.35                     // add an entry
+println prices['FG100']                   // 15000.00
+println prices.RAW001                     // 1249.99
+println prices.get('NOPE')                // null
+prices.each { mat, p -&gt; println "$mat costs $p" }
+
+// Closures: blocks of code passed to methods; 'it' is the default parameter
+materials.each { println it }
+def lower   = materials.collect { it.toLowerCase() }          // transform every element
+def firstRaw = materials.find { it.startsWith('RAW') }        // first match or null
+def fiveLong = materials.findAll { it.length() == 5 }         // all matches
+def hasFg    = materials.any { it == 'FG100' }                // true
+def total    = prices.values().sum()                          // 16262.34
+def joined   = materials.join(';')                            // FG100;RAW001;PACK01;NEW01
+def byCountry = [[c:'IN', v:1], [c:'DE', v:2], [c:'IN', v:3]].groupBy { it.c }
+println byCountry.IN.size()                                   // 2
+
+// Your own closure
+def tax = { BigDecimal net, BigDecimal rate -&gt;
+    (net * rate).setScale(2, java.math.RoundingMode.HALF_UP)
+}
+println tax(3749.97, 0.18)                                    // 674.99</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · crash.groovy (part 3: nulls, truth, control flow)</span></div><pre><code>// Null-safe navigation ?. : returns null instead of throwing NullPointerException
+def customer = [name: 'XYZ Retail Ltd.', address: null]
+println customer.address?.city            // null, no exception
+
+// Elvis ?: : "use the left side if it is truthy, otherwise the right side"
+def city = customer.address?.city ?: 'UNKNOWN'
+println city                              // UNKNOWN
+
+// Groovy truth: null, '', 0, empty list and empty map are false
+def header = ''
+if (!header) { println 'header missing or empty' }
+
+// if / else, switch, loops
+def country = 'DE'
+switch (country) {
+    case 'IN': println 'GST'; break
+    case ['DE', 'FR']: println 'EU VAT'; break       // a list matches if it contains the value
+    default: println 'other'
+}
+for (i in 1..3) { print i }               // 123 (range)
+println()
+
+// Exceptions: throw to fail the message on purpose
+try {
+    throw new IllegalArgumentException('Quantity must be positive')
+} catch (IllegalArgumentException e) {
+    println "Caught: ${e.message}"
+}
+
+// Methods (functions) inside a script
+def String normalise(String s) { s?.trim()?.toUpperCase() }
+println normalise(' fg100 ')              // FG100</code></pre></div>
+    <table>
+      <thead><tr><th>Feature</th><th>Groovy</th><th>Java equivalent</th><th>Typical CPI use</th></tr></thead>
+      <tbody>
+        <tr><td>Type inference</td><td><code>def x = ...</code></td><td><code>var x = ...</code> (Java 10+)</td><td>Short scripts</td></tr>
+        <tr><td>GString</td><td><code>"ID ${id}"</code></td><td><code>"ID " + id</code></td><td>Building file names, small payloads, log texts</td></tr>
+        <tr><td>List literal</td><td><code>['a','b']</code></td><td><code>new ArrayList&lt;&gt;(...)</code></td><td>Allowed values, collected IDs</td></tr>
+        <tr><td>Map literal</td><td><code>[IN: 0.18]</code></td><td><code>new HashMap&lt;&gt;()</code> plus <code>put</code></td><td>Lookup tables, JSON building</td></tr>
+        <tr><td>Closure</td><td><code>{ it -&gt; ... }</code></td><td>Lambda</td><td>Loops over XML nodes</td></tr>
+        <tr><td>Null-safe</td><td><code>a?.b</code></td><td><code>a != null ? a.b : null</code></td><td>Optional fields</td></tr>
+        <tr><td>Elvis</td><td><code>x ?: 'default'</code></td><td><code>x != null ? x : "default"</code></td><td>Defaults for missing headers</td></tr>
+        <tr><td>Groovy truth</td><td><code>if (s)</code></td><td><code>if (s != null &amp;&amp; !s.isEmpty())</code></td><td>Mandatory field checks</td></tr>
+        <tr><td>Decimal literal</td><td><code>0.18</code> is BigDecimal</td><td><code>new BigDecimal("0.18")</code></td><td>Money</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">GString vs Camel Simple</span>Inside a Groovy script, <code>"${orderId}"</code> is evaluated by Groovy using a Groovy variable. <code>${header.OrderID}</code> in a Content Modifier is Camel Simple. Writing <code>"${header.OrderID}"</code> inside a script fails, because there is no Groovy variable called <code>header</code>. Use <code>message.getHeader('OrderID', String)</code>.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>You build the shared Script Collection first (because the iFlow references it), then the iFlow, then you simulate, deploy and call it.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  P["Partner"] -->|"POST abc order enrich v1"| S["Start"]
+  subgraph IP["Integration Process"]
+    S --> C1["CM: Set Context"]
+    C1 --> G1["Groovy: Set Order Headers"]
+    G1 --> G2["Groovy: Log Attachment from collection"]
+    G2 --> C2["CM: Build Reply"]
+    C2 --> E["End"]
+  end
+</pre>
+      <div class="diagram-caption">Figure: Lab iFlow ABC_Partner_to_CPI_OrderEnrich.</div>
+    </div>
+
+    <h3>Input payload</h3>
+    <div class="code"><div class="code-head"><span>XML · order-enrich.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Item&gt;
+      &lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;Quantity&gt;2&lt;/Quantity&gt;
+      &lt;Price&gt;15000.00&lt;/Price&gt;
+    &lt;/Item&gt;
+    &lt;Item&gt;
+      &lt;Material&gt;RAW001&lt;/Material&gt;
+      &lt;Quantity&gt;3&lt;/Quantity&gt;
+      &lt;Price&gt;1249.99&lt;/Price&gt;
+    &lt;/Item&gt;
+    &lt;Item&gt;
+      &lt;Material&gt;PACK01&lt;/Material&gt;
+      &lt;Quantity&gt;10&lt;/Quantity&gt;
+      &lt;Price&gt;12.35&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <p>Expected total: 2 x 15000.00 + 3 x 1249.99 + 10 x 12.35 = 30000.00 + 3749.97 + 123.50 = <strong>33873.47</strong>.</p>
+
+    <h3>Part A: Script Collection</h3>
+    <ol class="steps">
+      <li><strong>Open the package</strong> <span class="path">Integration Suite → Design → Integrations and APIs → ABC_Order_Integration</span>. Click <strong>Edit</strong> (top right).</li>
+      <li><strong>Add a Script Collection</strong> Open the <strong>Artifacts</strong> tab, then <span class="path">Add → Script Collection</span>. Keep <strong>Create</strong> selected.</li>
+      <li><strong>Name it</strong> <strong>Name</strong>: <code>ABC_Common_Scripts</code>. <strong>ID</strong>: keep the proposal <code>ABC_Common_Scripts</code>. <strong>Description</strong>: <code>Shared logging and helper scripts. LogAttachment.groovy: optional payload attachment and custom headers.</code> Click <strong>Add</strong> (or <strong>OK</strong>).</li>
+      <li><strong>Open it and add a script</strong> Click the new artifact, then <strong>Edit</strong>, then <span class="path">Create → Script</span> (or <strong>Add</strong> → Groovy Script; label may differ by release). Name: <code>LogAttachment.groovy</code>.</li>
+      <li><strong>Paste the code</strong> Replace the template with <code>LogAttachment.groovy</code> below. Click <strong>Save</strong>, then back in the collection <strong>Save</strong> again.</li>
+      <li><strong>Deploy the collection</strong> Click <strong>Deploy</strong> and confirm. Check <span class="path">Monitor → Integrations and APIs → Manage Integration Content</span>: <code>ABC_Common_Scripts</code> appears with status <strong>Started</strong> (or Deployed).</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>The package artifact list now shows <code>ABC_Common_Scripts</code> with type Script Collection next to your iFlows. Inside, one file <code>LogAttachment.groovy</code>.</div>
+
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/LogAttachment.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+/*
+ * Shared logging helper for ABC iFlows.
+ * Reads (all optional):
+ *   property LogPayload   'true' to attach the current body to the MPL (never in production)
+ *   property LogStepName  name of the attachment, default 'Payload'
+ *   header   OrderID      written as searchable custom header property
+ */
+def Message processData(Message message) {
+    def messageLog = messageLogFactory.getMessageLog(message)
+    if (messageLog == null) {
+        return message                       // no MPL available: never fail because of logging
+    }
+    try {
+        String orderId = message.getHeader('OrderID', String) ?: 'unknown'
+        messageLog.addCustomHeaderProperty('OrderID', orderId)
+        messageLog.setStringProperty('GroovyVersion', GroovySystem.version)
+        messageLog.setStringProperty('BodySizeBytes', String.valueOf(message.getBodySize()))
+
+        boolean logPayload = (message.getProperty('LogPayload') ?: 'false').toString().toBoolean()
+        if (logPayload) {
+            String stepName = (message.getProperty('LogStepName') ?: 'Payload').toString()
+            String body = message.getBody(String)
+            messageLog.addAttachmentAsString("${stepName} ${orderId}".toString(), body, 'text/plain')
+        }
+    } catch (Exception e) {
+        // A logging problem must not break the business message
+        messageLog.setStringProperty('LogAttachmentError', e.getClass().simpleName + ': ' + e.message)
+    }
+    return message
+}</code></pre></div>
+
+    <h3>Part B: The iFlow</h3>
+    <ol class="steps" start="7">
+      <li><strong>Create the iFlow</strong> Back in the package (still in Edit mode): <span class="path">Artifacts → Add → Integration Flow</span>. <strong>Name</strong>: <code>ABC_Partner_to_CPI_OrderEnrich</code>. <strong>ID</strong>: keep. <strong>Description</strong>: <code>Topic 21 lab: Groovy headers, total and logging</code>. Click <strong>Add</strong>, open the iFlow, click <strong>Edit</strong>.</li>
+      <li><strong>Sender channel</strong> Connect the Sender participant to Start, choose <strong>HTTPS</strong>. <strong>Address</strong>: <code>/abc/order/enrich/v1</code>. <strong>CSRF Protected</strong>: cleared (as in Topic 7). User Role: keep the default <code>ESBMessaging.send</code>.</li>
+      <li><strong>Reference the collection</strong> Click empty canvas, open the <strong>References</strong> tab (in some releases the Resources view of the iFlow). Click <span class="path">Add → Script Collection</span>, select <code>ABC_Common_Scripts</code>, OK.</li>
+      <li><strong>First Content Modifier</strong> From the palette add a <strong>Content Modifier</strong> after Start. Name: <code>Set Context</code>. <strong>Message Header</strong> tab: Create <code>SourceSystem</code> / Constant / <code>PARTNER_WEB</code>. <strong>Exchange Property</strong> tab: Create <code>LogPayload</code> / Constant / <code>true</code>; Create <code>LogStepName</code> / Constant / <code>InboundOrder</code>.</li>
+      <li><strong>Add the first Groovy step</strong> Palette: transformation group → Script → <strong>Groovy Script</strong>. Drop it after <code>Set Context</code>. Name: <code>Set Order Headers</code>.</li>
+      <li><strong>Create the script</strong> With the shape selected click <strong>Create</strong> (the new-script icon on the shape's context buttons). The editor opens with a template containing <code>processData</code>.</li>
+      <li><strong>Paste SetOrderHeaders.groovy</strong> Replace everything with the script below. Click <strong>OK</strong> (or <strong>Apply</strong>).</li>
+      <li><strong>Rename the resource</strong> On the canvas background open <strong>Resources</strong>, find <code>script1.groovy</code>, rename it to <code>SetOrderHeaders.groovy</code>. Then select the Groovy step and check <strong>Script File</strong> still points to it.</li>
+      <li><strong>Add the second Groovy step</strong> Drop another Groovy Script after <code>Set Order Headers</code>. Name: <code>Log Attachment</code>. Click <strong>Assign</strong> (the reuse icon), choose <span class="path">Reference → ABC_Common_Scripts → LogAttachment.groovy</span>, OK.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>Selecting <code>Log Attachment</code> shows <strong>Script File</strong> pointing to the collection script; opening it shows the code read-only. If the picker is empty, the collection is not referenced (step 9) or is in another package.</div>
+
+    <div class="code"><div class="code-head"><span>Groovy · SetOrderHeaders.groovy (iFlow resource)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import java.math.RoundingMode
+// Groovy 4 runtime: XmlSlurper is in groovy.xml. On the older 2.4 runtime delete this import line.
+import groovy.xml.XmlSlurper
+
+def Message processData(Message message) {
+    // 1. Read the body as text and fail early when it is empty
+    String body = message.getBody(String)
+    if (!body?.trim()) {
+        throw new IllegalArgumentException('Empty request body: an Orders XML is expected')
+    }
+
+    // 2. Parse and take the first order
+    def orders = new XmlSlurper().parseText(body)
+    def order = orders.Order[0]
+    String orderId = order.OrderID.text().trim()
+    if (!orderId) {
+        throw new IllegalArgumentException('OrderID is missing in the first Order')
+    }
+
+    // 3. Compute the exact order total with BigDecimal
+    BigDecimal total = BigDecimal.ZERO
+    order.Item.each { item -&gt;
+        BigDecimal qty   = new BigDecimal(item.Quantity.text().trim())
+        BigDecimal price = new BigDecimal(item.Price.text().trim())
+        total = total + qty * price
+    }
+    total = total.setScale(2, RoundingMode.HALF_UP)
+
+    // 4. Headers from the body
+    message.setHeader('OrderID',    orderId)
+    message.setHeader('Customer',   order.Customer.text().trim())
+    message.setHeader('Country',    order.Country.text().trim())
+    message.setHeader('ItemCount',  String.valueOf(order.Item.size()))
+    message.setHeader('OrderTotal', total.toPlainString())
+
+    // 5. Read a header set earlier by the Content Modifier
+    String source = message.getHeader('SourceSystem', String) ?: 'UNKNOWN'
+
+    // 6. Properties for internal use (never sent to receivers)
+    message.setProperty('SourceSystem', source)
+    message.setProperty('OrderTotalAmount', total)       // keep the BigDecimal object too
+    return message
+}</code></pre></div>
+
+    <ol class="steps" start="16">
+      <li><strong>Reply Content Modifier</strong> Add a Content Modifier after <code>Log Attachment</code>. Name: <code>Build Reply</code>. <strong>Message Header</strong>: Create <code>Content-Type</code> / Constant / <code>application/json</code>. <strong>Message Body</strong>: Type <strong>Expression</strong>, body below.</li>
+      <li><strong>Connect to End</strong> Make sure the sequence is Start, Set Context, Set Order Headers, Log Attachment, Build Reply, End. Click <strong>Save</strong>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Camel Simple · Build Reply body</span></div><pre><code>{
+  "orderId": "${header.OrderID}",
+  "customer": "${header.Customer}",
+  "country": "${header.Country}",
+  "itemCount": "${header.ItemCount}",
+  "orderTotal": "${header.OrderTotal}",
+  "source": "${property.SourceSystem}",
+  "messageId": "${property.SAP_MessageProcessingLogID}"
+}</code></pre></div>
+
+    <h3>Part C: Simulate before deploying</h3>
+    <ol class="steps" start="18">
+      <li><strong>Start simulation mode</strong> In the iFlow editor (Edit mode or after Save), use the <strong>Simulation</strong> option in the toolbar (label and icon may differ by release). Click the connection arrow after <strong>Start</strong> and choose to set the simulation start point; click the arrow before <strong>End</strong> and set the end point.</li>
+      <li><strong>Provide input</strong> On the start point open the simulation input. Body: paste <code>order-enrich.xml</code>. You can also add headers and properties here (leave empty, the Content Modifier sets them). Click <strong>Run Simulation</strong>.</li>
+      <li><strong>Inspect each step</strong> Envelope icons appear on the connections. Click the one after <code>Set Order Headers</code>: the Headers tab shows <code>OrderID = 4500000101</code>, <code>OrderTotal = 33873.47</code>, <code>ItemCount = 3</code>; the Properties tab shows <code>SourceSystem = PARTNER_WEB</code>.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>All steps green and the body after <code>Build Reply</code> equal to the JSON reply with an empty or simulated <code>messageId</code>. If a step is red, click it to read the exception. Simulation does not write a real MPL, so <code>Log Attachment</code> may skip logging (it handles a null log on purpose).</div>
+    <div class="callout info"><span class="c-title">Script editor simulation</span>Recent releases also offer a simulation directly inside the script editor: you enter a body, headers and properties and run only that script. Useful for quick checks of one script. Availability depends on release; check SAP Help for "Simulate Script".</div>
+
+    <h3>Part D: Deploy, call, monitor</h3>
+    <ol class="steps" start="21">
+      <li><strong>Deploy</strong> Click <strong>Deploy</strong>. Wait for <strong>Started</strong> in <span class="path">Monitor → Manage Integration Content</span>. Copy the endpoint: <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/enrich/v1</code>.</li>
+      <li><strong>Call it</strong> Fetch a token and post the file (curl below, or duplicate the Topic 7 Postman/Bruno request and change the URL).</li>
+      <li><strong>Check the reply</strong> HTTP 200 with the JSON below.</li>
+      <li><strong>Open the MPL</strong> <span class="path">Monitor → Monitor Message Processing</span>, filter artifact <code>ABC_Partner_to_CPI_OrderEnrich</code>. Open the newest message.</li>
+      <li><strong>Check custom header and attachment</strong> In the message details you see the custom header <code>OrderID = 4500000101</code>, properties <code>GroovyVersion</code> and <code>BodySizeBytes</code>, and under <strong>Attachments</strong> one entry <code>InboundOrder 4500000101</code> containing the original XML.</li>
+      <li><strong>Search by business key</strong> In the message list use the custom header filter (label may differ by release) with name <code>OrderID</code> and value <code>4500000101</code>. The message is found without knowing its Message ID.</li>
+      <li><strong>Note your Groovy version</strong> Write down the <code>GroovyVersion</code> value: it decides which imports you use and which version to install locally.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · call the iFlow</span></div><pre><code>source abc-dev.env      # TOKEN_URL, CLIENT_ID, CLIENT_SECRET from Topic 7
+export ENDPOINT='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/enrich/v1'
+
+TOKEN=$(curl -s -X POST "$TOKEN_URL" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)
+
+curl -i -X POST "$ENDPOINT" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" \
+  --data-binary @order-enrich.xml</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · expected reply</span></div><pre><code>{
+  "orderId": "4500000101",
+  "customer": "500000",
+  "country": "IN",
+  "itemCount": "3",
+  "orderTotal": "33873.47",
+  "source": "PARTNER_WEB",
+  "messageId": "AGc...(your MPL ID)"
+}</code></pre></div>
+    <div class="callout warn"><span class="c-title">Headers in the HTTP reply</span>Headers you set in the iFlow (<code>OrderID</code>, <code>OrderTotal</code> and so on) may also appear as HTTP headers in the reply to the caller (behaviour depends on the sender and release). That is another reason not to put anything confidential into headers. Delete them in a final Content Modifier if the caller must not see them.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 SetOrderHeaders.groovy line by line</h3>
+    <table>
+      <thead><tr><th>Line(s)</th><th>What it does</th><th>Why it is written this way</th></tr></thead>
+      <tbody>
+        <tr><td><code>import com.sap.gateway.ip.core.customdev.util.Message</code></td><td>Makes the CPI Message type known</td><td>Required for the typed signature <code>def Message processData(Message message)</code></td></tr>
+        <tr><td><code>import java.math.RoundingMode</code></td><td>Rounding constants</td><td>So you can write <code>RoundingMode.HALF_UP</code> instead of the full name</td></tr>
+        <tr><td><code>import groovy.xml.XmlSlurper</code></td><td>XML parser</td><td>Mandatory on Groovy 4, must be removed on 2.4 (Chapter 3 callout)</td></tr>
+        <tr><td><code>message.getBody(String)</code></td><td>Body as text</td><td>Typed conversion; <code>getBody()</code> may return a stream</td></tr>
+        <tr><td><code>if (!body?.trim())</code></td><td>Null or blank check</td><td>Groovy truth: null and empty string are false; <code>?.</code> avoids a NullPointerException</td></tr>
+        <tr><td><code>throw new IllegalArgumentException(...)</code></td><td>Fails the message on purpose</td><td>A clear text in the MPL beats a cryptic parser error later</td></tr>
+        <tr><td><code>new XmlSlurper().parseText(body)</code></td><td>Parses the XML; the result is the root element <code>Orders</code></td><td>GPath navigation: <code>orders.Order[0]</code> is the first Order child</td></tr>
+        <tr><td><code>order.OrderID.text().trim()</code></td><td>Text content of OrderID</td><td>A missing element gives an empty string, not null: always check</td></tr>
+        <tr><td><code>BigDecimal.ZERO</code> and <code>new BigDecimal(text)</code></td><td>Exact decimal arithmetic</td><td>Never use <code>toDouble()</code> for money; 0.1 + 0.2 is not 0.3 in double</td></tr>
+        <tr><td><code>order.Item.each { item -&gt; ... }</code></td><td>Loops over all Item nodes</td><td>Closure with a named parameter is clearer than <code>it</code> in nested code</td></tr>
+        <tr><td><code>setScale(2, RoundingMode.HALF_UP)</code></td><td>Two decimals, commercial rounding</td><td>Explicit scale makes the output predictable (<code>33873.47</code>, not <code>33873.4700</code>)</td></tr>
+        <tr><td><code>toPlainString()</code></td><td>Decimal as text without exponent</td><td><code>toString()</code> can produce <code>1E+3</code> style output for some values</td></tr>
+        <tr><td><code>String.valueOf(order.Item.size())</code></td><td>Header as String</td><td>Headers of simple String type are safest for adapters and Simple expressions</td></tr>
+        <tr><td><code>message.getHeader('SourceSystem', String) ?: 'UNKNOWN'</code></td><td>Reads the Content Modifier header with a default</td><td>Elvis protects against a missing header</td></tr>
+        <tr><td><code>message.setProperty('OrderTotalAmount', total)</code></td><td>Keeps the BigDecimal object</td><td>Later scripts can compute with it without parsing text again</td></tr>
+        <tr><td><code>return message</code></td><td>Hands the message back</td><td>Part of the contract; omit it and later steps may receive nothing useful</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 LogAttachment.groovy line by line</h3>
+    <table>
+      <thead><tr><th>Line(s)</th><th>What it does</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td><code>messageLogFactory.getMessageLog(message)</code></td><td>MPL handle</td><td><code>messageLogFactory</code> is injected by CPI; it is not imported</td></tr>
+        <tr><td><code>if (messageLog == null) return message</code></td><td>Exit when there is no log</td><td>Simulation and some contexts provide no log; logging must never fail a message</td></tr>
+        <tr><td><code>addCustomHeaderProperty('OrderID', orderId)</code></td><td>Searchable key</td><td>Support finds messages by business number</td></tr>
+        <tr><td><code>setStringProperty('GroovyVersion', GroovySystem.version)</code></td><td>Writes the runtime version</td><td>Tells you which Groovy line the iFlow runs on</td></tr>
+        <tr><td><code>(message.getProperty('LogPayload') ?: 'false').toString().toBoolean()</code></td><td>Reads the switch</td><td>Default false: payload logging must be opt-in</td></tr>
+        <tr><td><code>addAttachmentAsString(name, body, 'text/plain')</code></td><td>Stores the payload in the MPL</td><td>The name contains the order so several attachments can be told apart</td></tr>
+        <tr><td><code>"${stepName} ${orderId}".toString()</code></td><td>Converts the GString to a String</td><td>Java APIs expecting String accept a GString in most cases, but explicit conversion avoids surprises</td></tr>
+        <tr><td><code>catch (Exception e)</code></td><td>Records the logging problem</td><td>The business message continues</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Variation 1: the same logic with JSON input</h3>
+    <p>Many partners send JSON. <code>JsonSlurper</code> (package <code>groovy.json</code>, the same in Groovy 2.4 and 4) turns it into maps and lists. Decimal numbers arrive as <code>BigDecimal</code>.</p>
+    <div class="code"><div class="code-head"><span>JSON · order-enrich.json</span></div><pre><code>{
+  "orderId": "4500000101",
+  "customer": "500000",
+  "country": "IN",
+  "items": [
+    { "material": "FG100",  "quantity": 2,  "price": 15000.00 },
+    { "material": "RAW001", "quantity": 3,  "price": 1249.99 },
+    { "material": "PACK01", "quantity": 10, "price": 12.35 }
+  ]
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · SetOrderHeadersJson.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonSlurper
+import java.math.RoundingMode
+
+def Message processData(Message message) {
+    def order = new JsonSlurper().parseText(message.getBody(String))
+    if (!order.orderId) {
+        throw new IllegalArgumentException('orderId is missing')
+    }
+    BigDecimal total = order.items.sum(BigDecimal.ZERO) { it -&gt;
+        (it.quantity as BigDecimal) * (it.price as BigDecimal)
+    }
+    message.setHeader('OrderID', order.orderId as String)
+    message.setHeader('Country', order.country as String)
+    message.setHeader('ItemCount', String.valueOf(order.items.size()))
+    message.setHeader('OrderTotal', total.setScale(2, RoundingMode.HALF_UP).toPlainString())
+    return message
+}</code></pre></div>
+    <p>Notes: <code>sum(initialValue) { closure }</code> adds the closure results starting from zero; <code>as BigDecimal</code> also handles integers. Result header <code>OrderTotal = 33873.47</code>. Test with <code>-H "Content-Type: application/json" --data-binary @order-enrich.json</code>.</p>
+
+    <h3>Variation 2: reading query parameters and caller headers</h3>
+    <p>Headers from the caller reach the script only if they are listed in the iFlow's <strong>Allowed Header(s)</strong> (Runtime Configuration, <a href="09-content-modifier.html">Topic 9</a>). The query string of an HTTPS call arrives in the header <code>CamelHttpQuery</code>.</p>
+    <div class="code"><div class="code-head"><span>Groovy · ReadQueryAndHeaders.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    // GET .../http/abc/order/enrich/v1?orderId=4500000103&amp;lang=EN
+    String query = message.getHeader('CamelHttpQuery', String) ?: ''
+    Map params = [:]
+    query.split('&amp;').findAll { it }.each { pair -&gt;
+        def parts = pair.split('=', 2)
+        String key = URLDecoder.decode(parts[0], 'UTF-8')
+        String val = parts.length &gt; 1 ? URLDecoder.decode(parts[1], 'UTF-8') : ''
+        params[key] = val
+    }
+    message.setProperty('QueryOrderID', params.orderId ?: '')
+    message.setProperty('Language', params.lang ?: 'EN')
+
+    // Header sent by the caller; requires Allowed Header(s): X-Partner-Ref
+    message.setProperty('PartnerRef', message.getHeader('X-Partner-Ref', String) ?: 'none')
+    return message
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · test variation 2</span></div><pre><code>curl -i "$ENDPOINT?orderId=4500000103&amp;lang=DE" \
+  -H "Authorization: Bearer $TOKEN" -H "X-Partner-Ref: WEB-7781"</code></pre></div>
+    <p>In the shell you type a plain <code>&amp;</code> (this page escapes it for HTML). With the reply body built from properties, expect <code>QueryOrderID = 4500000103</code>, <code>Language = DE</code>, <code>PartnerRef = WEB-7781</code>.</p>
+
+    <h3>Variation 3: dump all headers and properties safely (development helper)</h3>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/DumpContext.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    def log = messageLogFactory.getMessageLog(message)
+    if (log == null) return message
+    def secret = ['authorization', 'cookie', 'set-cookie', 'x-csrf-token', 'password']
+    def sb = new StringBuilder()
+    sb &lt;&lt; '--- Headers\n'
+    message.getHeaders().sort().each { k, v -&gt;
+        String shown = secret.any { k.toLowerCase().contains(it) } ? '***masked***' : String.valueOf(v)
+        sb &lt;&lt; "${k} = ${shown.take(200)}\n"
+    }
+    sb &lt;&lt; '--- Properties\n'
+    message.getProperties().sort().each { k, v -&gt;
+        String shown = secret.any { k.toLowerCase().contains(it) } ? '***masked***' : String.valueOf(v)
+        sb &lt;&lt; "${k} = ${shown.take(200)}\n"
+    }
+    log.addAttachmentAsString('Context dump', sb.toString(), 'text/plain')
+    return message
+}</code></pre></div>
+    <p><code>sort()</code> on a map sorts by key, <code>take(200)</code> shortens long values (for example a stored payload in a property), and the mask list keeps tokens out of the log. Use it during development; remove the step before production or guard it with the <code>LogPayload</code> property.</p>
+
+    <h3>Variation 4: message attachments</h3>
+    <p>Mail and SOAP senders can deliver attachments next to the body. Read them through <code>getAttachments()</code>, a map from name to <code>javax.activation.DataHandler</code>.</p>
+    <div class="code"><div class="code-head"><span>Groovy · LogMessageAttachments.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import javax.activation.DataHandler
+
+def Message processData(Message message) {
+    def log = messageLogFactory.getMessageLog(message)
+    Map&lt;String, DataHandler&gt; atts = message.getAttachments()
+    message.setProperty('AttachmentCount', atts.size())
+    atts.each { String name, DataHandler dh -&gt;
+        String type = dh.getContentType() ?: 'application/octet-stream'
+        if (type.startsWith('text/') || type.contains('xml') || type.contains('csv')) {
+            String text = dh.getInputStream().getText('UTF-8')
+            log?.addAttachmentAsString("Received attachment ${name}".toString(), text, 'text/plain')
+        } else {
+            log?.setStringProperty("Attachment ${name}".toString(), type)   // binary: log only the type
+        }
+    }
+    return message
+}</code></pre></div>
+    <p>To <strong>add</strong> an attachment (for example a CSV for a Mail receiver), community examples use a <code>DataHandler</code> over a <code>ByteArrayDataSource</code>. Whether <code>javax.mail.util.ByteArrayDataSource</code> is on the classpath of your runtime can depend on the release; test it in simulation first. On a laptop with JDK 11 or newer, <code>javax.activation</code> and <code>javax.mail</code> are not part of the JDK, so the local harness cannot compile these two scripts unless you add the matching JARs to the classpath; test them in CPI simulation instead.</p>
+    <div class="code"><div class="code-head"><span>Groovy · AddCsvAttachment.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import javax.activation.DataHandler
+import javax.mail.util.ByteArrayDataSource
+
+def Message processData(Message message) {
+    String csv = 'OrderID;Total\n' + message.getHeader('OrderID', String) + ';' +
+                 message.getHeader('OrderTotal', String) + '\n'
+    def ds = new ByteArrayDataSource(csv.getBytes('UTF-8'), 'text/csv')
+    def atts = message.getAttachments()
+    atts.put('order-summary.csv', new DataHandler(ds))
+    message.setAttachments(atts)
+    return message
+}</code></pre></div>
+
+    <h3>Variation 5: local development with the Groovy CLI and a mock Message</h3>
+    <p>On your laptop there is no CPI runtime, so the import <code>com.sap.gateway.ip.core.customdev.util.Message</code> fails. The trick: write your own small class with exactly that package and name. Your CPI script then runs unchanged. Groovy compiles <code>.groovy</code> source files it finds on the classpath, so no build tool is needed.</p>
+    <div class="code"><div class="code-head"><span>Text · folder layout</span></div><pre><code>abc-scripts/
+  SetOrderHeaders.groovy                 (the exact CPI script)
+  LogAttachment.groovy
+  order-enrich.xml
+  local/
+    run.groovy                           (runner)
+    MockMessageLog.groovy
+    MockMessageLogFactory.groovy
+    com/sap/gateway/ip/core/customdev/util/Message.groovy   (mock)</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · local/com/sap/gateway/ip/core/customdev/util/Message.groovy</span></div><pre><code>package com.sap.gateway.ip.core.customdev.util
+
+/*
+ * Local stand-in for the CPI Message. Only for testing on a laptop.
+ * Note: getProperty(String) and setProperty(String, Object) override Groovy's
+ * dynamic property access, so always call methods (getHeaders(), setBody(...))
+ * on this class, never property syntax like msg.headers.
+ */
+class Message {
+    private Object body
+    private Map&lt;String, Object&gt; headers = new LinkedHashMap&lt;&gt;()
+    private Map&lt;String, Object&gt; properties = new LinkedHashMap&lt;&gt;()
+    private Map&lt;String, Object&gt; attachments = new LinkedHashMap&lt;&gt;()
+
+    Object getBody() { return body }
+
+    Object getBody(Class type) {
+        if (body == null) return null
+        String text = (body instanceof byte[]) ? new String((byte[]) body, 'UTF-8') : body.toString()
+        if (type == String) return text
+        if (type == Reader) return new StringReader(text)
+        if (type == InputStream) return new ByteArrayInputStream(text.getBytes('UTF-8'))
+        if (type == byte[]) return text.getBytes('UTF-8')
+        return body
+    }
+
+    void setBody(Object b) { body = b }
+
+    Map&lt;String, Object&gt; getHeaders() { return headers }
+    Object getHeader(String name, Class type) {
+        Object v = headers.get(name)
+        return v == null ? null : v.asType(type)
+    }
+    void setHeader(String name, Object value) { headers.put(name, value) }
+    void setHeaders(Map&lt;String, Object&gt; m) { headers.putAll(m) }
+
+    Map&lt;String, Object&gt; getProperties() { return properties }
+    Object getProperty(String name) { return properties.get(name) }
+    void setProperty(String name, Object value) { properties.put(name, value) }
+    void setProperties(Map&lt;String, Object&gt; m) { properties.putAll(m) }
+
+    Map&lt;String, Object&gt; getAttachments() { return attachments }
+    void setAttachments(Map&lt;String, Object&gt; m) { attachments = m }
+
+    long getBodySize() { return body == null ? 0 : getBody(String).getBytes('UTF-8').length }
+    long getAttachmentsSize() { return 0 }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · local/MockMessageLog.groovy</span></div><pre><code>class MockMessageLog {
+    void setStringProperty(String name, String value) {
+        println "MPL property : ${name} = ${value}"
+    }
+    void addCustomHeaderProperty(String name, String value) {
+        println "MPL custom   : ${name} = ${value}"
+    }
+    void addAttachmentAsString(String name, String text, String type) {
+        println "MPL attach   : ${name} (${type}, ${text == null ? 0 : text.length()} chars)"
+    }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · local/MockMessageLogFactory.groovy</span></div><pre><code>class MockMessageLogFactory {
+    MockMessageLog getMessageLog(Object message) {
+        return new MockMessageLog()
+    }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · local/run.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+// usage: groovy -cp . run.groovy &lt;input-file&gt; &lt;script1.groovy&gt; [script2.groovy ...]
+if (args.length &lt; 2) {
+    println 'usage: groovy -cp . run.groovy &lt;input-file&gt; &lt;script1.groovy&gt; [script2.groovy ...]'
+    return
+}
+def input = new File(args[0])
+
+def message = new Message()
+message.setBody(input.getText('UTF-8'))
+// Simulate what earlier steps (Content Modifier "Set Context") would have set
+message.setHeader('SourceSystem', 'PARTNER_WEB')
+message.setProperty('LogPayload', 'true')
+message.setProperty('LogStepName', 'InboundOrder')
+
+def binding = new Binding()
+binding.setVariable('messageLogFactory', new MockMessageLogFactory())
+def shell = new GroovyShell(this.class.classLoader, binding)
+
+// Run the scripts in the same order as the iFlow steps
+args.drop(1).each { path -&gt;
+    println "=== ${path}"
+    def script = shell.parse(new File(path))
+    script.invokeMethod('processData', message)
+}
+
+println '--- headers'
+message.getHeaders().each { k, v -&gt; println "${k} = ${v}" }
+println '--- properties'
+message.getProperties().each { k, v -&gt; println "${k} = ${v}" }</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · run it</span></div><pre><code>cd abc-scripts/local
+groovy -cp . run.groovy ../order-enrich.xml ../SetOrderHeaders.groovy ../LogAttachment.groovy</code></pre></div>
+    <p><code>-cp .</code> puts the <code>local</code> folder on the classpath so Groovy finds and compiles the mock <code>Message</code> source. If your launcher ignores it, run <code>java -cp "&lt;groovy-jars&gt;;." groovy.ui.GroovyMain run.groovy ...</code> (use <code>:</code> instead of <code>;</code> on Linux and macOS) or set the <code>CLASSPATH</code> variable to the <code>local</code> folder.</p>
+    <div class="code"><div class="code-head"><span>Text · expected output</span></div><pre><code>=== ../SetOrderHeaders.groovy
+=== ../LogAttachment.groovy
+MPL custom   : OrderID = 4500000101
+MPL property : GroovyVersion = 4.0.x
+MPL property : BodySizeBytes = 5xx
+MPL attach   : InboundOrder 4500000101 (text/plain, 5xx chars)
+--- headers
+SourceSystem = PARTNER_WEB
+OrderID = 4500000101
+Customer = 500000
+Country = IN
+ItemCount = 3
+OrderTotal = 33873.47
+--- properties
+LogPayload = true
+LogStepName = InboundOrder
+SourceSystem = PARTNER_WEB
+OrderTotalAmount = 33873.47</code></pre></div>
+    <p>The exact Groovy version and byte count depend on your installation and file. Change a quantity to <code>abc</code> in the XML and run again: you see a <code>NumberFormatException</code> on your laptop instead of a failed message in production.</p>
+    <div class="callout tip"><span class="c-title">Match the runtime</span>If your MPL showed a 2.4 Groovy version, either install a 2.4 Groovy locally with SDKMAN, or keep using Groovy 4 locally and remember the <code>XmlSlurper</code> import difference. Unit tests with Spock and Gradle are covered in <a href="22-groovy-advanced.html">Topic 22</a>.</div>
+
+    <h3>Variation 6: IntelliJ IDEA or VSCodium project</h3>
+    <ol>
+      <li><strong>IntelliJ IDEA</strong>: <span class="path">File → New → Project → Groovy</span> (or open the folder), point the Groovy library to your local installation, mark <code>local</code> as a source root. Right-click <code>run.groovy</code> → Run, add program arguments <code>../order-enrich.xml ../SetOrderHeaders.groovy</code>, working directory <code>local</code>. Set breakpoints inside your CPI script and debug step by step.</li>
+      <li><strong>VSCodium / VS Code</strong>: open the <code>abc-scripts</code> folder, install a Groovy syntax extension, and add a task or simply use the integrated terminal with the same <code>groovy -cp . run.groovy ...</code> command.</li>
+      <li><strong>Git</strong>: commit <code>abc-scripts</code> with the iFlow name in the path (<code>ABC_Partner_to_CPI_OrderEnrich/SetOrderHeaders.groovy</code>) so reviewers see diffs, something the CPI editor does not offer.</li>
+    </ol>
+
+    <h3>Variation 7: several entry functions in one file</h3>
+    <div class="code"><div class="code-head"><span>Groovy · OrderHelpers.groovy (Script Function = setHeaders or cleanHeaders)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message setHeaders(Message message) {
+    message.setHeader('SAP_ApplicationID', message.getHeader('OrderID', String))
+    return message
+}
+
+def Message cleanHeaders(Message message) {
+    ['OrderTotal', 'Customer', 'ItemCount'].each { message.getHeaders().remove(it) }
+    return message
+}</code></pre></div>
+    <p>Two Groovy steps can point to the same file with <strong>Script Function</strong> <code>setHeaders</code> and <code>cleanHeaders</code>. Removing entries from <code>getHeaders()</code> works because it returns the live header map in common runtime versions; a Content Modifier with Action Delete is the documented, no-code way.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>S/4HANA <code>S4D</code> sends sales orders to CPI; iFlow <code>ABC_S4_to_SFTP_SalesOrder</code> writes them to the warehouse partner's SFTP folder <code>/inbound/orders</code>. The warehouse requires file names <code>ABC_SO_&lt;Country&gt;_&lt;OrderID&gt;_&lt;yyyyMMddHHmmss&gt;.xml</code> in Indian time, refuses files without a customer, and the support team needs searchable order numbers. Payloads may be logged in DEV and QA but never in PROD.</p>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant S4 as S4D client 100
+  participant CPI as CPI ABC_S4_to_SFTP_SalesOrder
+  participant SC as Script Collection ABC_Common_Scripts
+  participant WH as Warehouse SFTP
+  S4->>CPI: Sales order XML
+  CPI->>CPI: Content Modifier sets LogPayload from externalized parameter
+  CPI->>CPI: Groovy BuildFileName validates and sets CamelFileName
+  CPI->>SC: LogAttachment shared script
+  SC-->>CPI: custom header OrderID, optional attachment
+  CPI->>WH: SFTP put ABC_SO_IN_4500000101_20261202143005.xml
+</pre>
+      <div class="diagram-caption">Figure: The production iFlow uses one local script for business rules and the shared logging script.</div>
+    </div>
+
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>File name logic</td><td>Groovy, not Simple</td><td>Needs country validation, a fixed time zone and mandatory checks in one place</td></tr>
+        <tr><td>Logging switch</td><td>Content Modifier property <code>LogPayload</code> = Constant <code>{{LogPayload}}</code> (externalized)</td><td>Configured per tenant after transport: <code>true</code> in DEV/QA, <code>false</code> in PROD, no code change</td></tr>
+        <tr><td>Logging code</td><td>Shared <code>LogAttachment.groovy</code></td><td>One fix applies to all 30 iFlows that reference the collection</td></tr>
+        <tr><td>Business keys</td><td>Custom header <code>OrderID</code> plus <code>SAP_ApplicationID</code></td><td>Search in Monitor without payload access</td></tr>
+        <tr><td>Error handling</td><td>Throw <code>IllegalArgumentException</code>; exception subprocess sends alert mail (Topic 27)</td><td>Bad data must stop before reaching the partner</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build summary</h3>
+    <div class="code"><div class="code-head"><span>Groovy · BuildFileName.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.xml.XmlSlurper          // remove on the Groovy 2.4 runtime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
+def Message processData(Message message) {
+    def order = new XmlSlurper().parseText(message.getBody(String)).Order[0]
+    String orderId  = order.OrderID.text().trim()
+    String customer = order.Customer.text().trim()
+    String country  = order.Country.text().trim().toUpperCase()
+
+    def missing = []
+    if (!orderId)  missing &lt;&lt; 'OrderID'
+    if (!customer) missing &lt;&lt; 'Customer'
+    if (!(country in ['IN', 'NZ', 'US', 'DE'])) missing &lt;&lt; "Country(${country})"
+    if (missing) {
+        throw new IllegalArgumentException("Order ${orderId ?: '?'} rejected, invalid: ${missing.join(', ')}")
+    }
+
+    String stamp = ZonedDateTime.now(ZoneId.of('Asia/Kolkata'))
+                                .format(DateTimeFormatter.ofPattern('yyyyMMddHHmmss'))
+    message.setHeader('CamelFileName', "ABC_SO_${country}_${orderId}_${stamp}.xml".toString())
+    message.setHeader('SAP_ApplicationID', orderId)
+    message.setHeader('OrderID', orderId)
+    return message
+}</code></pre></div>
+
+    <h3>Test data in, result out</h3>
+    <table>
+      <thead><tr><th>Input</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td>Order 4500000101, customer 500000, IN, at 14:30:05 IST on 2 Dec 2026</td><td>File <code>ABC_SO_IN_4500000101_20261202143005.xml</code> in <code>/inbound/orders</code></td></tr>
+        <tr><td>Order 4500000102, customer empty, DE</td><td>MPL Failed: <code>Order 4500000102 rejected, invalid: Customer</code>; alert mail; no file</td></tr>
+        <tr><td>Order 4500000103, customer 500000, FR</td><td>MPL Failed: <code>... invalid: Country(FR)</code></td></tr>
+      </tbody>
+    </table>
+
+    <h3>Monitoring in production</h3>
+    <ul>
+      <li>Support searches by custom header <code>OrderID</code>; the file name is visible in the SFTP adapter step of the MPL.</li>
+      <li>In PROD, <code>LogPayload</code> is <code>false</code>: the MPL holds keys and sizes, never the customer payload.</li>
+      <li>When deep analysis is needed, a support lead temporarily sets the log level to Trace (Topic 8), which expires automatically.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>Three levels of testing</h3>
+    <ol>
+      <li><strong>Local</strong> with the Groovy CLI harness (Chapter 5): seconds per run, any number of edge cases, debugger available.</li>
+      <li><strong>Simulation</strong> in the iFlow editor: real CPI runtime libraries, no deployment, no MPL.</li>
+      <li><strong>Deployed</strong> with Postman/Bruno/curl: real adapters, authentication, MPL, attachments, trace.</li>
+    </ol>
+
+    <h3>Request details</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Method</td><td>POST</td></tr>
+        <tr><td>URL pattern</td><td><code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/enrich/v1</code></td></tr>
+        <tr><td>Headers</td><td><code>Authorization: Bearer &lt;token&gt;</code>, <code>Content-Type: application/xml</code></td></tr>
+        <tr><td>Auth</td><td>OAuth2 client credentials from the <code>abc-iflow-client</code> service key (or basic authentication with clientid/clientsecret, Topic 7)</td></tr>
+        <tr><td>Body</td><td><code>order-enrich.xml</code> or a test variant</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>#</th><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Happy path</td><td><code>order-enrich.xml</code></td><td>200, orderTotal 33873.47, itemCount 3</td><td>Reply JSON; MPL Completed; custom header OrderID</td></tr>
+        <tr><td>2</td><td>Empty body</td><td><code>--data-binary ""</code></td><td>500; MPL Failed with "Empty request body..."</td><td>MPL error details of step Set Order Headers</td></tr>
+        <tr><td>3</td><td>Missing OrderID</td><td>Order without OrderID element</td><td>500; "OrderID is missing in the first Order"</td><td>MPL error details</td></tr>
+        <tr><td>4</td><td>Non-numeric quantity</td><td><code>&lt;Quantity&gt;two&lt;/Quantity&gt;</code></td><td>500; NumberFormatException in the error details</td><td>MPL error details; fix by validating (Topic 23)</td></tr>
+        <tr><td>5</td><td>Logging switched off</td><td>Set <code>LogPayload</code> to <code>false</code>, redeploy</td><td>200; no attachment, custom header still present</td><td>MPL Attachments empty</td></tr>
+        <tr><td>6</td><td>Header from Content Modifier missing</td><td>Delete the SourceSystem row, redeploy</td><td>200; <code>"source": "UNKNOWN"</code></td><td>Reply JSON</td></tr>
+        <tr><td>7</td><td>JSON sent to XML script</td><td><code>order-enrich.json</code></td><td>500; XML parse error (content not allowed in prolog or similar)</td><td>MPL error details</td></tr>
+        <tr><td>8</td><td>Many items</td><td>Order with 500 items</td><td>200; total equals the sum computed in a spreadsheet</td><td>Compare with LibreOffice Calc</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · negative tests 2 and 4</span></div><pre><code># 2: empty body
+curl -s -o /dev/null -w "%{http_code}\n" -X POST "$ENDPOINT" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" --data-binary ""
+
+# 4: non-numeric quantity
+sed 's#&lt;Quantity&gt;2&lt;/Quantity&gt;#&lt;Quantity&gt;two&lt;/Quantity&gt;#' order-enrich.xml &gt; order-bad-qty.xml
+curl -s -X POST "$ENDPOINT" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" --data-binary @order-bad-qty.xml</code></pre></div>
+
+    <h3>What to check in Monitor</h3>
+    <ul>
+      <li><strong>Status</strong>: Completed or Failed; failed messages show the step name, so good step names matter.</li>
+      <li><strong>Error details</strong>: the exception class and your message text (for scripts, often with the script file name and line number).</li>
+      <li><strong>Custom headers</strong>: <code>OrderID</code> visible on the message.</li>
+      <li><strong>Attachments</strong>: <code>InboundOrder 4500000101</code> when <code>LogPayload = true</code>.</li>
+      <li><strong>Trace</strong>: set the log level to Trace for the iFlow (Topic 8) and inspect headers and properties after each Groovy step; trace expires automatically.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+    <p>Exact error texts can vary by runtime version. The Groovy texts below are standard Groovy messages; CPI wraps them in its own error details.</p>
+
+    <h4>Problem 1: Null value</h4>
+    <table>
+      <thead><tr><th>Symptom / error text</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td><code>Cannot invoke method trim() on null object</code></td><td>MPL error details of the Groovy step</td><td>A header or property did not exist, <code>getHeader</code> returned null</td><td>Use <code>?.</code> and <code>?:</code> defaults, or validate and throw a clear message</td><td>Local test with missing values (Chapter 5)</td></tr></tbody>
+    </table>
+
+    <h4>Problem 2: Variable not defined</h4>
+    <table>
+      <thead><tr><th>Symptom / error text</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td><code>No such property: header for class: Script1</code> (class name varies)</td><td>MPL error details</td><td>Camel Simple syntax (<code>${header.X}</code>) used inside a GString, or a typo in a variable name</td><td>Use <code>message.getHeader('X', String)</code>; correct the name</td><td>Run locally; use an IDE that highlights unknown names</td></tr></tbody>
+    </table>
+
+    <h4>Problem 3: Class not found at deployment</h4>
+    <table>
+      <thead><tr><th>Symptom / error text</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td><code>unable to resolve class XmlSlurper</code> or <code>unable to resolve class groovy.xml.XmlSlurper</code></td><td>Deployment status Error in Manage Integration Content</td><td>Import does not match the Groovy runtime version (missing on 4, invalid on 2.4)</td><td>Add or remove <code>import groovy.xml.XmlSlurper</code>; check <code>GroovyVersion</code></td><td>Team rule: write down the runtime version per iFlow</td></tr></tbody>
+    </table>
+
+    <h4>Problem 4: Shared script not found or old version runs</h4>
+    <table>
+      <thead><tr><th>Symptom / error text</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Deployment error mentioning the referenced script, or a fix in the collection has no effect</td><td>Deployment status; behaviour unchanged in MPL</td><td>Script Collection not deployed, not referenced, or the iFlow still uses the previously deployed state</td><td>Deploy <code>ABC_Common_Scripts</code>; check References; redeploy the iFlow if the change is not picked up</td><td>Deployment checklist: collection first, then iFlows; transport both together</td></tr></tbody>
+    </table>
+
+    <h4>Problem 5: Number conversion</h4>
+    <table>
+      <thead><tr><th>Symptom / error text</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td><code>java.lang.NumberFormatException</code></td><td>MPL error details</td><td>Quantity or price is empty, has a comma decimal (<code>12,35</code>) or text</td><td>Validate and normalise (<code>replace(',', '.')</code> only if the partner contract says so)</td><td>XML Validator with XSD (Topic 23) before the script</td></tr></tbody>
+    </table>
+
+    <h4>Problem 6: Header set in script not seen by the receiver</h4>
+    <table>
+      <thead><tr><th>Symptom / error text</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Receiver says header missing; trace shows the header in CPI</td><td>Receiver logs; trace</td><td>The receiver adapter sends only configured headers (HTTP receiver request headers setting), or a later step overwrote it</td><td>Configure the adapter's header list; check later Content Modifiers</td><td>Know which adapters forward which headers (Topic 28)</td></tr></tbody>
+    </table>
+
+    <h4>Problem 7: Monitoring storage fills up, data protection finding</h4>
+    <table>
+      <thead><tr><th>Symptom / error text</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Tenant storage warnings, slow Monitor, auditor finds customer data in MPL attachments</td><td>Monitor, tenant health, audit</td><td>Scripts attach every payload in production</td><td>Switch <code>LogPayload</code> off via externalized parameter; redeploy</td><td>Opt-in logging only; review rule "no payload logging in prod"</td></tr></tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Groovy step problem"] --> B{"Deployment failed?"}
+  B -- "Yes" --> C["Syntax or import error: check Groovy version and imports"]
+  B -- "No" --> D{"Message failed in script step?"}
+  D -- "Yes" --> E{"Null or NumberFormat in details?"}
+  E -- "Yes" --> F["Add validation and defaults"]
+  E -- "No" --> G["Run locally with same payload"]
+  D -- "No" --> H{"Wrong value downstream?"}
+  H -- "Yes" --> I["Trace: compare headers after each step"]
+  H -- "No" --> J{"Shared script behaves old?"}
+  J -- "Yes" --> K["Redeploy collection then iFlow"]
+  J -- "No" --> L["Check adapter header forwarding"]
+</pre>
+      <div class="diagram-caption">Figure: Decision tree for Groovy step problems.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <h3>What tutorials skip</h3>
+    <ul>
+      <li><strong>Scripts are stateless per message.</strong> Do not keep counters or caches in static fields or script-level variables expecting them to survive; CPI runs on several worker nodes and restarts them. Use data stores or variables (Topic 24).</li>
+      <li><strong>Memory.</strong> <code>getBody(String)</code> creates a full copy of the payload as text, <code>XmlSlurper</code> builds a tree on top of it. Three such scripts on a 40 MB payload can mean several hundred MB of heap for one message. Read once, pass results in properties, or stream (Topic 22).</li>
+      <li><strong><code>println</code> is useless in CPI.</strong> Output does not reach anything you can see in Monitor. Use <code>messageLog.setStringProperty</code>.</li>
+      <li><strong>Never swallow business errors.</strong> <code>catch (Exception e) {}</code> around business logic turns a failure into a silent wrong result. Only logging code should be swallow-safe.</li>
+      <li><strong>Exception messages are part of your API.</strong> Write them so that the support team understands them without opening the script: what, which order, which field.</li>
+      <li><strong>Script Collection transport.</strong> An iFlow that references a collection is useless in QA if the collection was not transported and deployed too. Transport them in the same package (Topic 38).</li>
+      <li><strong>Runtime upgrades.</strong> A switch from Groovy 2.4 to 4 changes imports and a few behaviours; run your local tests on both versions before changing the runtime of an iFlow.</li>
+      <li><strong>Header hygiene.</strong> Headers set in scripts can leak to receivers and back to callers. Default to properties; create headers only for adapters and monitoring IDs.</li>
+      <li><strong>Size of scripts.</strong> A 400-line script is a mapping in disguise; move structure changes to XSLT or Message Mapping and keep scripts small and testable.</li>
+    </ul>
+
+    <h3>Naming and versioning conventions</h3>
+    <table>
+      <thead><tr><th>Object</th><th>Convention</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td>Script file</td><td>Verb plus object, UpperCamelCase</td><td><code>SetOrderHeaders.groovy</code>, <code>BuildFileName.groovy</code></td></tr>
+        <tr><td>Step name</td><td>Same words with spaces</td><td><code>Set Order Headers</code></td></tr>
+        <tr><td>Script Collection</td><td><code>ABC_&lt;Purpose&gt;_Scripts</code></td><td><code>ABC_Common_Scripts</code></td></tr>
+        <tr><td>Header comment</td><td>Purpose, inputs, outputs, author, change log</td><td>See <code>LogAttachment.groovy</code></td></tr>
+        <tr><td>Git path</td><td><code>&lt;package&gt;/&lt;artifact&gt;/&lt;file&gt;</code></td><td><code>ABC_Order_Integration/ABC_Common_Scripts/LogAttachment.groovy</code></td></tr>
+      </tbody>
+    </table>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Use standard steps first; script only what they cannot do cleanly</td><td>Set constant headers in Groovy</td></tr>
+        <tr><td>Use <code>BigDecimal</code> and explicit <code>setScale</code> for money</td><td>Use <code>toDouble()</code> or XPath <code>sum()</code> for invoice amounts</td></tr>
+        <tr><td>Put reusable code in a Script Collection</td><td>Copy the same script into 30 iFlows</td></tr>
+        <tr><td>Make payload logging opt-in via an externalized parameter</td><td>Attach full payloads in production</td></tr>
+        <tr><td>Check <code>messageLog</code> for null</td><td>Assume a log is always available</td></tr>
+        <tr><td>Throw clear exceptions with business keys</td><td>Let a NullPointerException describe your data problem</td></tr>
+        <tr><td>Test locally with a mock Message and keep scripts in Git</td><td>Develop only by deploy-and-pray</td></tr>
+        <tr><td>Store results in properties for later steps</td><td>Parse the same payload in three scripts</td></tr>
+        <tr><td>Mask tokens when dumping headers</td><td>Write <code>Authorization</code> headers to the MPL</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story: the attachment that ate the tenant</span>A team added "attach the payload" to a shared logging script during go-live hypercare and forgot to remove it. Six weeks later the tenant's monitoring storage was close to its limit, Monitor became slow, and a data protection review found customer addresses in thousands of MPL attachments. The fix took minutes (an externalized <code>LogPayload</code> flag); cleaning up and explaining it took weeks. Lesson: logging switches are designed before go-live, default off.</div>
+    <div class="callout warn"><span class="c-title">War story: one bug, forty copies</span>A date conversion helper was copy-pasted into forty iFlows. When a partner changed its date format, the team needed two sprints to find and fix every copy, and missed three. After that, every helper went into a Script Collection, with a local test suite. Lesson: duplication in scripts is a transport and maintenance cost you pay later.</div>
+    <div class="callout warn"><span class="c-title">War story: the 0.01 difference</span>An order total computed with doubles in a script was compared with the S/4HANA total. About one order in a thousand differed by 0.01 and was rejected as "tampered". Switching to <code>BigDecimal</code> with the same rounding rule as S/4HANA (per line, half up) fixed it. Lesson: agree the rounding rule with the business and implement it exactly.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is the signature of a CPI Groovy script function?</summary><div class="answer"><p><code>import com.sap.gateway.ip.core.customdev.util.Message</code> and <code>def Message processData(Message message) { ...; return message }</code>. The function name can be changed in the step's Script Function field.</p></div></details>
+    <details class="qa"><summary>Q2. How do you read the body as text and replace it?</summary><div class="answer"><p><code>def body = message.getBody(String)</code> and <code>message.setBody(newText)</code>.</p></div></details>
+    <details class="qa"><summary>Q3. What is the difference between setHeader and setProperty?</summary><div class="answer"><p>Headers can leave the iFlow through adapters (and may be returned to callers); properties stay inside the exchange. Use properties for internal values and anything sensitive.</p></div></details>
+    <details class="qa"><summary>Q4. What is a Script Collection?</summary><div class="answer"><p>A package artifact containing reusable scripts and JARs. iFlows add it under References and assign its scripts to Groovy steps. It must be deployed, and transported with the iFlows that use it.</p></div></details>
+    <details class="qa"><summary>Q5. How do you write an MPL attachment from a script?</summary><div class="answer"><p><code>def log = messageLogFactory.getMessageLog(message); log?.addAttachmentAsString('name', text, 'text/plain')</code>. Use custom header properties with <code>addCustomHeaderProperty</code> for searchable keys and <code>setStringProperty</code> for extra context.</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. A colleague sets five constant headers in a Groovy script. What do you say?</summary><div class="answer"><p>Move them to a Content Modifier: visible in the model, no code, no compile risk, easier to externalize. Scripts are for logic standard steps cannot express.</p></div></details>
+    <details class="qa"><summary>Q7. The business wants payloads in the MPL for troubleshooting. How do you implement it?</summary><div class="answer"><p>A shared logging script that attaches the payload only when a property such as <code>LogPayload</code> is true; the property comes from an externalized parameter set true in DEV/QA and false in PROD. For ad-hoc analysis in PROD use Trace temporarily. Document data protection approval.</p></div></details>
+    <details class="qa"><summary>Q8. You must compute an invoice total with tax. Which tool and data type?</summary><div class="answer"><p>Groovy with <code>BigDecimal</code>, explicit <code>setScale(2, RoundingMode.HALF_UP)</code> and the rounding rule agreed with finance (per line or per document). Never double, never XPath <code>sum()</code> for money.</p></div></details>
+    <details class="qa"><summary>Q9. A partner sends an HTTP header X-Partner-Ref but your script reads null. Why?</summary><div class="answer"><p>Incoming HTTP headers become message headers only when listed in the iFlow's Allowed Header(s) (Runtime Configuration). Add <code>X-Partner-Ref</code> and redeploy.</p></div></details>
+    <details class="qa"><summary>Q10. How do you test a script without deploying?</summary><div class="answer"><p>Simulation in the iFlow editor (or the script editor's simulation where available) with sample body, headers and properties; and locally with the Groovy CLI plus a mock <code>Message</code> class in the same package, or unit tests with Spock/JUnit.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. Deployment fails with "unable to resolve class XmlSlurper". Cause?</summary><div class="answer"><p>The iFlow runs on the Groovy 4 runtime where <code>XmlSlurper</code> is in <code>groovy.xml</code> and must be imported. On 2.4 the opposite happens with <code>import groovy.xml.XmlSlurper</code>. Align the import with the runtime.</p></div></details>
+    <details class="qa"><summary>Q12. You fixed a script in the collection, but messages still show the old behaviour.</summary><div class="answer"><p>The collection was not redeployed, or the referencing iFlow still uses the previous state; redeploy the collection, then the iFlow if needed, and check the deployed version in Manage Integration Content.</p></div></details>
+    <details class="qa"><summary>Q13. Error "No such property: header for class: Script1". What happened?</summary><div class="answer"><p>Somebody wrote <code>"${header.X}"</code> in Groovy. That is Camel Simple syntax; in Groovy it looks for a variable named <code>header</code>. Use <code>message.getHeader('X', String)</code>.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. How do you organise scripts across 60 iFlows in 5 packages?</summary><div class="answer"><p>Shared helpers in one Script Collection per package (or a common package pattern supported by your release), small single-purpose scripts, naming conventions, Git repository mirroring packages, local unit tests, code review, and a rule that business mappings go to XSLT or Message Mapping. Transport collections with their iFlows.</p></div></details>
+    <details class="qa"><summary>Q15. When would you reject a script in a design review?</summary><div class="answer"><p>When it replaces a standard step, keeps state in static variables, logs payloads unconditionally, swallows exceptions, parses large payloads repeatedly, uses double for money, puts secrets into headers or logs, or is too large to test.</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw an iFlow that receives orders, sets monitoring keys, computes totals, logs safely and replies. Name every step and where code is used.</summary><div class="answer"><p>HTTPS sender (Allowed Header(s) for partner headers) → Content Modifier (constant headers, <code>LogPayload</code> from externalized parameter) → XML Validator (schema) → Groovy <code>SetOrderHeaders</code> (BigDecimal total, keys into headers/properties) → Groovy <code>LogAttachment</code> from <code>ABC_Common_Scripts</code> (custom header, optional attachment) → Content Modifier reply (JSON from Simple) → End. Exception subprocess: Content Modifier error reply plus alert. Code only in the two script steps; everything else is configuration.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">B-H-P-A-L</div>
+      <p><strong>Memory trick:</strong> "<strong>B</strong>ig <strong>H</strong>appy <strong>P</strong>arcels <strong>A</strong>rrive <strong>L</strong>abelled": Body, Headers, Properties, Attachments, Log. Everything a script can touch.</p>
+      <p><strong>One-line trick:</strong> Configure first, code second, log last (and only when allowed).</p>
+      <p><strong>Real-life analogy:</strong> The Message is a parcel on a belt; <code>getBody</code> opens the box, <code>setHeader</code> writes on the outside label, <code>setProperty</code> writes on the clipboard, and <code>messageLog</code> is the shift report.</p>
+      <div class="flow-line"><span>Read body</span><i>→</i><span>Validate</span><i>→</i><span>Compute</span><i>→</i><span>Set headers and properties</span><i>→</i><span>Log keys</span><i>→</i><span>return message</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Remember</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Import</td><td><code>com.sap.gateway.ip.core.customdev.util.Message</code></td></tr>
+        <tr><td>Entry function</td><td><code>def Message processData(Message message)</code></td></tr>
+        <tr><td>Body</td><td><code>getBody(String)</code>, <code>setBody(...)</code></td></tr>
+        <tr><td>Header</td><td><code>getHeader(name, String)</code>, <code>setHeader(name, value)</code></td></tr>
+        <tr><td>Property</td><td><code>getProperty(name)</code>, <code>setProperty(name, value)</code></td></tr>
+        <tr><td>Log</td><td><code>messageLogFactory.getMessageLog(message)</code>, <code>addAttachmentAsString</code>, <code>setStringProperty</code>, <code>addCustomHeaderProperty</code></td></tr>
+        <tr><td>Groovy shortcuts</td><td><code>?.</code> null-safe, <code>?:</code> elvis, <code>each</code>, <code>collect</code>, <code>find</code></td></tr>
+        <tr><td>Version check</td><td><code>GroovySystem.version</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Groovy Scripting Basics: 3-minute revision</span><span>Topic 21</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>A Groovy Script step runs your function on the current message; it can read and change body, headers, properties, attachments and the MPL.</td></tr>
+          <tr><td>Why it exists</td><td>For logic standard steps cannot express cleanly: calculations, conditional logic, custom logging, formats.</td></tr>
+          <tr><td>Key settings</td><td>Step Name, Script File, Script Function (default processData); Script Collection reference in the iFlow; Groovy runtime version.</td></tr>
+          <tr><td>Code to remember</td><td><code>getBody(String)</code>, <code>setHeader</code>, <code>getHeader(n, String)</code>, <code>setProperty</code>, <code>getProperty</code>, <code>messageLogFactory.getMessageLog(message)</code>, <code>addAttachmentAsString</code>.</td></tr>
+          <tr><td>Typical errors</td><td>Null values, Simple syntax in GStrings, imports vs Groovy version, collection not deployed, NumberFormatException, headers not forwarded.</td></tr>
+          <tr><td>Performance tip</td><td>Read the body once, keep results in properties, avoid repeated parsing of large payloads.</td></tr>
+          <tr><td>Security tip</td><td>No payloads or tokens in production logs; sensitive data in properties, not headers.</td></tr>
+          <tr><td>Interview one-liner</td><td>"Configuration before code; when I code, it is small, tested locally and shared through a Script Collection."</td></tr>
+          <tr><td>Memory trick</td><td>B-H-P-A-L: Body, Headers, Properties, Attachments, Log.</td></tr>
+          <tr><td>Senior tip</td><td>Log <code>GroovySystem.version</code> once per tenant and match your local Groovy to it.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. What does <code>'Order ${id}'</code> print in Groovy, and why?</summary><div class="answer"><p>Literally <code>Order ${id}</code>: single quotes create a plain String without interpolation. Use double quotes for a GString.</p></div></details>
+    <details class="qa"><summary>2. What does <code>customer?.address?.city ?: 'UNKNOWN'</code> return when address is null?</summary><div class="answer"><p><code>UNKNOWN</code>: the null-safe chain returns null, and Elvis supplies the default.</p></div></details>
+    <details class="qa"><summary>3. Which object gives you access to the MPL inside a script, and where does it come from?</summary><div class="answer"><p><code>messageLogFactory</code>, injected by CPI into the script binding; <code>getMessageLog(message)</code> returns the log or null.</p></div></details>
+    <details class="qa"><summary>4. What must happen before an iFlow can use a script from ABC_Common_Scripts?</summary><div class="answer"><p>The collection must exist in the package and be deployed, and the iFlow must reference it under References; then the Groovy step assigns the script.</p></div></details>
+    <details class="qa"><summary>5. Why is <code>0.1 + 0.2</code> fine in Groovy source code but dangerous after <code>toDouble()</code>?</summary><div class="answer"><p>Groovy decimal literals are BigDecimal, so the source code addition is exact. <code>toDouble()</code> converts to binary floating point, where 0.1 + 0.2 equals 0.30000000000000004.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Order statistics endpoint</span>
+      <p><strong>Goal:</strong> Build <code>ABC_Partner_to_CPI_OrderStats</code> (address <code>/abc/order/stats/v1</code>) that receives several orders and returns statistics computed in Groovy, with safe logging through <code>ABC_Common_Scripts</code>.</p>
+      <p><strong>Input file:</strong></p>
+      <div class="code"><div class="code-head"><span>XML · orders-stats.xml</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Price&gt;15000.00&lt;/Price&gt;&lt;/Item&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;DE&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;100&lt;/Quantity&gt;&lt;Price&gt;12.35&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Quantity&gt;5&lt;/Quantity&gt;&lt;Price&gt;1249.99&lt;/Price&gt;&lt;/Item&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000103&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Quantity&gt;1&lt;/Quantity&gt;&lt;Price&gt;1249.99&lt;/Price&gt;&lt;/Item&gt;&lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>Headers <code>OrderCount</code>, <code>TotalQuantity</code>, <code>HighestOrderID</code> (order with the highest value) and <code>CountriesSeen</code> (sorted, comma separated).</li>
+        <li>Property <code>OrderIDs</code> holding a Groovy List of all order numbers.</li>
+        <li>Reply JSON built in a Content Modifier from the headers.</li>
+        <li>Shared <code>LogAttachment.groovy</code> with <code>LogPayload</code> from an externalized parameter.</li>
+        <li>Throw a clear exception when there is no Order element.</li>
+        <li>A local run with the Chapter 5 harness before deployment.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> OrderCount 3, TotalQuantity 108, HighestOrderID 4500000101 (30000.00 vs 7484.95 vs 1249.99), CountriesSeen <code>DE,IN</code>; an empty <code>&lt;Orders/&gt;</code> returns HTTP 500 with your message in the MPL; no attachment when the parameter is false.</p>
+      <p><strong>Stretch goal:</strong> accept the same data as JSON when <code>Content-Type</code> is <code>application/json</code> (read the header in the script and choose the parser).</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Create the iFlow, reference <code>ABC_Common_Scripts</code>, HTTPS sender <code>/abc/order/stats/v1</code>.</li>
+          <li>Content Modifier: property <code>LogPayload</code> = Constant <code>{{LogPayload}}</code>; configure the parameter value <code>true</code> in DEV.</li>
+          <li>Groovy <code>OrderStats.groovy</code>: parse with XmlSlurper; <code>def orders = root.Order</code>; if <code>orders.size() == 0</code> throw; build a list of maps <code>[id:, value:, qty:, country:]</code> with BigDecimal values; <code>max { it.value }</code> for the highest; <code>sum { it.qty }</code>; <code>collect { it.country }.unique().sort().join(',')</code>.</li>
+          <li>Set the headers as Strings, the property as a List.</li>
+          <li>Groovy step assigned to <code>LogAttachment.groovy</code>; Content Modifier reply JSON from <code>${header.OrderCount}</code> etc.</li>
+          <li>Run locally: <code>groovy -cp . run.groovy ../orders-stats.xml ../OrderStats.groovy</code>; then deploy and test with curl, including <code>&lt;Orders/&gt;</code>.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

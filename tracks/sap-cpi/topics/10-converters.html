@@ -1,0 +1,1017 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Converters: XML, CSV &amp; JSON · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="10-converters.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 10 · Phase 1 · Foundations</div>
+    <h1>Converters: XML, CSV &amp; JSON</h1>
+    <p>Turn one payload format into another with the four standard converter steps (XML to CSV, CSV to XML, XML to JSON, JSON to XML), and know exactly what every option does to your data.</p>
+    <div class="hero-chips"><span>XML to CSV</span><span>CSV to XML</span><span>XML to JSON</span><span>JSON to XML</span><span>XSD</span><span>Record Marker</span><span>Field Separator</span><span>Streaming</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>A <strong>converter</strong> is an iFlow step that changes the <em>syntax</em> of the message body without changing its <em>meaning</em>. The order number stays 4500000101; only the way it is written changes: inside XML tags, between commas in a CSV line, or as a JSON key and value. In the iFlow palette you find the converters under <span class="path">Message Transformers → Converter</span>.</p>
+    <p>Why does CPI need them? Because the systems around you speak different formats, and most CPI steps prefer one of them:</p>
+    <div class="card-grid">
+      <div class="card"><h4>Receivers want different formats</h4><p>The warehouse partner reads CSV files from SFTP, Salesforce speaks JSON over REST, S/4HANA sends and receives XML (IDoc, SOAP, OData).</p></div>
+      <div class="card"><h4>CPI thinks in XML</h4><p>XPath in Content Modifier, Router, Filter, Splitter, message mapping and XSLT all work on XML. JSON or CSV must become XML before these steps can read it.</p></div>
+      <div class="card"><h4>No code needed</h4><p>A converter is configuration only. It is faster to build, easier to support and safer than a hand-written Groovy parser for standard cases.</p></div>
+      <div class="card"><h4>Schema vs data level</h4><p>Converters change data level syntax. They do not rename fields or restructure hierarchies: that is the job of mapping (Topic 16) or XSLT (Topic 19).</p></div>
+    </div>
+
+    <div class="callout info"><span class="c-title">In simple words</span>A converter is a travel plug adapter. The electricity (your business data) is the same, but the socket shape (XML, CSV, JSON) differs per country (system). The adapter does not change the voltage; a mapping would. If you also need to rename or reshape fields, you need a mapping step after the converter.</div>
+
+    <h3>Where converters sit in an iFlow: the "XML sandwich"</h3>
+    <p>The most common pattern is: convert to XML as early as possible, do all processing in XML, and convert back to the target format as late as possible.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  S["Salesforce sends JSON"] --> A["HTTPS Sender"]
+  A --> B["JSON to XML Converter"]
+  B --> C["Content Modifier with XPath"]
+  C --> D["Message Mapping"]
+  D --> E["XML to CSV Converter"]
+  E --> F["SFTP Receiver: warehouse CSV"]
+  B -.-> G["Router or Filter on XML"]
+  G -.-> D
+</pre>
+      <div class="diagram-caption">Figure: JSON comes in, becomes XML for all XML-based steps, and leaves as CSV. The converters are the slices of bread around the XML filling.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Converter</td><td>A palette step that transforms the body from one format to another (XML, CSV, JSON). Configuration only.</td></tr>
+        <tr><td>Flat file / CSV</td><td>Comma (or other character) Separated Values: one record per line, fields separated by a separator character.</td></tr>
+        <tr><td>Record</td><td>One logical row of data, for example one sales order line. In XML it is a repeating element such as <code>&lt;Order&gt;</code>; in CSV it is one line.</td></tr>
+        <tr><td>Field</td><td>One value inside a record (OrderID, Country). In XML a leaf element, in CSV a column, in JSON a key.</td></tr>
+        <tr><td>Field separator</td><td>The character between fields in a CSV line: comma, semicolon, tab, pipe and so on.</td></tr>
+        <tr><td>Header line</td><td>The optional first CSV line that contains the column names instead of data.</td></tr>
+        <tr><td>Record marker</td><td>A value in a CSV line (usually the first field) that tells which record type the line belongs to, e.g. <code>H</code> for header, <code>I</code> for item.</td></tr>
+        <tr><td>XSD</td><td>XML Schema Definition: a file that describes which elements exist, in which order and how often. CSV to XML needs one to know the element names.</td></tr>
+        <tr><td>XPath / path to element</td><td>An address of a node in XML, e.g. <code>/Orders/Order</code>. Converters use it to know which element is the record.</td></tr>
+        <tr><td>Root element</td><td>The single outermost XML element (<code>&lt;Orders&gt;</code>). Every well-formed XML document has exactly one.</td></tr>
+        <tr><td>Namespace</td><td>A URI that qualifies element names, e.g. <code>xmlns:ns0="urn:abc:orders"</code>. The prefix (<code>ns0</code>) is only a shortcut for the URI.</td></tr>
+        <tr><td>JSON prefix / prefix separator</td><td>When namespaces are mapped, a JSON key gets a prefix and a separator character, e.g. <code>abc:Order</code>.</td></tr>
+        <tr><td>Attribute</td><td>A name-value pair inside an XML start tag, e.g. <code>&lt;Price currency="INR"&gt;</code>.</td></tr>
+        <tr><td>JSON array</td><td>An ordered list in square brackets <code>[ ]</code>. Repeating XML elements should become arrays.</td></tr>
+        <tr><td>Streaming</td><td>Processing the payload piece by piece instead of loading it fully into memory. Saves memory for big messages and changes how arrays are decided.</td></tr>
+        <tr><td>Encoding</td><td>How characters are stored as bytes (UTF-8, ISO-8859-1). Wrong encoding turns "Müller" into "MÃ¼ller".</td></tr>
+        <tr><td>Simulation</td><td>The iFlow editor feature that runs a part of the iFlow with a test payload without deploying. Perfect for converter experiments.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>Salesforce posts new sales orders as JSON. ABC's warehouse partner only accepts a CSV file in <code>/inbound/orders</code> on <code>sftp.abc-warehouse.example.com</code>. Every evening the partner returns a CSV of shipped orders, which S/4HANA <code>S4D</code> needs as XML. One iFlow uses <strong>JSON to XML</strong> plus <strong>XML to CSV</strong>; the return iFlow uses <strong>CSV to XML</strong> (with an XSD) and, for the Salesforce status update, <strong>XML to JSON</strong>. You will build both directions in Chapter 4.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Package</div><div class="v">ABC_Order_Integration</div></div>
+      <div class="data-card"><div class="k">Outbound iFlow</div><div class="v">ABC_SFDC_to_SFTP_SalesOrder</div></div>
+      <div class="data-card"><div class="k">Inbound iFlow</div><div class="v">ABC_SFTP_to_SFDC_ShipStatus</div></div>
+      <div class="data-card"><div class="k">Lab endpoint</div><div class="v">/abc/convert/*</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+    <p>Converters need no backend system at all. Everything in this topic can be practised with a BTP trial tenant, an API client and a text editor. That makes it one of the cheapest topics to master completely.</p>
+
+    <h3>2.1 Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Hosts your Integration Suite tenant</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">sap.com BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Enable Integration Suite via the trial Boosters (Topic 5)</td></tr>
+        <tr><td>SAP Integration Suite (Cloud Integration capability)</td><td>Design, simulate and deploy the converter iFlows</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing / free tier</a></td><td>Trial / free tier / paid</td><td>None: SAP service. To practise the concept locally, Apache Camel has data formats such as Jackson and CSV (<a href="https://camel.apache.org" target="_blank" rel="noopener">camel.apache.org</a>)</td><td>Activate the Cloud Integration capability</td></tr>
+        <tr><td>SAP Help Portal: Cloud Integration</td><td>Official reference for each converter version</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>Not applicable</td><td>Search "Define XML to CSV Converter" and the other three converter pages</td></tr>
+        <tr><td>API client</td><td>Send JSON, XML and CSV test bodies to your iFlow</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">Postman</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a>, <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a>, <a href="https://curl.se" target="_blank" rel="noopener">curl</a></td><td>Every request in this page is also given as a curl line</td></tr>
+        <tr><td>Code editor</td><td>Write sample payloads and the XSD</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">Visual Studio Code</a></td><td>Free</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>Add an XML extension (formatting, XSD validation) and a CSV viewer extension</td></tr>
+        <tr><td>Text editor (Windows)</td><td>See tabs, CR/LF line endings and encoding of CSV files</td><td><a href="https://notepad-plus-plus.org" target="_blank" rel="noopener">Notepad++</a></td><td>Open source</td><td>Not applicable (already open source)</td><td>View → Show Symbol → Show All Characters</td></tr>
+        <tr><td>xmllint (libxml2)</td><td>Validate your sample XML against the XSD before uploading</td><td><a href="https://gitlab.gnome.org/GNOME/libxml2" target="_blank" rel="noopener">libxml2</a></td><td>Open source</td><td>Not applicable</td><td><code>xmllint --noout --schema ShipStatus.xsd sample.xml</code></td></tr>
+        <tr><td>Saxon-HE</td><td>Test XPath expressions used as record paths</td><td><a href="https://www.saxonica.com/download/java.xml" target="_blank" rel="noopener">saxonica.com</a></td><td>Open source (HE edition)</td><td>Not applicable</td><td>Optional; xmllint <code>--xpath</code> is enough for this topic</td></tr>
+        <tr><td>jq</td><td>Pretty-print and query JSON output</td><td><a href="https://jqlang.github.io/jq/" target="_blank" rel="noopener">jqlang.github.io/jq</a></td><td>Open source</td><td>Not applicable</td><td>Optional: <code>curl ... | jq .</code></td></tr>
+        <tr><td>Git</td><td>Version your XSD and sample files</td><td><a href="https://git-scm.com" target="_blank" rel="noopener">git-scm.com</a></td><td>Open source</td><td>Not applicable</td><td>Optional</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2.2 Roles and tenant capabilities</h3>
+    <ul>
+      <li><strong>Design and deploy</strong>: a role collection with integration developer rights, for example <code>PI_Integration_Developer</code> (in booster-based trial setups the collection names can differ; Topic 5 shows how to check).</li>
+      <li><strong>Monitor</strong>: <code>PI_Administrator</code> or <code>PI_Business_Expert</code> to read message processing logs and payload traces.</li>
+      <li><strong>Call the HTTPS endpoint</strong>: a service key of a Process Integration Runtime instance (plan <code>integration-flow</code>) with the role <code>ESBMessaging.send</code>, exactly as in <a href="07-first-iflow.html">Topic 7</a>.</li>
+    </ul>
+
+    <h3>2.3 Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="03-data-formats-xml-json-csv.html">Topic 3</a>: XML, XPath, XSD, JSON, CSV basics. You must be able to read an XSD.</li>
+      <li><a href="07-first-iflow.html">Topic 7</a>: build and call an HTTPS iFlow.</li>
+      <li><a href="08-monitoring-debugging.html">Topic 8</a>: switch log level to Trace and read payloads per step.</li>
+      <li><a href="09-content-modifier.html">Topic 9</a>: set headers such as <code>Content-Type</code> and wrap bodies with <code>${in.body}</code>.</li>
+    </ul>
+
+    <h3>2.4 Sample files you will use</h3>
+    <table>
+      <thead><tr><th>File</th><th>Used for</th><th>Shown in</th></tr></thead>
+      <tbody>
+        <tr><td><code>orders.json</code></td><td>JSON to XML, then XML to CSV (Lab A)</td><td>Chapter 4, step 5</td></tr>
+        <tr><td><code>ship_status.csv</code></td><td>CSV to XML (Lab B)</td><td>Chapter 4, step 18</td></tr>
+        <tr><td><code>ShipStatus.xsd</code></td><td>Schema for CSV to XML</td><td>Chapter 4, step 17</td></tr>
+        <tr><td><code>orders_flat.xml</code>, <code>orders_attr.xml</code>, <code>orders_ns.xml</code></td><td>Option experiments</td><td>Chapter 3 and Chapter 5</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2.5 Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Integration Suite tenant with Cloud Integration activated</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Package <code>ABC_Order_Integration</code> exists (create it in Topic 7 if not)</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Service key with client ID and secret for HTTPS calls</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>API client (Postman, Bruno, Hoppscotch or curl)</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Editor that shows invisible characters</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>xmllint for local XSD validation</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Trial-friendly</span>All four converters are available in the BTP trial. No Cloud Connector, no SFTP server and no SAP backend are needed for this topic. In Chapter 6 the SFTP receiver is described for completeness; in the lab you simply return the result to Postman.</div>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 What happens at runtime</h3>
+    <p>Each converter reads the current message body (the <code>in.body</code> of the Camel exchange), parses it in the source format and writes a new body in the target format. Headers and exchange properties are <strong>not</strong> touched. That has three consequences:</p>
+    <ol>
+      <li>The <code>Content-Type</code> header that came in (for example <code>application/json</code>) is still there after JSON to XML. If you return the body to a caller or an HTTP receiver, set <code>Content-Type</code> yourself in a Content Modifier. Do not assume the converter does it.</li>
+      <li>Apart from the streaming option of XML to JSON, assume the converter builds the whole result in memory. A 200 MB CSV turns into a much larger XML (tags cost bytes), so memory grows quickly.</li>
+      <li>If the body is not valid input (broken JSON, CSV line with too many fields, XML not matching the record path), the step throws an exception and the message goes to your exception handling or fails.</li>
+    </ol>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Exchange arrives: body, headers, properties"] --> B["Converter reads body as stream or string"]
+  B --> C{"Body valid for the source format?"}
+  C -- "No" --> D["Exception: message Failed or Exception Subprocess"]
+  C -- "Yes" --> E["Parse into records or nodes"]
+  E --> F["Apply options: separator, header line, root, namespaces, arrays"]
+  F --> G["Write new body in target format"]
+  G --> H["Headers and properties unchanged"]
+  H --> I["Next step"]
+</pre>
+      <div class="diagram-caption">Figure: Internal flow of every converter. Only the body changes.</div>
+    </div>
+    <div class="callout s4"><span class="c-title">Versions and releases</span>Every flow step in CPI has a version (shown in the step properties, for example 1.0, 1.1, 1.2). SAP adds options in newer versions; existing steps keep their old version until you migrate them (the editor offers a migration when you open an older step, labels may differ by release). If a field below is missing in your tenant, check the step version and the SAP Help page for that version. Neo tenants are legacy; this page describes the Cloud Foundry editor.</div>
+
+    <h3>3.2 XML to CSV Converter: every field</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Label shown on the canvas and in the MPL</td><td><code>XML2CSV_Orders</code></td><td>Use meaningful names: they appear in monitoring</td></tr>
+        <tr><td>Processing</td><td><strong>Path to Source Element in XSD/XML</strong></td><td>Absolute XPath to the repeating record element</td><td>Every element matched by this path becomes one CSV line; its child leaf elements become the fields</td><td><code>/Orders/Order</code></td><td>The path must match the payload exactly, including namespace prefixes declared in the iFlow runtime configuration. A wrong path gives an empty or failed output</td></tr>
+        <tr><td>Processing</td><td><strong>Field Separator in CSV</strong></td><td>Choose from a list of common separators (comma, semicolon, tab and others) or enter one character (list may differ by release)</td><td>Character placed between fields</td><td><code>,</code></td><td>If your data contains the separator (e.g. "Steel, cold rolled"), choose a separator that cannot occur or clean the data first; do not assume automatic quoting</td></tr>
+        <tr><td>Processing</td><td><strong>Include Field Name as Headers</strong></td><td>Checkbox</td><td>Writes a first line with the element names of the record fields</td><td>Checked</td><td>Header names are the XML element names, not business labels. Rename with a mapping before the converter if needed</td></tr>
+        <tr><td>Processing</td><td><strong>Include Parent Element</strong></td><td>Checkbox</td><td>Also writes the content of the parent element of the record path into the output</td><td>Unchecked</td><td>Exact output shape depends on version and payload: always test with Simulation before relying on it</td></tr>
+        <tr><td>Processing</td><td><strong>Include Attribute Values</strong></td><td>Checkbox</td><td>Attribute values of the record fields are written as additional CSV values</td><td>Unchecked</td><td>Without it, attributes such as <code>currency="INR"</code> are silently dropped</td></tr>
+      </tbody>
+    </table>
+
+    <h4>XML to CSV examples, option by option</h4>
+    <div class="code"><div class="code-head"><span>XML · orders_flat.xml (input for all XML to CSV examples)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Material&gt;FG100&lt;/Material&gt;
+    &lt;Quantity&gt;2&lt;/Quantity&gt;
+    &lt;Price currency="INR"&gt;15000&lt;/Price&gt;
+  &lt;/Order&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000102&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;NZ&lt;/Country&gt;
+    &lt;Material&gt;PACK01&lt;/Material&gt;
+    &lt;Quantity&gt;100&lt;/Quantity&gt;
+    &lt;Price currency="INR"&gt;45&lt;/Price&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+
+    <p><strong>Example 1: path <code>/Orders/Order</code>, separator comma, no other options.</strong></p>
+    <div class="code"><div class="code-head"><span>CSV · output, defaults</span></div><pre><code>4500000101,500000,IN,FG100,2,15000
+4500000102,500000,NZ,PACK01,100,45</code></pre></div>
+
+    <p><strong>Example 2: same, plus Include Field Name as Headers.</strong></p>
+    <div class="code"><div class="code-head"><span>CSV · output with header line</span></div><pre><code>OrderID,Customer,Country,Material,Quantity,Price
+4500000101,500000,IN,FG100,2,15000
+4500000102,500000,NZ,PACK01,100,45</code></pre></div>
+
+    <p><strong>Example 3: separator semicolon (European Excel users) and headers.</strong></p>
+    <div class="code"><div class="code-head"><span>CSV · output with semicolon</span></div><pre><code>OrderID;Customer;Country;Material;Quantity;Price
+4500000101;500000;IN;FG100;2;15000
+4500000102;500000;NZ;PACK01;100;45</code></pre></div>
+
+    <p><strong>Example 4: Include Attribute Values checked.</strong> The <code>currency</code> attribute now appears as an extra value. Its position relative to the element value can differ by converter version, so verify in Simulation. A typical result:</p>
+    <div class="code"><div class="code-head"><span>CSV · output with attribute values (verify position in your tenant)</span></div><pre><code>4500000101,500000,IN,FG100,2,INR,15000
+4500000102,500000,NZ,PACK01,100,INR,45</code></pre></div>
+    <div class="callout warn"><span class="c-title">Nested records</span>The XML to CSV converter is built for <strong>flat</strong> records: the record element should contain only leaf elements. If <code>&lt;Order&gt;</code> contains a nested <code>&lt;Item&gt;</code> group (as in the practice landscape payload), flatten it first with a message mapping or XSLT so every CSV line is one order item. Do not expect the converter to "join" header and item levels for you.</div>
+
+    <h3>3.3 CSV to XML Converter: every field</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step label</td><td><code>CSV2XML_ShipStatus</code></td><td></td></tr>
+        <tr><td>Processing</td><td><strong>XML Schema</strong></td><td>An XSD file from the iFlow resources (upload or select)</td><td>Defines the target XML structure: element names and their order</td><td><code>ShipStatus.xsd</code></td><td>Mandatory. CSV columns are mapped to XSD elements by <strong>position</strong>, so the element order in the XSD must match the column order in the CSV</td></tr>
+        <tr><td>Processing</td><td><strong>Path to Target Element in XSD</strong></td><td>XPath inside the XSD to the record element</td><td>Each CSV line creates one instance of this element</td><td><code>/ShipStatusList/Shipment</code></td><td>The record element must be declared as repeating (<code>maxOccurs="unbounded"</code>) in the XSD</td></tr>
+        <tr><td>Processing</td><td><strong>Record Marker in CSV</strong></td><td>A text value</td><td>Identifies which CSV lines belong to the record type, by the value they contain (typically the first field)</td><td><code>S</code></td><td>Only needed when the file mixes record types (header, item, trailer). Behaviour for lines that do not carry the marker depends on version: test with Simulation</td></tr>
+        <tr><td>Processing</td><td><strong>Field Separator in CSV</strong></td><td>Common separators from a list or one custom character (list may differ by release)</td><td>How the converter splits each line into fields</td><td><code>,</code></td><td>A mismatch (file uses <code>;</code>, step expects <code>,</code>) makes every line one single field</td></tr>
+        <tr><td>Processing</td><td><strong>Exclude First Line Header</strong></td><td>Checkbox</td><td>Skips the first line of the file</td><td>Checked when the partner sends column names</td><td>If unchecked, the header line becomes a data record with values like "OrderID"</td></tr>
+        <tr><td>Processing</td><td>Header matching options (newer versions)</td><td>Checkbox / settings (label may differ by release; check SAP Help)</td><td>Newer versions can match CSV header names to XSD element names instead of relying only on position</td><td>Not used in the lab</td><td>If your tenant does not show it, keep column order and XSD order identical</td></tr>
+      </tbody>
+    </table>
+
+    <h4>CSV to XML examples, option by option</h4>
+    <div class="code"><div class="code-head"><span>XSD · ShipStatus.xsd (used by all CSV to XML examples)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified"&gt;
+  &lt;xs:element name="ShipStatusList"&gt;
+    &lt;xs:complexType&gt;
+      &lt;xs:sequence&gt;
+        &lt;xs:element name="Shipment" maxOccurs="unbounded"&gt;
+          &lt;xs:complexType&gt;
+            &lt;xs:sequence&gt;
+              &lt;xs:element name="OrderID" type="xs:string"/&gt;
+              &lt;xs:element name="Status" type="xs:string"/&gt;
+              &lt;xs:element name="ShipDate" type="xs:string"/&gt;
+              &lt;xs:element name="Carrier" type="xs:string"/&gt;
+            &lt;/xs:sequence&gt;
+          &lt;/xs:complexType&gt;
+        &lt;/xs:element&gt;
+      &lt;/xs:sequence&gt;
+    &lt;/xs:complexType&gt;
+  &lt;/xs:element&gt;
+&lt;/xs:schema&gt;</code></pre></div>
+
+    <p><strong>Example 5: file with header line, Exclude First Line Header checked, separator comma, path <code>/ShipStatusList/Shipment</code>.</strong></p>
+    <div class="code"><div class="code-head"><span>CSV · input</span></div><pre><code>OrderID,Status,ShipDate,Carrier
+4500000101,SHIPPED,2026-11-30,BlueDart
+4500000102,SHIPPED,2026-12-01,DHL</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · output</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;ShipStatusList&gt;
+  &lt;Shipment&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Status&gt;SHIPPED&lt;/Status&gt;
+    &lt;ShipDate&gt;2026-11-30&lt;/ShipDate&gt;
+    &lt;Carrier&gt;BlueDart&lt;/Carrier&gt;
+  &lt;/Shipment&gt;
+  &lt;Shipment&gt;
+    &lt;OrderID&gt;4500000102&lt;/OrderID&gt;
+    &lt;Status&gt;SHIPPED&lt;/Status&gt;
+    &lt;ShipDate&gt;2026-12-01&lt;/ShipDate&gt;
+    &lt;Carrier&gt;DHL&lt;/Carrier&gt;
+  &lt;/Shipment&gt;
+&lt;/ShipStatusList&gt;</code></pre></div>
+
+    <p><strong>Example 6: same file, Exclude First Line Header unchecked (a classic beginner mistake).</strong> The header line becomes a record:</p>
+    <div class="code"><div class="code-head"><span>XML · output (first record is garbage)</span></div><pre><code>&lt;ShipStatusList&gt;
+  &lt;Shipment&gt;
+    &lt;OrderID&gt;OrderID&lt;/OrderID&gt;
+    &lt;Status&gt;Status&lt;/Status&gt;
+    &lt;ShipDate&gt;ShipDate&lt;/ShipDate&gt;
+    &lt;Carrier&gt;Carrier&lt;/Carrier&gt;
+  &lt;/Shipment&gt;
+  &lt;Shipment&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;...&lt;/Shipment&gt;
+  ...
+&lt;/ShipStatusList&gt;</code></pre></div>
+
+    <p><strong>Example 7: pipe separated file.</strong> Field Separator set to <code>|</code>, no header line, Exclude First Line Header unchecked:</p>
+    <div class="code"><div class="code-head"><span>CSV · input (pipe)</span></div><pre><code>4500000103|IN_TRANSIT|2026-12-02|BlueDart
+4500000104|SHIPPED|2026-12-02|FedEx</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · output</span></div><pre><code>&lt;ShipStatusList&gt;
+  &lt;Shipment&gt;&lt;OrderID&gt;4500000103&lt;/OrderID&gt;&lt;Status&gt;IN_TRANSIT&lt;/Status&gt;&lt;ShipDate&gt;2026-12-02&lt;/ShipDate&gt;&lt;Carrier&gt;BlueDart&lt;/Carrier&gt;&lt;/Shipment&gt;
+  &lt;Shipment&gt;&lt;OrderID&gt;4500000104&lt;/OrderID&gt;&lt;Status&gt;SHIPPED&lt;/Status&gt;&lt;ShipDate&gt;2026-12-02&lt;/ShipDate&gt;&lt;Carrier&gt;FedEx&lt;/Carrier&gt;&lt;/Shipment&gt;
+&lt;/ShipStatusList&gt;</code></pre></div>
+
+    <p><strong>Example 8: Record Marker.</strong> The partner sends a file with a header line <code>H</code>, shipment lines <code>S</code> and a trailer <code>T</code>. The XSD record element gets an extra first field <code>RecordType</code>, and Record Marker in CSV is <code>S</code>. The intent is that only <code>S</code> lines become <code>&lt;Shipment&gt;</code> records:</p>
+    <div class="code"><div class="code-head"><span>CSV · input with record types</span></div><pre><code>H,ABC-WAREHOUSE,2026-12-02
+S,4500000105,SHIPPED,2026-12-02,DHL
+S,4500000106,SHIPPED,2026-12-02,DHL
+T,2</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · intended output for marker S</span></div><pre><code>&lt;ShipStatusList&gt;
+  &lt;Shipment&gt;&lt;RecordType&gt;S&lt;/RecordType&gt;&lt;OrderID&gt;4500000105&lt;/OrderID&gt;&lt;Status&gt;SHIPPED&lt;/Status&gt;&lt;ShipDate&gt;2026-12-02&lt;/ShipDate&gt;&lt;Carrier&gt;DHL&lt;/Carrier&gt;&lt;/Shipment&gt;
+  &lt;Shipment&gt;&lt;RecordType&gt;S&lt;/RecordType&gt;&lt;OrderID&gt;4500000106&lt;/OrderID&gt;&lt;Status&gt;SHIPPED&lt;/Status&gt;&lt;ShipDate&gt;2026-12-02&lt;/ShipDate&gt;&lt;Carrier&gt;DHL&lt;/Carrier&gt;&lt;/Shipment&gt;
+&lt;/ShipStatusList&gt;</code></pre></div>
+    <div class="callout warn"><span class="c-title">Test record markers before trusting them</span>How the converter treats the <code>H</code> and <code>T</code> lines (skip or fail) depends on the converter version and on the XSD. Run it in Simulation with a file that contains every record type. If the behaviour does not fit, remove header and trailer lines with a small Groovy script or a Filter on the CSV-turned-XML, or use a message mapping with a flat-file structure designed for multi-record files. Truly hierarchical flat files (header with nested items) are a job for a mapping or Groovy, not for this converter.</div>
+
+    <h3>3.4 XML to JSON Converter: every field</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step label</td><td><code>XML2JSON_Status</code></td><td></td></tr>
+        <tr><td>Processing</td><td><strong>JSON Output Encoding</strong></td><td>"From header or property" or a fixed encoding such as UTF-8 (list may differ by release)</td><td>Character encoding of the produced JSON bytes</td><td>UTF-8</td><td>JSON on the web is UTF-8; keep it unless the receiver demands otherwise</td></tr>
+        <tr><td>Processing</td><td><strong>Suppress JSON Root Element</strong></td><td>Checkbox</td><td>Drops the outer key that represents the XML root element</td><td>Checked for REST APIs expecting a flat object</td><td>Without it the JSON always starts with <code>{"RootName": ...}</code></td></tr>
+        <tr><td>Processing</td><td><strong>Streaming</strong></td><td>Checkbox</td><td>Converts while reading, without building the full tree; you then decide explicitly which elements become arrays</td><td>Checked</td><td>Without streaming, an element becomes an array only if it actually repeats in this message (the "single item" problem)</td></tr>
+        <tr><td>Processing</td><td>Array handling with streaming (e.g. <strong>Convert XML Elements to JSON Arrays</strong>: All / Specific ones, plus a list of element paths)</td><td>Option plus table of element paths (labels may differ by release; check SAP Help)</td><td>Forces the listed elements to always be JSON arrays, even when only one occurrence exists</td><td><code>/ShipStatusList/Shipment</code></td><td>"All" applies array conversion broadly; verify the output, leaf values may also become arrays. Prefer listing specific elements</td></tr>
+        <tr><td>Processing</td><td><strong>Use Namespace Mapping</strong></td><td>Checkbox</td><td>Turns XML namespaces into JSON key prefixes using a mapping table</td><td>Checked for namespaced SOAP payloads</td><td>Unchecked: keys use local names and the namespace information is not carried into JSON</td></tr>
+        <tr><td>Processing</td><td><strong>JSON Prefix Separator</strong></td><td>A character such as <code>:</code></td><td>Character between JSON prefix and element name</td><td><code>:</code> gives <code>abc:Order</code></td><td>Some JSON consumers dislike colons in keys; <code>_</code> can be friendlier if your version allows it</td></tr>
+        <tr><td>Processing</td><td><strong>Namespace Mapping</strong> table</td><td>Rows of XML namespace URI and JSON prefix</td><td>Defines which prefix each namespace URI gets in JSON</td><td><code>urn:abc:orders</code> to <code>abc</code></td><td>Every namespace in the payload should be mapped, otherwise the result depends on version (local name or error)</td></tr>
+        <tr><td>Processing</td><td>XSD-based conversion (newer versions, label may differ by release)</td><td>Option to reference an XML schema</td><td>Where offered, lets the converter derive arrays (and possibly data types) from the schema instead of a manual list</td><td>Not used in the lab</td><td>Check SAP Help for your version before designing around it. If absent, use streaming with specific elements, or Groovy for typed JSON</td></tr>
+      </tbody>
+    </table>
+
+    <h4>How XML constructs map to JSON (non-streaming default)</h4>
+    <table>
+      <thead><tr><th>XML</th><th>JSON</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td><code>&lt;Qty&gt;2&lt;/Qty&gt;</code></td><td><code>"Qty": "2"</code></td><td>All values become JSON strings. The converter does not know that 2 is a number</td></tr>
+        <tr><td><code>&lt;Price currency="INR"&gt;45&lt;/Price&gt;</code></td><td><code>"Price": {"@currency": "INR", "$": "45"}</code></td><td>Attributes get an <code>@</code> prefix, the text of an element with attributes goes into <code>$</code> (verify in your version)</td></tr>
+        <tr><td>Two <code>&lt;Order&gt;</code> siblings</td><td><code>"Order": [ {...}, {...} ]</code></td><td>Repeating siblings become an array</td></tr>
+        <tr><td>One <code>&lt;Order&gt;</code></td><td><code>"Order": {...}</code></td><td>A single occurrence is an object, not an array. Receivers often break here</td></tr>
+        <tr><td><code>&lt;Note/&gt;</code></td><td>Empty value (typically <code>""</code>)</td><td>Check the exact representation in Simulation; some versions differ</td></tr>
+      </tbody>
+    </table>
+
+    <h4>XML to JSON examples, option by option</h4>
+    <div class="code"><div class="code-head"><span>XML · input A (two shipments)</span></div><pre><code>&lt;ShipStatusList&gt;
+  &lt;Shipment&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Status&gt;SHIPPED&lt;/Status&gt;&lt;/Shipment&gt;
+  &lt;Shipment&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Status&gt;SHIPPED&lt;/Status&gt;&lt;/Shipment&gt;
+&lt;/ShipStatusList&gt;</code></pre></div>
+    <p><strong>Example 9: all options off.</strong></p>
+    <div class="code"><div class="code-head"><span>JSON · output, defaults</span></div><pre><code>{
+  "ShipStatusList": {
+    "Shipment": [
+      { "OrderID": "4500000101", "Status": "SHIPPED" },
+      { "OrderID": "4500000102", "Status": "SHIPPED" }
+    ]
+  }
+}</code></pre></div>
+    <p><strong>Example 10: Suppress JSON Root Element checked.</strong></p>
+    <div class="code"><div class="code-head"><span>JSON · output without root</span></div><pre><code>{
+  "Shipment": [
+    { "OrderID": "4500000101", "Status": "SHIPPED" },
+    { "OrderID": "4500000102", "Status": "SHIPPED" }
+  ]
+}</code></pre></div>
+    <p><strong>Example 11: the single-item problem.</strong> Input B has only one shipment. All options off:</p>
+    <div class="code"><div class="code-head"><span>XML · input B (one shipment)</span></div><pre><code>&lt;ShipStatusList&gt;
+  &lt;Shipment&gt;&lt;OrderID&gt;4500000103&lt;/OrderID&gt;&lt;Status&gt;IN_TRANSIT&lt;/Status&gt;&lt;/Shipment&gt;
+&lt;/ShipStatusList&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · output (object, not array)</span></div><pre><code>{
+  "ShipStatusList": {
+    "Shipment": { "OrderID": "4500000103", "Status": "IN_TRANSIT" }
+  }
+}</code></pre></div>
+    <p><strong>Example 12: Streaming on, arrays for specific element <code>/ShipStatusList/Shipment</code>.</strong> Now input B gives an array with one entry, which is what a REST receiver expects:</p>
+    <div class="code"><div class="code-head"><span>JSON · output with forced array</span></div><pre><code>{
+  "ShipStatusList": {
+    "Shipment": [
+      { "OrderID": "4500000103", "Status": "IN_TRANSIT" }
+    ]
+  }
+}</code></pre></div>
+    <p><strong>Example 13: attributes.</strong></p>
+    <div class="code"><div class="code-head"><span>XML · orders_attr.xml</span></div><pre><code>&lt;Order id="4500000101"&gt;
+  &lt;Price currency="INR"&gt;15000&lt;/Price&gt;
+&lt;/Order&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · output</span></div><pre><code>{
+  "Order": {
+    "@id": "4500000101",
+    "Price": { "@currency": "INR", "$": "15000" }
+  }
+}</code></pre></div>
+    <p><strong>Example 14: namespaces.</strong> Use Namespace Mapping checked, separator <code>:</code>, mapping row <code>urn:abc:orders</code> to <code>abc</code>.</p>
+    <div class="code"><div class="code-head"><span>XML · orders_ns.xml</span></div><pre><code>&lt;ns0:Orders xmlns:ns0="urn:abc:orders"&gt;
+  &lt;ns0:Order&gt;&lt;ns0:OrderID&gt;4500000101&lt;/ns0:OrderID&gt;&lt;/ns0:Order&gt;
+  &lt;ns0:Order&gt;&lt;ns0:OrderID&gt;4500000102&lt;/ns0:OrderID&gt;&lt;/ns0:Order&gt;
+&lt;/ns0:Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · output with namespace mapping</span></div><pre><code>{
+  "abc:Orders": {
+    "abc:Order": [
+      { "abc:OrderID": "4500000101" },
+      { "abc:OrderID": "4500000102" }
+    ]
+  }
+}</code></pre></div>
+    <p>With Use Namespace Mapping unchecked, the same input typically gives plain local names (<code>"Orders"</code>, <code>"Order"</code>, <code>"OrderID"</code>), which is what most REST receivers want. Note that the XML prefix <code>ns0</code> never appears: the JSON prefix comes from the mapping table, not from the payload.</p>
+
+    <h3>3.5 JSON to XML Converter: every field</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step label</td><td><code>JSON2XML_Orders</code></td><td></td></tr>
+        <tr><td>Processing</td><td><strong>Use Namespace Mapping</strong></td><td>Checkbox</td><td>Treats JSON key prefixes (e.g. <code>abc:Order</code>) as namespaces and resolves them with the mapping table</td><td>Unchecked for normal REST JSON</td><td>Only useful when the JSON really carries prefixes</td></tr>
+        <tr><td>Processing</td><td><strong>JSON Prefix Separator</strong></td><td>A character such as <code>:</code></td><td>Tells the converter where the prefix ends in a key</td><td><code>:</code></td><td>Must match the separator used by whoever built the JSON</td></tr>
+        <tr><td>Processing</td><td><strong>Namespace Mapping</strong> table</td><td>Rows of JSON prefix and XML namespace URI</td><td>Which namespace URI each JSON prefix stands for</td><td><code>abc</code> to <code>urn:abc:orders</code></td><td></td></tr>
+        <tr><td>Processing</td><td><strong>Add XML Root Element</strong></td><td>Checkbox</td><td>Wraps the result in an extra root element</td><td>Checked</td><td>Needed when the JSON has more than one top-level key; XML must have exactly one root</td></tr>
+        <tr><td>Processing</td><td><strong>Name</strong> of the root element (shown when Add XML Root Element is checked)</td><td>Valid XML name</td><td>Name of the new root</td><td><code>Orders</code></td><td>No spaces, must not start with a digit</td></tr>
+        <tr><td>Processing</td><td><strong>Namespace</strong> of the root element (shown when Add XML Root Element is checked; label may differ by release)</td><td>A namespace URI or a mapped prefix</td><td>Puts the new root in a namespace</td><td><code>urn:abc:orders</code></td><td>Children are not automatically placed in the same namespace</td></tr>
+      </tbody>
+    </table>
+
+    <h4>How JSON constructs map to XML</h4>
+    <table>
+      <thead><tr><th>JSON</th><th>XML</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td><code>"Quantity": 2</code></td><td><code>&lt;Quantity&gt;2&lt;/Quantity&gt;</code></td><td>Numbers and booleans become plain text</td></tr>
+        <tr><td><code>"Order": [ {...}, {...} ]</code></td><td>Two <code>&lt;Order&gt;</code> siblings</td><td>An array becomes repeated elements with the array's key as name</td></tr>
+        <tr><td><code>"@currency": "INR"</code></td><td><code>currency="INR"</code> attribute</td><td>Keys starting with <code>@</code> become attributes, <code>$</code> becomes element text (verify in your version)</td></tr>
+        <tr><td><code>"Note": null</code></td><td>Empty element (typically)</td><td>Check in Simulation; receivers may treat empty and missing differently</td></tr>
+        <tr><td><code>"Order Date": "..."</code></td><td>Fails</td><td>A space (or a leading digit) is not allowed in an XML element name</td></tr>
+        <tr><td>Top-level <code>[ ... ]</code></td><td>Not converted as is</td><td>Wrap it first: Content Modifier body <code>{"Order":${in.body}}</code> then convert with root element</td></tr>
+      </tbody>
+    </table>
+
+    <h4>JSON to XML examples, option by option</h4>
+    <div class="code"><div class="code-head"><span>JSON · input C (single top-level key)</span></div><pre><code>{
+  "Orders": {
+    "Order": [
+      { "OrderID": "4500000101", "Country": "IN", "Quantity": 2 },
+      { "OrderID": "4500000102", "Country": "NZ", "Quantity": 100 }
+    ]
+  }
+}</code></pre></div>
+    <p><strong>Example 15: all options off.</strong></p>
+    <div class="code"><div class="code-head"><span>XML · output</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;Quantity&gt;100&lt;/Quantity&gt;&lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <p><strong>Example 16: JSON with two top-level keys.</strong> Without a root element this cannot become well-formed XML. Check Add XML Root Element, Name <code>SalesOrderBatch</code>:</p>
+    <div class="code"><div class="code-head"><span>JSON · input D (two top-level keys)</span></div><pre><code>{
+  "BatchID": "B-20261202-01",
+  "Order": [
+    { "OrderID": "4500000101", "Country": "IN" },
+    { "OrderID": "4500000102", "Country": "NZ" }
+  ]
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · output with added root</span></div><pre><code>&lt;SalesOrderBatch&gt;
+  &lt;BatchID&gt;B-20261202-01&lt;/BatchID&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Country&gt;NZ&lt;/Country&gt;&lt;/Order&gt;
+&lt;/SalesOrderBatch&gt;</code></pre></div>
+    <p><strong>Example 17: namespaces.</strong> Use Namespace Mapping checked, separator <code>:</code>, row <code>abc</code> to <code>urn:abc:orders</code>.</p>
+    <div class="code"><div class="code-head"><span>JSON · input E (prefixed keys)</span></div><pre><code>{ "abc:Orders": { "abc:Order": { "abc:OrderID": "4500000101" } } }</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · output (prefix name may differ, the URI is what matters)</span></div><pre><code>&lt;abc:Orders xmlns:abc="urn:abc:orders"&gt;
+  &lt;abc:Order&gt;&lt;abc:OrderID&gt;4500000101&lt;/abc:OrderID&gt;&lt;/abc:Order&gt;
+&lt;/abc:Orders&gt;</code></pre></div>
+    <p><strong>Example 18: attributes from <code>@</code> keys.</strong></p>
+    <div class="code"><div class="code-head"><span>JSON · input F</span></div><pre><code>{ "Price": { "@currency": "INR", "$": "15000" } }</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · output</span></div><pre><code>&lt;Price currency="INR"&gt;15000&lt;/Price&gt;</code></pre></div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>You build two small iFlows. <strong>Lab A</strong> receives Salesforce-style JSON and returns warehouse CSV. <strong>Lab B</strong> receives the warehouse CSV and returns JSON for Salesforce. Both return the result to Postman so you can see it immediately.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  subgraph LabA["Lab A: ABC_Postman_to_Postman_JSON2CSV"]
+    A1["HTTPS /abc/convert/json2csv"] --> A2["JSON to XML: root Orders"]
+    A2 --> A3["XML to CSV: /Orders/Order"]
+    A3 --> A4["Content Modifier: Content-Type text/csv"]
+  end
+  subgraph LabB["Lab B: ABC_Postman_to_Postman_CSV2JSON"]
+    B1["HTTPS /abc/convert/csv2json"] --> B2["CSV to XML with ShipStatus.xsd"]
+    B2 --> B3["XML to JSON: streaming, arrays"]
+    B3 --> B4["Content Modifier: Content-Type application/json"]
+  end
+</pre>
+      <div class="diagram-caption">Figure: The two lab iFlows. Each one is synchronous: the converted body goes back to the caller.</div>
+    </div>
+
+    <h3>Lab A: JSON to XML to CSV</h3>
+    <ol class="steps">
+      <li><strong>Open your package</strong> Go to <span class="path">Integration Suite → Design → Integrations and APIs → ABC_Order_Integration</span>. Click <strong>Edit</strong> (top right) if the package is in display mode.</li>
+      <li><strong>Create the iFlow</strong> On the <strong>Artifacts</strong> tab choose <span class="path">Add → Integration Flow</span>. Name: <code>ABC_Postman_to_Postman_JSON2CSV</code>. ID is filled automatically. Description: <code>Lab: JSON to XML to CSV</code>. Click <strong>Add</strong>, then open the new artifact and click <strong>Edit</strong>.</li>
+      <li><strong>Connect the sender</strong> Drag a line from the <strong>Sender</strong> box to the <strong>Start</strong> event. In the adapter dialog choose <strong>HTTPS</strong>. On the <strong>Connection</strong> tab set <strong>Address</strong> to <code>/abc/convert/json2csv</code>. Keep <strong>CSRF Protected</strong> unchecked for this lab (Topic 7 explains when to keep it).</li>
+      <li><strong>Add JSON to XML</strong> In the palette open <span class="path">Message Transformers → Converter → JSON to XML Converter</span> and drop it on the line between Start and End.</li>
+      <li><strong>Know your input</strong> This is <code>orders.json</code>. Note that the top level is a single key <code>Order</code> with an array, so we let the converter add <code>Orders</code> as root.
+<div class="code"><div class="code-head"><span>JSON · orders.json</span></div><pre><code>{
+  "Order": [
+    { "OrderID": "4500000101", "Customer": "500000", "Country": "IN",
+      "Material": "FG100", "Quantity": 2, "Price": 15000 },
+    { "OrderID": "4500000102", "Customer": "500000", "Country": "NZ",
+      "Material": "PACK01", "Quantity": 100, "Price": 45 },
+    { "OrderID": "4500000103", "Customer": "500000", "Country": "US",
+      "Material": "RAW001", "Quantity": 500, "Price": 65 }
+  ]
+}</code></pre></div></li>
+      <li><strong>Configure JSON to XML</strong> Select the step. <strong>General</strong> tab: Name <code>JSON2XML_Orders</code>. <strong>Processing</strong> tab: leave <strong>Use Namespace Mapping</strong> unchecked, check <strong>Add XML Root Element</strong>, enter Name <code>Orders</code>, leave the namespace empty.</li>
+      <li><strong>Add XML to CSV</strong> From <span class="path">Message Transformers → Converter → XML to CSV Converter</span> drop it after JSON to XML.</li>
+      <li><strong>Configure XML to CSV</strong> Name <code>XML2CSV_Orders</code>. Processing tab: <strong>Path to Source Element in XSD/XML</strong> <code>/Orders/Order</code>, <strong>Field Separator in CSV</strong> comma, check <strong>Include Field Name as Headers</strong>, leave <strong>Include Parent Element</strong> and <strong>Include Attribute Values</strong> unchecked.</li>
+      <li><strong>Set the response content type</strong> Add <span class="path">Message Transformers → Content Modifier</span> after XML to CSV. Name <code>CM_SetContentType</code>. <strong>Message Header</strong> tab → <strong>Add</strong>: Action Create, Name <code>Content-Type</code>, Source Type Constant, Source Value <code>text/csv</code>.</li>
+      <li><strong>Simulate before deploying</strong> Click the line between Start and JSON2XML_Orders and choose the simulation start point, then the line before End as simulation end point (the editor shows flag icons; labels may differ by release). Click <strong>Run Simulation</strong>, paste <code>orders.json</code> as body and run. Click the envelope icons on each line to see the body after every step.
+        <div class="callout tip"><span class="c-title">What you should see</span>After JSON2XML_Orders: an XML document starting with <code>&lt;Orders&gt;</code> containing three <code>&lt;Order&gt;</code> elements. After XML2CSV_Orders: four lines (header plus three records).</div></li>
+      <li><strong>Save and deploy</strong> Click <strong>Save</strong>, then <strong>Deploy</strong>, confirm. Watch status in <span class="path">Monitor → Integrations and APIs → Manage Integration Content</span>. Wait for <strong>Started</strong>.</li>
+      <li><strong>Copy the endpoint</strong> In Manage Integration Content select your iFlow; the <strong>Endpoints</strong> tab shows the full URL, for example <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/convert/json2csv</code> (the exact host is shown in your own tenant).</li>
+      <li><strong>Call it from Postman</strong> Method <strong>POST</strong>, the URL above, <strong>Authorization</strong> Basic with client ID and secret of your service key (or OAuth 2.0 client credentials, Topic 7), header <code>Content-Type: application/json</code>, body raw = <code>orders.json</code>. Send.
+<div class="code"><div class="code-head"><span>curl · Lab A call</span></div><pre><code>curl -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/convert/json2csv" \
+  -u "&lt;clientid&gt;:&lt;clientsecret&gt;" \
+  -H "Content-Type: application/json" \
+  --data-binary @orders.json</code></pre></div></li>
+      <li><strong>Check the result</strong> HTTP 200 and this body:
+<div class="code"><div class="code-head"><span>CSV · expected Lab A output</span></div><pre><code>OrderID,Customer,Country,Material,Quantity,Price
+4500000101,500000,IN,FG100,2,15000
+4500000102,500000,NZ,PACK01,100,45
+4500000103,500000,US,RAW001,500,65</code></pre></div>
+        <div class="callout tip"><span class="c-title">What you should see</span>Response header <code>Content-Type: text/csv</code>. In <span class="path">Monitor → Integrations and APIs → Monitor Message Processing</span> one message with status <strong>Completed</strong>.</div></li>
+    </ol>
+
+    <h3>Lab B: CSV to XML (with XSD) to JSON</h3>
+    <ol class="steps">
+      <li><strong>Create the second iFlow</strong> In the same package: <span class="path">Add → Integration Flow</span>, Name <code>ABC_Postman_to_Postman_CSV2JSON</code>, Add, open, Edit.</li>
+      <li><strong>Sender</strong> Connect Sender to Start with <strong>HTTPS</strong>, Address <code>/abc/convert/csv2json</code>.</li>
+      <li><strong>Create the XSD file</strong> On your PC save the <code>ShipStatus.xsd</code> shown in Chapter 3.3. Validate a sample with <code>xmllint --noout --schema ShipStatus.xsd sample.xml</code> if you have xmllint.</li>
+      <li><strong>Prepare the CSV</strong> This is <code>ship_status.csv</code> (note the header line and only ONE record: we want to prove the single-item fix).
+<div class="code"><div class="code-head"><span>CSV · ship_status.csv</span></div><pre><code>OrderID,Status,ShipDate,Carrier
+4500000101,SHIPPED,2026-11-30,BlueDart</code></pre></div></li>
+      <li><strong>Add CSV to XML</strong> Drop <span class="path">Message Transformers → Converter → CSV to XML Converter</span> after Start. Name <code>CSV2XML_ShipStatus</code>.</li>
+      <li><strong>Upload the XSD</strong> In the Processing tab, next to <strong>XML Schema</strong>, click <strong>Select</strong>, then <strong>Upload from File System</strong> (label may differ by release) and choose <code>ShipStatus.xsd</code>. The file now appears under the iFlow <strong>References</strong> / resources.</li>
+      <li><strong>Configure CSV to XML</strong> <strong>Path to Target Element in XSD</strong> <code>/ShipStatusList/Shipment</code>, <strong>Record Marker in CSV</strong> empty, <strong>Field Separator in CSV</strong> comma, check <strong>Exclude First Line Header</strong>.</li>
+      <li><strong>Add XML to JSON</strong> Drop <span class="path">Message Transformers → Converter → XML to JSON Converter</span> after CSV to XML. Name <code>XML2JSON_ShipStatus</code>.</li>
+      <li><strong>Configure XML to JSON</strong> JSON Output Encoding UTF-8. Check <strong>Suppress JSON Root Element</strong>. Check <strong>Streaming</strong>, choose to convert <strong>specific</strong> elements to arrays and add the element path <code>/ShipStatusList/Shipment</code> (label and path syntax may differ by release; check SAP Help). Leave Use Namespace Mapping unchecked.</li>
+      <li><strong>Content type</strong> Content Modifier <code>CM_SetContentType</code>, header <code>Content-Type</code> Constant <code>application/json</code>.</li>
+      <li><strong>Simulate</strong> Run the simulation with <code>ship_status.csv</code> as input.
+        <div class="callout tip"><span class="c-title">What you should see</span>After CSV2XML_ShipStatus: <code>&lt;ShipStatusList&gt;</code> with one <code>&lt;Shipment&gt;</code>. After XML2JSON_ShipStatus: a <code>Shipment</code> array with one object.</div></li>
+      <li><strong>Save, deploy, wait for Started</strong> Same as Lab A.</li>
+      <li><strong>Call from Postman</strong> POST to <code>/http/abc/convert/csv2json</code>, header <code>Content-Type: text/csv</code>, body raw = the CSV.
+<div class="code"><div class="code-head"><span>curl · Lab B call</span></div><pre><code>curl -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/convert/csv2json" \
+  -u "&lt;clientid&gt;:&lt;clientsecret&gt;" \
+  -H "Content-Type: text/csv" \
+  --data-binary @ship_status.csv | jq .</code></pre></div></li>
+      <li><strong>Check the result</strong>
+<div class="code"><div class="code-head"><span>JSON · expected Lab B output</span></div><pre><code>{
+  "Shipment": [
+    {
+      "OrderID": "4500000101",
+      "Status": "SHIPPED",
+      "ShipDate": "2026-11-30",
+      "Carrier": "BlueDart"
+    }
+  ]
+}</code></pre></div></li>
+      <li><strong>Prove the difference</strong> Edit the iFlow, uncheck <strong>Streaming</strong>, redeploy and call again. <code>Shipment</code> is now an object, not an array. Switch it back. This 2-minute experiment is worth more than any explanation.</li>
+    </ol>
+    <div class="callout warn"><span class="c-title">Use --data-binary, not -d</span>curl <code>-d</code> strips line breaks from files. Your CSV then arrives as one long line and the converter produces one wrong record. Use <code>--data-binary @file</code>.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 XPath used as record paths</h3>
+    <div class="code"><div class="code-head"><span>XPath · record paths</span></div><pre><code>/Orders/Order
+/ShipStatusList/Shipment
+/ns0:Orders/ns0:Order</code></pre></div>
+    <table>
+      <thead><tr><th>Line</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>/Orders/Order</code></td><td>Absolute path: root <code>Orders</code>, child <code>Order</code>. Each match is one CSV line</td></tr>
+        <tr><td><code>/ShipStatusList/Shipment</code></td><td>Path inside the XSD that names the repeating record element for CSV to XML</td></tr>
+        <tr><td><code>/ns0:Orders/ns0:Order</code></td><td>Namespaced path. Works only if <code>ns0</code> is declared in the iFlow: click empty canvas → <strong>Runtime Configuration</strong> → <strong>Namespace Mapping</strong> <code>xmlns:ns0=urn:abc:orders</code></td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Test the path locally</span><code>xmllint --xpath "count(/Orders/Order)" orders_flat.xml</code> prints how many records the converter will produce. Zero means your path is wrong.</div>
+
+    <h3>5.2 Variation 1: JSON with a top-level array</h3>
+    <p>Some APIs return <code>[ {...}, {...} ]</code> with no key. Wrap it before converting.</p>
+    <div class="code"><div class="code-head"><span>JSON · input (top-level array)</span></div><pre><code>[
+  { "OrderID": "4500000104", "Country": "DE" },
+  { "OrderID": "4500000105", "Country": "IN" }
+]</code></pre></div>
+    <div class="code"><div class="code-head"><span>Content Modifier · Message Body (type Expression)</span></div><pre><code>{"Order":${in.body}}</code></pre></div>
+    <p>Then JSON to XML with Add XML Root Element, Name <code>Orders</code>:</p>
+    <div class="code"><div class="code-head"><span>XML · output</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000104&lt;/OrderID&gt;&lt;Country&gt;DE&lt;/Country&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000105&lt;/OrderID&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+
+    <h3>5.3 Variation 2: flatten nested items before XML to CSV (XSLT)</h3>
+    <p>The practice payload has <code>&lt;Item&gt;</code> inside <code>&lt;Order&gt;</code>. Flatten it so each CSV line carries order and item fields.</p>
+    <div class="code"><div class="code-head"><span>XML · nested input</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Price&gt;45&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XSLT · mapping/FlattenOrders.xsl (XSLT step, Topic 19)</span></div><pre><code>&lt;xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"&gt;
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+  &lt;xsl:template match="/Orders"&gt;
+    &lt;Lines&gt;
+      &lt;xsl:for-each select="Order/Item"&gt;
+        &lt;Line&gt;
+          &lt;OrderID&gt;&lt;xsl:value-of select="../OrderID"/&gt;&lt;/OrderID&gt;
+          &lt;Customer&gt;&lt;xsl:value-of select="../Customer"/&gt;&lt;/Customer&gt;
+          &lt;Country&gt;&lt;xsl:value-of select="../Country"/&gt;&lt;/Country&gt;
+          &lt;Material&gt;&lt;xsl:value-of select="Material"/&gt;&lt;/Material&gt;
+          &lt;Quantity&gt;&lt;xsl:value-of select="Quantity"/&gt;&lt;/Quantity&gt;
+          &lt;Price&gt;&lt;xsl:value-of select="Price"/&gt;&lt;/Price&gt;
+        &lt;/Line&gt;
+      &lt;/xsl:for-each&gt;
+    &lt;/Lines&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>Line</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>match="/Orders"</code></td><td>Start at the root once</td></tr>
+        <tr><td><code>for-each select="Order/Item"</code></td><td>One output <code>Line</code> per item, across all orders</td></tr>
+        <tr><td><code>../OrderID</code></td><td>Go up to the parent <code>Order</code> to copy header fields onto every item line</td></tr>
+      </tbody>
+    </table>
+    <p>XML to CSV with path <code>/Lines/Line</code> and headers then gives:</p>
+    <div class="code"><div class="code-head"><span>CSV · output</span></div><pre><code>OrderID,Customer,Country,Material,Quantity,Price
+4500000101,500000,IN,FG100,2,15000
+4500000101,500000,IN,PACK01,2,45</code></pre></div>
+
+    <h3>5.4 Variation 3: typed JSON (numbers, not strings) with Groovy</h3>
+    <p>XML to JSON writes <code>"Quantity": "2"</code>. If Salesforce insists on <code>"Quantity": 2</code>, build JSON in Groovy instead (details in Topic 22).</p>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/OrdersToTypedJson.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonOutput
+
+def Message processData(Message message) {
+    def xml = new XmlSlurper().parse(message.getBody(java.io.Reader))
+    def orders = xml.Order.collect { o -&gt;
+        [
+            OrderID : o.OrderID.text(),
+            Country : o.Country.text(),
+            Quantity: o.Quantity.text().toInteger(),
+            Price   : new BigDecimal(o.Price.text())
+        ]
+    }
+    message.setBody(JsonOutput.prettyPrint(JsonOutput.toJson([Order: orders])))
+    message.setHeader("Content-Type", "application/json")
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>parse(message.getBody(java.io.Reader))</code></td><td>Parse from a Reader instead of a String: no extra copy of the body</td></tr>
+        <tr><td><code>xml.Order.collect</code></td><td>One map per <code>Order</code>. Always a list, so the single-item problem disappears</td></tr>
+        <tr><td><code>toInteger()</code>, <code>BigDecimal</code></td><td>Real JSON numbers. BigDecimal avoids floating point rounding for prices</td></tr>
+        <tr><td><code>JsonOutput.toJson</code></td><td>Serialises maps and lists to JSON</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>JSON · output</span></div><pre><code>{
+    "Order": [
+        { "OrderID": "4500000101", "Country": "IN", "Quantity": 2, "Price": 15000 }
+    ]
+}</code></pre></div>
+
+    <h3>5.5 Variation 4: dynamic separator from a header</h3>
+    <p>The converter fields take fixed values, so one iFlow cannot switch separators per partner through the converter alone. Pattern used on projects: convert with a fixed separator (comma), then replace in Groovy when a header says so.</p>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/ReplaceSeparator.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    def sep = message.getHeaders().get("PartnerSeparator") ?: ","
+    if (sep != ",") {
+        // safe only if the data itself contains no commas
+        def body = message.getBody(String)
+        message.setBody(body.replace(",", sep))
+    }
+    return message
+}</code></pre></div>
+    <div class="callout warn"><span class="c-title">Better: externalize</span>For a fixed per-environment separator, prefer one iFlow per partner or configure the field via an externalized parameter if your converter version supports it (in many steps you can type <code>{{ParameterName}}</code> into a field and set the value under <strong>Configure</strong>; check whether the separator field accepts it in your release).</div>
+
+    <h3>5.6 Variation 5: semicolon CSV with a header line to XML</h3>
+    <div class="code"><div class="code-head"><span>CSV · input (German partner)</span></div><pre><code>OrderID;Status;ShipDate;Carrier
+4500000107;SHIPPED;2026-12-01;DHL</code></pre></div>
+    <p>Settings: Field Separator <code>;</code>, Exclude First Line Header checked, same XSD and path. Output is identical in structure to Example 5 with one <code>&lt;Shipment&gt;</code>.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>"Every sales order created in Salesforce must reach the warehouse partner as a CSV file within 5 minutes. The partner's system reads UTF-8 files, comma separated, with a header line, one line per order item, file name <code>ORD_&lt;OrderID&gt;.csv</code> in <code>/inbound/orders</code>."</p>
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant SF as Salesforce
+  participant CPI as CPI iFlow ABC_SFDC_to_SFTP_SalesOrder
+  participant WH as Warehouse SFTP
+  SF->>CPI: POST JSON order
+  CPI->>CPI: JSON to XML with root Orders
+  CPI->>CPI: XSLT flatten items
+  CPI->>CPI: XML to CSV with header line
+  CPI->>CPI: Content Modifier sets file name header
+  CPI->>WH: SFTP put ORD_4500000101.csv
+  CPI-->>SF: HTTP 200 accepted
+</pre>
+      <div class="diagram-caption">Figure: Outbound order flow. The converters sit at the borders, XSLT does the restructuring.</div>
+    </div>
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>JSON to XML root</td><td>Add XML Root Element <code>Orders</code></td><td>Salesforce sends <code>{"Order":[...]}</code>; we want a stable root for XPath</td></tr>
+        <tr><td>Flattening</td><td>XSLT before XML to CSV</td><td>Converter supports flat records only</td></tr>
+        <tr><td>Separator</td><td>Comma</td><td>Partner requirement; descriptions are cleaned of commas in the XSLT with <code>translate()</code></td></tr>
+        <tr><td>Header line</td><td>Include Field Name as Headers</td><td>Partner requirement; element names in XSLT chosen to equal partner column names</td></tr>
+        <tr><td>File name</td><td>Header <code>CamelFileName</code> = <code>ORD_${property.OrderID}.csv</code></td><td>The SFTP receiver uses this header as file name when the adapter's file name field is empty or references it (Topic 29)</td></tr>
+        <tr><td>Error handling</td><td>Exception Subprocess with alert mail to <code>integration-support@abc-manufacturing.example.com</code></td><td>A failed conversion must not be silently lost (Topic 27)</td></tr>
+      </tbody>
+    </table>
+    <h3>Test data in and result out</h3>
+    <div class="code"><div class="code-head"><span>JSON · from Salesforce</span></div><pre><code>{
+  "Order": [
+    { "OrderID": "4500000108", "Customer": "500000", "Country": "IN",
+      "Item": [
+        { "Material": "FG100", "Quantity": 5, "Price": 15000 },
+        { "Material": "PACK01", "Quantity": 5, "Price": 45 }
+      ] }
+  ]
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>CSV · ORD_4500000108.csv on the SFTP server</span></div><pre><code>OrderID,Customer,Country,Material,Quantity,Price
+4500000108,500000,IN,FG100,5,15000
+4500000108,500000,IN,PACK01,5,45</code></pre></div>
+    <h3>Production monitoring</h3>
+    <ul>
+      <li>Log level <strong>Info</strong> in production; switch to <strong>Trace</strong> only while analysing (trace expires automatically).</li>
+      <li>Custom header <code>SAP_ApplicationID</code> set to the OrderID in a Content Modifier so support can search messages by order number in Monitor Message Processing.</li>
+      <li>Alert mail on failure with the OrderID and error text from <code>${exception.message}</code>.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>How to test</h3>
+    <ol>
+      <li><strong>Simulation first</strong>: converters are deterministic, so Simulation in the editor catches 90% of problems without a deploy.</li>
+      <li><strong>Postman / Bruno / curl</strong>: POST to <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/convert/json2csv</code>, Basic or OAuth client credentials, <code>Content-Type</code> matching the body.</li>
+      <li><strong>Trace</strong>: in <span class="path">Monitor → Manage Integration Content</span> set log level to Trace, call again, then in Monitor Message Processing open the MPL and click the trace to see the body before and after every converter.</li>
+    </ol>
+    <h3>Simulation, step by step</h3>
+    <ol class="steps">
+      <li><strong>Open the iFlow in edit mode</strong> Simulation runs on the design model; no deployment is needed.</li>
+      <li><strong>Set the start point</strong> Click the arrow right after the Start event and add a simulation start point (flag icon; label may differ by release).</li>
+      <li><strong>Set the end point</strong> Click the arrow into End and add the simulation end point.</li>
+      <li><strong>Provide the input</strong> Paste the body (<code>orders.json</code> or <code>ship_status.csv</code>). Add a <code>Content-Type</code> header if a later step depends on it.</li>
+      <li><strong>Run and inspect</strong> Click the envelope icon on each arrow to see body, headers and properties after every converter.</li>
+      <li><strong>Vary one option at a time</strong> Toggle Include Field Name as Headers, Suppress JSON Root Element, Streaming and so on, and rerun. This is the fastest way to learn the exact behaviour of your converter version.</li>
+    </ol>
+    <h3>Setting up the API client once</h3>
+    <ol class="steps">
+      <li><strong>Create a collection</strong> <code>ABC CPI Topic 10</code> in Postman, Bruno or Hoppscotch.</li>
+      <li><strong>Variables</strong> <code>host</code> (runtime host from the Endpoints tab), <code>clientid</code>, <code>clientsecret</code> (service key).</li>
+      <li><strong>Auth</strong> Basic Auth with the variables, or OAuth 2.0 client credentials with the token URL from the service key (Topic 7).</li>
+      <li><strong>Requests</strong> <code>POST https://{{host}}/http/abc/convert/json2csv</code> with <code>Content-Type: application/json</code>, and <code>POST https://{{host}}/http/abc/convert/csv2json</code> with <code>Content-Type: text/csv</code>. For CSV bodies choose raw text, or binary file upload so line breaks survive.</li>
+      <li><strong>Tests</strong> Check status 200 and, for Lab B, that <code>Shipment</code> is an array (in Postman: <code>pm.expect(Array.isArray(pm.response.json().Shipment)).to.be.true</code>).</li>
+    </ol>
+    <h3>What to check in Monitor</h3>
+    <ul>
+      <li>Status <strong>Completed</strong> vs <strong>Failed</strong>.</li>
+      <li>In the MPL steps list: your converter step names (this is why you name them).</li>
+      <li>Error details text on failed messages: usually names the parser problem (unexpected character, element not allowed).</li>
+    </ul>
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>#</th><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Happy path JSON to CSV</td><td><code>orders.json</code> (3 orders)</td><td>Header plus 3 lines, HTTP 200</td><td>Postman body, MPL Completed</td></tr>
+        <tr><td>2</td><td>Single record JSON</td><td><code>{"Order":{"OrderID":"4500000109",...}}</code> (object, not array)</td><td>Header plus 1 line (JSON to XML gives one Order element either way)</td><td>Postman body</td></tr>
+        <tr><td>3</td><td>CSV single record to JSON</td><td><code>ship_status.csv</code></td><td><code>Shipment</code> is an array with 1 entry</td><td>jq <code>.Shipment | type</code> prints "array"</td></tr>
+        <tr><td>4</td><td>Negative: invalid JSON</td><td><code>{"Order":[{"OrderID":"4500000110",}]}</code> (trailing comma)</td><td>Message Failed, HTTP 500 to caller</td><td>MPL error details mention a JSON parse problem</td></tr>
+        <tr><td>5</td><td>Negative: key with space</td><td><code>{"Order Date":"2026-12-02"}</code></td><td>Message Failed</td><td>Error details mention an invalid XML name / character</td></tr>
+        <tr><td>6</td><td>Negative: wrong separator</td><td>Semicolon CSV to a comma-configured step</td><td>Fails or produces records with the whole line in the first field (depends on XSD and version)</td><td>Trace body after CSV2XML</td></tr>
+        <tr><td>7</td><td>Negative: header line not excluded</td><td>CSV with header, checkbox off</td><td>Extra first record with column names</td><td>Trace, Example 6</td></tr>
+        <tr><td>8</td><td>Special characters</td><td>Customer name "Müller GmbH"</td><td>Umlaut preserved in output</td><td>Open response in an editor with UTF-8</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+    <p>Error texts below are described by symptom; the exact wording depends on the converter version and the underlying parser. Always read the full error in the MPL.</p>
+
+    <h3>Problem 1: CSV output is empty</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Message Completed, response body empty or only the header line</td></tr>
+      <tr><td>Where</td><td>Postman response, trace after XML to CSV</td></tr>
+      <tr><td>Root cause</td><td>Path to Source Element does not match (typo, wrong case, missing namespace prefix, or the XML root is different from what you expected after JSON to XML)</td></tr>
+      <tr><td>Fix</td><td>Open trace, copy the XML before the converter, test the path with <code>xmllint --xpath</code>, correct it in <span class="path">XML to CSV → Processing → Path to Source Element</span></td></tr>
+      <tr><td>Prevention</td><td>Always simulate after changing the upstream JSON or mapping</td></tr>
+    </tbody></table>
+
+    <h3>Problem 2: JSON to XML fails</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Message Failed in the JSON to XML step</td></tr>
+      <tr><td>Where</td><td>MPL error details</td></tr>
+      <tr><td>Root cause</td><td>Invalid JSON, several top-level keys without Add XML Root Element, top-level array, or keys that are not valid XML names</td></tr>
+      <tr><td>Fix</td><td>Validate the JSON with jq; check Add XML Root Element; wrap arrays (Variation 1); rename bad keys with a Groovy pre-step</td></tr>
+      <tr><td>Prevention</td><td>Agree a JSON contract (sample plus schema) with the sender team</td></tr>
+    </tbody></table>
+
+    <h3>Problem 3: Receiver rejects JSON with a type error</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>REST API answers HTTP 400 such as "expected array" or "expected number" (text varies by API)</td></tr>
+      <tr><td>Where</td><td>Receiver response in the MPL / error details</td></tr>
+      <tr><td>Root cause</td><td>Single-item object instead of array, or numbers written as strings</td></tr>
+      <tr><td>Fix</td><td>Enable Streaming with specific array elements; for numbers use Groovy (Variation 3)</td></tr>
+      <tr><td>Prevention</td><td>Always test with exactly one record and with zero records</td></tr>
+    </tbody></table>
+
+    <h3>Problem 4: CSV to XML fails or fields are shifted</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Failure in CSV to XML, or <code>Status</code> contains a date</td></tr>
+      <tr><td>Where</td><td>MPL, trace after the converter</td></tr>
+      <tr><td>Root cause</td><td>Column order in the file differs from element order in the XSD; partner added a column; values contain the separator</td></tr>
+      <tr><td>Fix</td><td>Align XSD order with the file, upload the new XSD (<strong>XML Schema → Select</strong>), redeploy</td></tr>
+      <tr><td>Prevention</td><td>Ask the partner for a file spec with fixed column order and versioning</td></tr>
+    </tbody></table>
+
+    <h3>Problem 5: Strange characters (Ã¼ instead of ü)</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Umlauts or accented names broken in the output</td></tr>
+      <tr><td>Where</td><td>Receiver file, Postman body</td></tr>
+      <tr><td>Root cause</td><td>Sender used ISO-8859-1 but CPI read UTF-8 (or the other way), or the JSON Output Encoding differs from what the receiver expects</td></tr>
+      <tr><td>Fix</td><td>Set the correct charset in the incoming <code>Content-Type</code> (e.g. <code>text/csv; charset=ISO-8859-1</code>) or convert encoding explicitly (Encoder step / Groovy); align JSON Output Encoding</td></tr>
+      <tr><td>Prevention</td><td>Make UTF-8 a contract requirement</td></tr>
+    </tbody></table>
+
+    <h3>Problem 6: OutOfMemory or very slow processing on big files</h3>
+    <table><thead><tr><th>Aspect</th><th>Detail</th></tr></thead><tbody>
+      <tr><td>Symptom</td><td>Large files fail, worker restarts, or processing takes minutes</td></tr>
+      <tr><td>Where</td><td>MPL (failed or retried), tenant performance</td></tr>
+      <tr><td>Root cause</td><td>Converting a very large payload in memory; CSV to XML multiplies size</td></tr>
+      <tr><td>Fix</td><td>Split first (Topic 12: line-break splitter with grouping), convert per chunk; use streaming in XML to JSON</td></tr>
+      <tr><td>Prevention</td><td>Ask the volume question in the design phase</td></tr>
+    </tbody></table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Converter problem"] --> B{"Message Failed?"}
+  B -- "Yes" --> C{"Which step failed?"}
+  C -- "JSON to XML" --> D["Validate JSON, root, arrays, key names"]
+  C -- "CSV to XML" --> E["Check XSD order, separator, header line"]
+  C -- "Receiver call" --> F["Check arrays and types in JSON"]
+  B -- "No" --> G{"Output empty?"}
+  G -- "Yes" --> H["Check record path and namespaces"]
+  G -- "No" --> I{"Characters broken?"}
+  I -- "Yes" --> J["Fix encoding and charset"]
+  I -- "No" --> K["Compare trace before and after converter"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshooting decision tree for converters.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>Converters are syntax, not semantics.</strong> As soon as you need renaming, defaulting, date formats or calculations, put a mapping or XSLT between converters. Do not chain Groovy string hacks onto converters.</li>
+      <li><strong>The zero and one rule.</strong> Every converter design must be tested with 0, 1 and many records. Zero records in XML to CSV with headers may give only the header line; is that what the partner wants? One record in XML to JSON gives an object without streaming.</li>
+      <li><strong>CSV is not a standard.</strong> Quoting, escaping, embedded line breaks, trailing separators and BOMs vary by partner. The converter covers the simple, clean case. For quoted fields with embedded separators, use a mapping-based flat file approach or Groovy with a proper CSV parser.</li>
+      <li><strong>Size math.</strong> A 50 MB CSV with short fields can become several hundred MB of XML because each value gets an opening and closing tag. Split before converting.</li>
+      <li><strong>Namespace discipline.</strong> Namespace prefixes in XPath only work when declared in the iFlow's Runtime Configuration. Prefix names in the payload are irrelevant; the URI must match.</li>
+      <li><strong>Version migration.</strong> When you migrate a converter to a newer version, re-test: new defaults can change output (for example array handling).</li>
+      <li><strong>Contract artefacts.</strong> Keep sample files and the XSD in Git next to the iFlow export; reviewers and testers need them.</li>
+    </ul>
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Convert to XML early, back to target format late</td><td>Convert back and forth several times inside one iFlow</td></tr>
+        <tr><td>Use Streaming plus specific array elements for REST receivers</td><td>Rely on "it worked with two records in test"</td></tr>
+        <tr><td>Set <code>Content-Type</code> after converting</td><td>Return CSV with an <code>application/json</code> header left over from the sender</td></tr>
+        <tr><td>Keep XSD element order identical to CSV column order</td><td>Reorder XSD elements "for readability"</td></tr>
+        <tr><td>Name every converter step clearly</td><td>Leave default names like "XML to CSV Converter 1"</td></tr>
+        <tr><td>Split huge files before conversion</td><td>Convert a 500 MB CSV in one step</td></tr>
+        <tr><td>Use Groovy JsonOutput when types matter</td><td>Post-process converter JSON with regex replacements to remove quotes</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">War story: the Monday morning array</span>A customer master interface ran for weeks without issue in test, always with batches of 20 to 50 records. In production, a Monday batch had exactly one changed customer. XML to JSON produced an object, the CRM API rejected it, and the interface failed every time the batch size was one. Fix: streaming with specific array elements, plus a regression test case with one record.</div>
+    <div class="callout warn"><span class="c-title">War story: the comma in the street name</span>A warehouse CSV broke for addresses like "Plot 12, MIDC". The extra comma shifted every following column, so quantities landed in the carrier field. The partner could not handle quoted fields. Resolution: switch to pipe separator by agreement, and a <code>translate()</code> in the XSLT that removes pipes from free text.</div>
+    <div class="callout warn"><span class="c-title">War story: the invisible BOM</span>A partner's CSV started with a UTF-8 byte order mark. The first column header became an unprintable character plus "OrderID", and a header-based check failed. Notepad++ showed "UTF-8-BOM" in the status bar; a one-line Groovy pre-step that strips the BOM fixed it.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. Name the four standard converters in CPI and where they are in the palette.</summary><div class="answer"><p>XML to CSV, CSV to XML, XML to JSON, JSON to XML, under Message Transformers → Converter.</p></div></details>
+    <details class="qa"><summary>Q2. Why does CSV to XML need an XSD but XML to CSV does not?</summary><div class="answer"><p>CSV has no element names, so the converter needs a schema to know what to call each field and how to nest it. XML already contains names, so XML to CSV only needs the record path.</p></div></details>
+    <details class="qa"><summary>Q3. What does Include Field Name as Headers do?</summary><div class="answer"><p>It writes a first line with the field element names (OrderID, Customer...) before the data lines.</p></div></details>
+    <details class="qa"><summary>Q4. What does Suppress JSON Root Element do?</summary><div class="answer"><p>It removes the outer JSON key that represents the XML root, so <code>{"Orders":{"Order":[...]}}</code> becomes <code>{"Order":[...]}</code>.</p></div></details>
+    <details class="qa"><summary>Q5. Does a converter change headers or properties?</summary><div class="answer"><p>No. Only the body changes. You must set <code>Content-Type</code> or other headers yourself.</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. A REST receiver fails only when one record is sent. Why, and how do you fix it?</summary><div class="answer"><p>Without streaming, XML to JSON produces an object for a single element and an array for repeated elements. Enable Streaming and configure the record element as an array element, or build JSON in Groovy.</p></div></details>
+    <details class="qa"><summary>Q7. The JSON from Salesforce has two top-level keys. JSON to XML fails. What do you change?</summary><div class="answer"><p>Check Add XML Root Element and give it a name; XML allows only one root element.</p></div></details>
+    <details class="qa"><summary>Q8. The partner sends header, item and trailer lines in one CSV. How do you approach it?</summary><div class="answer"><p>For simple cases use the Record Marker to pick the item records and test how other lines are handled in your version. For real header/item hierarchies, use a message mapping with a suitable structure or Groovy with a CSV parser, then validate the trailer count.</p></div></details>
+    <details class="qa"><summary>Q9. You must send nested order and item XML as CSV. What do you do?</summary><div class="answer"><p>Flatten with XSLT or message mapping into one element per item line containing header fields, then XML to CSV on that line element.</p></div></details>
+    <details class="qa"><summary>Q10. The target API needs numbers as JSON numbers. Can XML to JSON do that?</summary><div class="answer"><p>The standard non-schema conversion writes strings. Check whether your converter version supports schema-based conversion; otherwise build the JSON in Groovy with JsonOutput and typed values.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. XML to CSV returns only a header line. Where do you look?</summary><div class="answer"><p>The record path. Compare it with the trace payload before the converter, including root name and namespace prefixes, and verify with an XPath tool.</p></div></details>
+    <details class="qa"><summary>Q12. After CSV to XML the first record contains column names. Why?</summary><div class="answer"><p>Exclude First Line Header is unchecked while the file contains a header line.</p></div></details>
+    <details class="qa"><summary>Q13. Umlauts are broken after conversion. What are the likely causes?</summary><div class="answer"><p>Charset mismatch between the sender's encoding and how CPI read the body, or the JSON output encoding differs from the receiver's expectation. Fix the charset in Content-Type or convert encoding explicitly.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. When would you NOT use a converter?</summary><div class="answer"><p>When the structure must change (use mapping/XSLT), when types matter in JSON (Groovy), when CSV needs complex quoting or multi-level records, or when files are too large to convert in one go (split first).</p></div></details>
+    <details class="qa"><summary>Q15. Explain the "XML sandwich" and its trade-offs.</summary><div class="answer"><p>Convert inbound to XML, process with XML-based steps, convert to the target format at the end. Benefit: all XPath-based steps and mappings work. Cost: extra memory and CPU for conversions; for pure JSON-to-JSON flows with small logic a Groovy-only approach can be leaner.</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw an iFlow that takes a 100 MB CSV from SFTP, enriches each order from S/4HANA and posts JSON to a REST API in batches of 100.</summary><div class="answer"><p>SFTP sender → Iterating Splitter with Line Break and Grouping 100 (Topic 12) → CSV to XML with XSD (header excluded only for the first chunk or removed before splitting) → Content Enricher / Request-Reply to S/4HANA OData (Topic 15) → mapping → XML to JSON with streaming arrays → HTTP receiver → Exception Subprocess with alert. Mention memory, idempotency (Topic 26) and monitoring.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">P-S-H for CSV, X-P-S-E-H for CSV to XML, S-S-A-N for JSON</div>
+      <p><strong>XML to CSV:</strong> Path, Separator, Headers. <strong>CSV to XML:</strong> XSD, Path, Separator, Exclude header (and the Marker). <strong>XML to JSON:</strong> Suppress root, Streaming, Arrays, Namespaces.</p>
+      <p><strong>One-line trick:</strong> "CSV has no names, so it needs a Schema; JSON has no single root, so it needs a Root."</p>
+      <p><strong>Real-life analogy:</strong> A converter is a travel plug adapter. A mapping is a voltage transformer.</p>
+      <div class="flow-line"><span>JSON or CSV in</span><i>→</i><span>to XML</span><i>→</i><span>XPath, Router, Mapping</span><i>→</i><span>to target</span><i>→</i><span>set Content-Type</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Converter</th><th>Must-remember settings</th></tr></thead>
+      <tbody>
+        <tr><td>XML to CSV</td><td>Path to Source Element, Field Separator, Include Field Name as Headers, Include Parent Element, Include Attribute Values</td></tr>
+        <tr><td>CSV to XML</td><td>XML Schema, Path to Target Element, Record Marker, Field Separator, Exclude First Line Header</td></tr>
+        <tr><td>XML to JSON</td><td>JSON Output Encoding, Suppress JSON Root Element, Streaming with array elements, Use Namespace Mapping, JSON Prefix Separator</td></tr>
+        <tr><td>JSON to XML</td><td>Use Namespace Mapping, JSON Prefix Separator, Add XML Root Element with name and namespace</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Converters: 3-minute revision</span><span>Topic 10</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Converters change the body syntax between XML, CSV and JSON. Meaning, field names and hierarchy stay the same</td></tr>
+          <tr><td>Why it exists</td><td>Systems speak different formats; CPI's XPath-based steps need XML</td></tr>
+          <tr><td>Key settings</td><td>Record path, field separator, header line, XSD, record marker, suppress root, streaming arrays, add root, namespace mapping</td></tr>
+          <tr><td>Expressions/code</td><td><code>/Orders/Order</code>; wrap arrays with <code>{"Order":${in.body}}</code>; Groovy <code>JsonOutput.toJson</code> for typed JSON</td></tr>
+          <tr><td>Typical errors</td><td>Empty CSV (wrong path), header line as record, single-item object, invalid JSON keys, encoding</td></tr>
+          <tr><td>Performance tip</td><td>Split big files first; XML is much larger than CSV; use XML to JSON streaming</td></tr>
+          <tr><td>Security tip</td><td>Do not log full payloads with personal data in production; Trace only temporarily</td></tr>
+          <tr><td>Interview one-liner</td><td>"Converter for syntax, mapping for semantics, Groovy for types."</td></tr>
+          <tr><td>Memory trick</td><td>CSV needs a Schema, JSON needs a Root</td></tr>
+          <tr><td>Senior tip</td><td>Always test 0, 1 and many records, and set Content-Type after converting</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>Q1. Which converter option prevents the first CSV line from becoming a data record?</summary><div class="answer"><p>Exclude First Line Header in CSV to XML.</p></div></details>
+    <details class="qa"><summary>Q2. You get <code>"Qty":"2"</code> but need <code>"Qty":2</code>. What are your options?</summary><div class="answer"><p>Schema-based conversion if your converter version offers it, otherwise Groovy with typed values.</p></div></details>
+    <details class="qa"><summary>Q3. What is the XML result of JSON <code>{"Price":{"@currency":"INR","$":"45"}}</code>?</summary><div class="answer"><p><code>&lt;Price currency="INR"&gt;45&lt;/Price&gt;</code></p></div></details>
+    <details class="qa"><summary>Q4. Your XPath record path uses <code>ns0:</code> and the output is empty. What did you forget?</summary><div class="answer"><p>To declare <code>xmlns:ns0=...</code> in the iFlow Runtime Configuration Namespace Mapping.</p></div></details>
+    <details class="qa"><summary>Q5. Why must the XSD element order match the CSV column order?</summary><div class="answer"><p>CSV to XML assigns fields by position to the XSD elements of the record.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Shipment status round trip</span>
+      <p><strong>Goal:</strong> Build <code>ABC_Postman_to_Postman_ShipRoundTrip</code> that accepts the warehouse CSV and returns JSON for Salesforce plus a CSV echo for audit.</p>
+      <p><strong>Input file:</strong></p>
+      <div class="code"><div class="code-head"><span>CSV · input</span></div><pre><code>OrderID;Status;ShipDate;Carrier
+4500000101;SHIPPED;2026-11-30;BlueDart
+4500000102;IN_TRANSIT;2026-12-01;DHL
+4500000103;SHIPPED;2026-12-02;FedEx</code></pre></div>
+      <p><strong>Requirements:</strong></p>
+      <ol>
+        <li>Semicolon separated, header line present.</li>
+        <li>Output JSON without root, <code>Shipment</code> always an array.</li>
+        <li>Response <code>Content-Type: application/json</code>.</li>
+        <li>Store a comma-separated CSV version of the XML as an MPL attachment named <code>AuditCSV</code> (hint: Groovy <code>addAttachmentAsString</code> after an XML to CSV step on a copy, Topic 8).</li>
+      </ol>
+      <p><strong>Acceptance criteria:</strong> 3 records give an array of 3; a file with 1 record gives an array of 1; a file with a wrong separator fails with a clear error in Monitor.</p>
+      <p><strong>Stretch goal:</strong> Add Use Namespace Mapping and prefix keys with <code>abc</code> for a partner that wants namespaced JSON.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <p>HTTPS sender → CSV to XML (XSD ShipStatus, path <code>/ShipStatusList/Shipment</code>, separator <code>;</code>, Exclude First Line Header) → Content Modifier saves <code>${in.body}</code> to property <code>ShipXML</code> → XML to CSV (path <code>/ShipStatusList/Shipment</code>, comma, headers) → Groovy attaches body as <code>AuditCSV</code> → Content Modifier restores body from <code>${property.ShipXML}</code> → XML to JSON (Suppress root, Streaming, array element <code>/ShipStatusList/Shipment</code>) → Content Modifier <code>Content-Type: application/json</code>.</p>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

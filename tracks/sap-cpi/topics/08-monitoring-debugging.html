@@ -1,0 +1,1005 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monitoring, Tracing &amp; Debugging · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="08-monitoring-debugging.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 8 · Phase 1 · Foundations</div>
+    <h1>Monitoring, Tracing &amp; Debugging</h1>
+    <p>Find any message, read its processing log, switch on trace to see the payload at every step, add attachments and searchable business IDs with Groovy, and fix deployment errors, while respecting the limits and retention of the monitoring data.</p>
+    <div class="hero-chips"><span>Message Processing Log</span><span>Log level Trace</span><span>Manage Integration Content</span><span>SAP_ApplicationID</span><span>addCustomHeaderProperty</span><span>addAttachmentAsString</span><span>MessageProcessingLogs API</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>Every time an iFlow processes a message, Cloud Integration writes a <strong>message processing log</strong> (MPL): a record of when the message started and ended, which iFlow handled it, its final status, the steps it passed (depending on the log level) and any error. The <strong>Monitor</strong> area of Integration Suite is the window onto these logs and onto the deployed content itself.</p>
+    <p>Why does this matter so much? Because in production nobody watches messages flow. Something goes wrong at 02:00, a business user notices at 09:00 that order <code>4500000107</code> never reached the warehouse, and you have to find out within minutes what happened to that one message among thousands. Good monitoring design (meaningful IDs, the right log level, careful attachments) is what makes that possible. Senior consultants are judged more on how fast they fix incidents than on how elegantly they model iFlows.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>The MPL is the parcel tracking page of a courier. Every parcel (message) gets a tracking number (Message ID). The basic page shows "picked up, delivered" (log level Info). If you pay for detailed tracking (Debug) you see every hub it passed. Trace is like opening the parcel at every hub and photographing the contents: extremely useful, but expensive, privacy-sensitive, and therefore switched off automatically after a short time. A custom header property is the sender's own reference written on the label ("order 4500000101"), so you can search by your own number instead of the courier's.</div>
+
+    <h3>Where monitoring data comes from</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  subgraph RT["Runtime: deployed iFlow"]
+    S1["Step 1"] --> S2["Step 2"] --> S3["Step 3"]
+  end
+  RT -->|"status, steps, errors"| MPL["Message processing log"]
+  RT -->|"payload per step, only with Trace"| TR["Trace data"]
+  RT -->|"Groovy messageLog"| AT["Attachments and custom header properties"]
+  MPL --> UI["Monitor UI"]
+  TR --> UI
+  AT --> UI
+  MPL --> API["OData API MessageProcessingLogs"]
+  AT --> API
+  API --> TOOLS["Scripts, dashboards, SAP Cloud ALM"]
+</pre>
+      <div class="diagram-caption">Figure: One message produces an MPL; trace data and attachments are extra. You read all of it in the Monitor UI or via the OData API.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Message processing log (MPL)</td><td>The log record of one message run through one iFlow: status, timestamps, artifact, steps, errors, IDs.</td></tr>
+        <tr><td>Message ID / MPL ID</td><td>The unique ID of the MPL (available in the iFlow as property <code>SAP_MessageProcessingLogID</code>). This is the number you search for.</td></tr>
+        <tr><td>Correlation ID</td><td>An ID shared by all MPLs that belong to one business process, for example a message and the follow-up messages created via JMS or ProcessDirect.</td></tr>
+        <tr><td>Application ID</td><td>A business ID you set yourself through header <code>SAP_ApplicationID</code>, for example the order number. Shown in the MPL and searchable.</td></tr>
+        <tr><td>Status</td><td>Result of processing: Completed, Failed, Retry, Processing, Escalated, Cancelled, Discarded, Abandoned.</td></tr>
+        <tr><td>Log level</td><td>How much detail the MPL contains: None, Info, Debug, Trace. Set per deployed iFlow.</td></tr>
+        <tr><td>Trace</td><td>The log level that additionally stores headers, properties and payload at each step. Switches back automatically after a short time; the data is deleted after a short retention.</td></tr>
+        <tr><td>MPL attachment</td><td>A document (payload, note, error text) you attach to the MPL from a Groovy script. Visible to users with payload access.</td></tr>
+        <tr><td>Custom header property</td><td>A searchable name/value pair added to the MPL from Groovy, for example <code>OrderID=4500000101</code>.</td></tr>
+        <tr><td>Message log factory</td><td>The object <code>messageLogFactory</code> available in Groovy scripts; it gives you the <code>MessageLog</code> of the current message.</td></tr>
+        <tr><td>Manage Integration Content</td><td>Monitor page listing every deployed artifact with its status, endpoints, log configuration and deployment details.</td></tr>
+        <tr><td>Deployment status</td><td>Starting, Started, Error (and transitional states): whether the runtime artifact is running.</td></tr>
+        <tr><td>Retention</td><td>How long the tenant keeps monitoring data before deleting it automatically.</td></tr>
+        <tr><td>Audit log / system log files</td><td>Tenant-level logs: who changed what (audit) and technical runtime logs (system log files, for example HTTP access logs), found under Access Logs.</td></tr>
+        <tr><td>OData API</td><td>REST interface of the tenant (path <code>/api/v1/...</code>) to read MPLs, attachments and errors programmatically.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>The monitoring tools at a glance</h3>
+    <div class="card-grid">
+      <div class="card"><h4>Monitor Message Processing</h4><p>One message at a time: status, error, steps, attachments, trace. Your daily tool.</p></div>
+      <div class="card"><h4>Manage Integration Content</h4><p>The deployed artifacts: running or not, endpoints, log level, undeploy and restart.</p></div>
+      <div class="card"><h4>Access Logs</h4><p>Audit log (who changed what) and system log files (HTTP access, technical logs) for things that never became an MPL.</p></div>
+      <div class="card"><h4>OData API</h4><p>Everything above as JSON for scripts, reports and dashboards.</p></div>
+      <div class="card"><h4>SAP Cloud ALM</h4><p>SAP's central operations tool: monitors several tenants and services, with alerting. Optional, depends on your contract.</p></div>
+    </div>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>On Monday morning the warehouse partner says order <code>4500000107</code>, sent on Saturday, received no acknowledgement. The support engineer types <code>4500000107</code> into the Monitor search. Because the iFlow sets <code>SAP_ApplicationID</code> to the order number, one MPL appears: status Failed, error "XML parsing" at the Content Modifier. The attached inbound payload shows the partner sent an unclosed <code>&lt;Item&gt;</code> tag. Total time to root cause: two minutes, without asking the partner for logs. That is the outcome this topic teaches.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">iFlow</div><div class="v">ABC_Partner_to_CPI_OrderAck</div></div>
+      <div class="data-card"><div class="k">Application ID</div><div class="v">Order number</div></div>
+      <div class="data-card"><div class="k">Custom headers</div><div class="v">OrderID, Customer</div></div>
+      <div class="data-card"><div class="k">Default log level</div><div class="v">Info</div></div>
+      <div class="data-card"><div class="k">Alert mailbox</div><div class="v">integration-support@abc-manufacturing.example.com</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Your tenant with the Monitor area</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite enabled via the trial booster</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Production-like retention and roles</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Some monitoring features (for example Cloud ALM integration) depend on your contract</td></tr>
+        <tr><td>Postman</td><td>Send test messages; call the monitoring OData API</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a> (open source)</td><td>Reuse the collection from Topic 7</td></tr>
+        <tr><td>curl</td><td>Every HTTP call on this page</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td>Use <code>curl.exe</code> in Windows PowerShell</td></tr>
+        <tr><td>jq (optional)</td><td>Pretty-print and filter JSON from the API</td><td><a href="https://jqlang.org" target="_blank" rel="noopener">jqlang.org</a></td><td>Open source</td><td>Itself open source</td><td>Single binary</td></tr>
+        <tr><td>Apache Groovy (optional)</td><td>Try script syntax locally before pasting into CPI</td><td><a href="https://groovy-lang.org/download.html" target="_blank" rel="noopener">groovy-lang.org</a></td><td>Open source</td><td>Itself open source</td><td>CPI classes such as <code>Message</code> are not available locally; mock them (Topic 21)</td></tr>
+        <tr><td>JDK for Groovy</td><td>Groovy needs a Java runtime</td><td><a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td><td>Open source</td><td>Itself open source</td><td>Optional</td></tr>
+        <tr><td>Code editor</td><td>Edit scripts and payloads</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>Groovy extension for syntax highlighting</td></tr>
+        <tr><td>SAP Help Portal</td><td>Current statuses, log levels, limits</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Monitor Message Processing" and "message processing log"</td></tr>
+        <tr><td>SAP Business Accelerator Hub</td><td>Reference of the Cloud Integration OData APIs (MessageProcessingLogs)</td><td><a href="https://api.sap.com" target="_blank" rel="noopener">api.sap.com</a></td><td>Free with SAP account</td><td><a href="https://wiremock.org" target="_blank" rel="noopener">WireMock</a> to mock API responses locally</td><td>Search "Cloud Integration" API packages</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles and capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Typical role collection</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>See message list and MPL details</td><td><code>PI_Integration_Developer</code>, <code>PI_Business_Expert</code>, <code>PI_Administrator</code></td><td>Read access to monitoring data</td></tr>
+        <tr><td>See trace payloads and MPL attachments</td><td><code>PI_Business_Expert</code> or <code>PI_Administrator</code></td><td>Payload access is a separate authorization because payloads may contain personal data (role names may differ in your setup)</td></tr>
+        <tr><td>Change log level, undeploy, restart</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>In production often restricted to the operations team</td></tr>
+        <tr><td>Read MPLs via OData API</td><td>Service instance Process Integration Runtime, plan <code>api</code>, with a monitoring-read role</td><td>Pick the role that grants monitoring data read in the instance form (for example a role named like <code>MonitoringDataRead</code>; check SAP Help for the exact names)</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Trial vs enterprise for monitoring</h4>
+    <table>
+      <thead><tr><th>Aspect</th><th>Trial</th><th>Enterprise</th></tr></thead>
+      <tbody>
+        <tr><td>Monitor UI, MPL, Trace</td><td>Available</td><td>Available</td></tr>
+        <tr><td>Payload access</td><td>Your trial user usually has all role collections from the booster</td><td>Separated by role collection; request access</td></tr>
+        <tr><td>OData API (plan <code>api</code>)</td><td>Usually available in trial; add the plan in Entitlements if missing</td><td>Must be entitled</td></tr>
+        <tr><td>SAP Cloud ALM</td><td>Not part of the trial lab</td><td>Included with many cloud subscriptions; check your contract</td></tr>
+        <tr><td>Data volume</td><td>Tiny, so limits are never reached</td><td>Real volumes make attachment policy important</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="06-cpi-architecture-camel.html">Topic 6</a>: headers, properties, body.</li>
+      <li><a href="07-first-iflow.html">Topic 7</a>: you have <code>ABC_Partner_to_CPI_OrderAck</code> deployed and can call it with curl or Postman. This lab extends that iFlow.</li>
+      <li>Groovy is introduced properly in <a href="21-groovy-basics.html">Topic 21</a>; here you only paste a short script.</li>
+    </ul>
+
+    <h3>4. Sample files</h3>
+    <p>You reuse <code>order.xml</code> from Topic 7 and add two files: <code>order-108.xml</code> (valid, another order) and <code>order-bad.xml</code> (malformed). Both are shown in Chapter 4.</p>
+
+    <h3>5. Readiness checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Topic 7 iFlow deployed and Started</td><td>Monitor → Manage Integration Content</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Token or basic auth working</td><td>curl returns 200</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Payload access role assigned</td><td>You can open a trace payload (Chapter 4 step 20)</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td><code>api</code> plan service key</td><td>Needed only for the OData API part</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>jq installed</td><td><code>jq --version</code></td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Groovy and JDK installed locally</td><td><code>groovy --version</code>; needed only for the local mock test in Chapter 5</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Access to Access Logs</td><td>Monitor shows the Access Logs section (administrator-type role)</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Topic 7 env file <code>abc-dev.env</code></td><td><code>source abc-dev.env</code> sets TOKEN_URL, CLIENT_ID, CLIENT_SECRET, ENDPOINT</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>Under the hood</h3>
+    <ul>
+      <li><strong>MPL creation.</strong> When an exchange starts, the runtime creates an MPL entry with status Processing. As steps run, events are collected according to the log level. At the end the status becomes Completed, Failed or another final status. MPLs are persisted in the tenant database, so writing very large MPLs costs database space and time.</li>
+      <li><strong>Log level is a runtime setting.</strong> It is stored per deployed artifact, not in the iFlow model. Changing it takes effect without redeploying. Redeploying an iFlow normally keeps the configured level; transporting to another tenant does not carry it.</li>
+      <li><strong>Trace.</strong> With Trace, the runtime copies the message content (headers, properties, body) at each step into trace storage. This multiplies memory and database usage, which is why Trace is time-limited and its data deleted quickly.</li>
+      <li><strong>Attachments and custom header properties</strong> are written only when your script calls the MessageLog API. They are independent of the log level: an attachment written at Info level is still stored. That is both useful and dangerous (Chapter 9).</li>
+      <li><strong>Before the iFlow.</strong> Requests rejected by authentication, authorization or CSRF checks do not create an MPL (Topic 7). Look in system log files (HTTP access logs) or client logs.</li>
+    </ul>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Exchange starts"] --> B["MPL created: Processing"]
+  B --> C{"Log level"}
+  C -->|"None or Info"| D["Record start, errors, final status"]
+  C -->|"Debug"| E["Record every step"]
+  C -->|"Trace"| F["Record every step plus content snapshot"]
+  D --> G{"Script calls messageLog?"}
+  E --> G
+  F --> G
+  G -->|"Yes"| H["Store attachments and custom header properties"]
+  G -->|"No"| I["Nothing extra"]
+  H --> J["Final status written"]
+  I --> J
+</pre>
+      <div class="diagram-caption">Figure: Log level decides step detail and content snapshots; scripts add attachments and searchable properties regardless of the level.</div>
+    </div>
+
+    <h3>The Monitor overview page</h3>
+    <p><span class="path">Integration Suite → Monitor → Integrations and APIs</span> shows sections of tiles. Each tile is a saved filter with a counter. Exact tile names can differ by release.</p>
+    <table>
+      <thead><tr><th>Section</th><th>Typical tiles</th><th>What you use it for</th></tr></thead>
+      <tbody>
+        <tr><td>Monitor Message Processing</td><td>All Integration Flows, Failed Messages, Retry Messages, Completed Messages (with a time window such as past hour or past 24 hours); you can add your own tiles</td><td>Find messages by status, time and artifact</td></tr>
+        <tr><td>Manage Integration Content</td><td>All, Started, Error</td><td>Deployment status, endpoints, log level, undeploy and restart</td></tr>
+        <tr><td>Manage Security</td><td>Security Material, Keystore, User Roles, Access Policies, JDBC Material, Connectivity Tests and others</td><td>Credentials and certificates (Topic 30)</td></tr>
+        <tr><td>Manage Stores</td><td>Data Stores, Variables, Message Queues, Number Ranges</td><td>Persisted data (Topics 24, 27)</td></tr>
+        <tr><td>Access Logs</td><td>Audit Log, System Log Files</td><td>Who did what; HTTP access and technical logs</td></tr>
+        <tr><td>Manage Locks</td><td>Message Locks, Design Time Artifact Locks</td><td>Release stuck locks (for example after an editing session crashed)</td></tr>
+      </tbody>
+    </table>
+    <p>To add your own tile, use the tile with the <strong>+</strong> sign in the Monitor Message Processing section and choose status, time and artifact, for example "Failed, past 24 hours, ABC_Partner_to_CPI_OrderAck".</p>
+
+    <h3>Message list: filters</h3>
+    <table>
+      <thead><tr><th>Filter</th><th>Values</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Time</strong></td><td>Past minute, hour, 24 hours, week, month, custom range</td><td>Past 24 Hours</td><td>Custom ranges cannot go beyond retention; old messages are simply gone</td></tr>
+        <tr><td><strong>Status</strong></td><td>All, Completed, Failed, Retry, Processing, Escalated, Cancelled, Discarded, Abandoned (list may vary)</td><td>Failed</td><td>"All" combined with a wide time range on a busy tenant is slow</td></tr>
+        <tr><td><strong>Artifact</strong></td><td>All Integration Flows or one artifact</td><td>ABC_Partner_to_CPI_OrderAck</td><td>Use the artifact filter first; it narrows the search dramatically</td></tr>
+        <tr><td><strong>ID</strong></td><td>Message ID, Correlation ID, Application ID (and in newer releases other IDs)</td><td>4500000107</td><td>Application ID search works only if your iFlow sets <code>SAP_ApplicationID</code></td></tr>
+        <tr><td>Custom header search</td><td>Name and value of a custom header property</td><td>OrderID = 4500000107</td><td>Available in newer releases of the Monitor UI (label may differ by release); always available via the OData API</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Message statuses</h3>
+    <table>
+      <thead><tr><th>Status</th><th>Meaning</th><th>Typical cause</th><th>Final?</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Processing</strong></td><td>Still running</td><td>Long-running call, waiting for a receiver</td><td>No</td></tr>
+        <tr><td><strong>Completed</strong></td><td>Processed successfully</td><td>Normal end</td><td>Yes</td></tr>
+        <tr><td><strong>Failed</strong></td><td>An error ended processing, no automatic retry</td><td>Mapping error, receiver error, script exception</td><td>Yes</td></tr>
+        <tr><td><strong>Retry</strong></td><td>Failed but will be retried</td><td>Message from a JMS queue or sender with retry configured; receiver temporarily down</td><td>No</td></tr>
+        <tr><td><strong>Escalated</strong></td><td>Ended in an escalation state</td><td>Escalation End event modelled by you, or certain error situations in synchronous processing</td><td>Yes</td></tr>
+        <tr><td><strong>Cancelled</strong></td><td>Stopped manually</td><td>An operator cancelled a message in retry</td><td>Yes</td></tr>
+        <tr><td><strong>Discarded</strong></td><td>Not processed by this run</td><td>For example in polling or scheduled scenarios where processing was not started or taken over elsewhere; see SAP Help for the exact cases</td><td>Yes</td></tr>
+        <tr><td><strong>Abandoned</strong></td><td>Processing interrupted without a final status for a long time</td><td>Runtime node restart or crash during processing</td><td>Yes</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Log levels</h3>
+    <table>
+      <thead><tr><th>Level</th><th>What is recorded</th><th>Use</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><strong>None</strong></td><td>Minimal: status and basic information, no step details</td><td>Very high volume, low-value flows</td><td>Errors are still visible, but you lose the step history</td></tr>
+        <tr><td><strong>Info</strong></td><td>Default. Start, end, errors and important events</td><td>Production default</td><td>You do not see which route a message took</td></tr>
+        <tr><td><strong>Debug</strong></td><td>Every processing step</td><td>Analysing logic issues without seeing content</td><td>More database load; some releases limit how long Debug stays active (check SAP Help)</td></tr>
+        <tr><td><strong>Trace</strong></td><td>Every step plus headers, properties and payload per step</td><td>Debugging data problems</td><td>Automatically falls back after a short period (commonly documented as about 10 minutes) and trace data is deleted after a short retention (commonly about 1 hour). Needs payload access role</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Hedge on numbers</span>The trace activation period and retention, MPL retention (commonly 30 days) and attachment size limits are set by SAP and have changed over releases. Treat every number on this page as "typical", and confirm the current values in SAP Help under message processing log and trace limits before you promise anything to a customer.</div>
+
+    <h3>Retention and limits (typical values, verify in SAP Help)</h3>
+    <table>
+      <thead><tr><th>Data</th><th>Typical retention or limit</th><th>Consequence</th></tr></thead>
+      <tbody>
+        <tr><td>MPL (status, steps, IDs)</td><td>Commonly 30 days</td><td>Older messages cannot be found; export what you must keep</td></tr>
+        <tr><td>Trace activation</td><td>Short period, commonly about 10 minutes</td><td>Resend test messages quickly after enabling</td></tr>
+        <tr><td>Trace content</td><td>Short retention, commonly about 1 hour</td><td>Analyse right away or copy what you need</td></tr>
+        <tr><td>MPL attachments</td><td>Retained with the MPL; limits on size and volume apply</td><td>Large or many attachments may be dropped or rejected; design for errors only</td></tr>
+        <tr><td>Custom header properties</td><td>Limits on value length and count apply</td><td>Use short business keys, not payload fragments</td></tr>
+        <tr><td>Audit log</td><td>Tenant-defined retention</td><td>Export regularly if auditors require longer history</td></tr>
+        <tr><td>Data stores and JMS queues</td><td>Own retention settings (Topics 24, 27)</td><td>Not monitoring data, but often checked in the same incident</td></tr>
+      </tbody>
+    </table>
+
+    <h3>MPL detail page: what each area shows</h3>
+    <table>
+      <thead><tr><th>Area</th><th>Fields</th><th>What it tells you</th></tr></thead>
+      <tbody>
+        <tr><td>Status header</td><td>Status, processing time, last updated</td><td>Result and duration</td></tr>
+        <tr><td>Properties</td><td>Message ID, Correlation ID, Application ID, Sender, Receiver, message type (labels may differ)</td><td>IDs to search and correlate</td></tr>
+        <tr><td>Artifact details</td><td>Name, ID, package, deployed on, deployed by</td><td>Which version of which iFlow processed it</td></tr>
+        <tr><td>Error details</td><td>Exception text, failing step</td><td>The starting point for any Failed message</td></tr>
+        <tr><td>Logs</td><td>Log level, runs and steps; link to the step list or text view; link to Trace if trace data exists</td><td>Path through the iFlow</td></tr>
+        <tr><td>Attachments</td><td>Name, type, size; open or download</td><td>Payloads and notes written by scripts</td></tr>
+        <tr><td>Custom header properties</td><td>Name and value list</td><td>Business keys added by scripts</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Manage Integration Content: every action</h3>
+    <table>
+      <thead><tr><th>Element</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Status column</td><td>Starting, Started, Error (and transitional states such as stopping)</td><td>Started</td><td>Error means the runtime artifact is not running; calls get 404 or 503-type errors</td></tr>
+        <tr><td><strong>Endpoints</strong> tab</td><td>Lists URLs of sender endpoints (HTTPS, SOAP and so on)</td><td>.../http/abc/order/ack</td><td>Only for adapters that expose endpoints</td></tr>
+        <tr><td>Status details / error</td><td>Deployment error text</td><td>Duplicate address, missing credential</td><td>Read the full text; the first line is often generic</td></tr>
+        <tr><td><strong>Log Configuration</strong></td><td>Shows and changes the log level of the artifact</td><td>Trace</td><td>Only allowed levels appear; Trace may need a tenant-wide setting to be allowed (label may differ by release)</td></tr>
+        <tr><td><strong>Undeploy</strong></td><td>Stops and removes the runtime artifact</td><td>Retire flow</td><td>Endpoints disappear immediately</td></tr>
+        <tr><td><strong>Restart</strong></td><td>Restarts the runtime artifact</td><td>After credential change</td><td>Messages in flight may be affected</td></tr>
+        <tr><td>Download</td><td>Downloads the deployed artifact</td><td>Compare with design</td><td>Availability depends on artifact type and settings</td></tr>
+        <tr><td>Navigate to design / monitor messages</td><td>Jumps to the editor or the filtered message list</td><td>Quick navigation</td><td>Labels vary by release</td></tr>
+      </tbody>
+    </table>
+
+    <h3>How to read an error text</h3>
+    <p>Error details in an MPL are Java exception texts. They look intimidating, but they always have the same structure. Read them like this:</p>
+    <table>
+      <thead><tr><th>Part</th><th>What to look for</th><th>Example (illustrative, not exact text)</th></tr></thead>
+      <tbody>
+        <tr><td>Exception class</td><td>The kind of problem: parsing, HTTP response, script, mapping, timeout</td><td>A class name containing "XPath", "SAXParse", "HttpResponse", "Groovy", "Timeout"</td></tr>
+        <tr><td>Message</td><td>The human-readable reason</td><td>"element type Item must be terminated by the matching end-tag"</td></tr>
+        <tr><td>Step reference</td><td>Which step failed (step name or ID such as CallActivity_x)</td><td>Your step name, if you named it well</td></tr>
+        <tr><td>Cause chain</td><td>"caused by" sections; the last cause is usually the real root</td><td>An HTTP 401 from a receiver wrapped in a generic exception</td></tr>
+        <tr><td>Receiver response</td><td>For HTTP-based receivers, status code and sometimes the response body</td><td>Status code 400 with the receiver's error message</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Name your steps</span>Step names appear in logs and traces. "Content Modifier 1" tells you nothing at 02:00; "Set Monitoring IDs" tells you exactly where to look.</div>
+
+    <h3>Special headers and the MessageLog API</h3>
+    <table>
+      <thead><tr><th>Name</th><th>Kind</th><th>Effect in Monitor</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td><code>SAP_ApplicationID</code></td><td>Message header</td><td>Shown as Application ID; searchable in the ID filter</td><td>4500000101</td></tr>
+        <tr><td><code>SAP_Sender</code> / <code>SAP_Receiver</code></td><td>Message headers</td><td>Shown as Sender / Receiver in the MPL</td><td>WarehousePartner / CPI</td></tr>
+        <tr><td><code>SAP_MessageType</code></td><td>Message header</td><td>Shown as message type</td><td>OrderAck</td></tr>
+        <tr><td><code>SAP_MessageProcessingLogCustomStatus</code></td><td>Exchange property</td><td>Custom status value on the MPL (useful for dashboards)</td><td>DUPLICATE_IGNORED</td></tr>
+        <tr><td><code>messageLog.addCustomHeaderProperty(name, value)</code></td><td>Groovy API</td><td>Adds a searchable name/value pair; can be called several times with the same name</td><td>OrderID / 4500000101</td></tr>
+        <tr><td><code>messageLog.addAttachmentAsString(name, text, mimeType)</code></td><td>Groovy API</td><td>Adds an attachment</td><td>"Inbound order", body, "text/xml"</td></tr>
+        <tr><td><code>messageLog.setStringProperty(name, value)</code></td><td>Groovy API</td><td>Adds a property to the MPL log entries (not searchable like custom header properties)</td><td>"Route", "IN"</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">Releases and Neo</span>The monitoring UI was redesigned several times; older tenants show a two-pane list with "Logs" and "Attachments" tabs, newer ones a detail page with more sections. In Neo, trace could be enabled in a similar way, but access and retention differed. On Cloud Foundry, SAP Cloud ALM and the OData API are the recommended way to centralise monitoring across tenants.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>You extend <code>ABC_Partner_to_CPI_OrderAck</code> from Topic 7 with monitoring IDs and a logging script, then practise every monitoring task on real messages.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  P["Partner"] -->|"HTTPS"| S["Start"]
+  subgraph IP["Integration Process"]
+    S --> M1["Content Modifier: Set Monitoring IDs"]
+    M1 --> G["Groovy Script: Log Payload"]
+    G --> M2["Content Modifier: Build Acknowledgement"]
+    M2 --> E["End"]
+  end
+</pre>
+      <div class="diagram-caption">Figure: Monitoring IDs are set first, so even a later failure leaves a searchable MPL; the script attaches the inbound payload before it is replaced.</div>
+    </div>
+
+    <h3>Input payloads</h3>
+    <div class="code"><div class="code-head"><span>XML · order-108.xml (valid)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000108&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;DE&lt;/Country&gt;
+    &lt;Item&gt;
+      &lt;Material&gt;RAW001&lt;/Material&gt;
+      &lt;Quantity&gt;500&lt;/Quantity&gt;
+      &lt;Price&gt;65&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · order-bad.xml (Item not closed: will fail)</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000107&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;1&lt;/Quantity&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+
+    <h3>Part A: Add monitoring IDs and the logging script</h3>
+    <ol class="steps">
+      <li><strong>Open the iFlow</strong> <span class="path">Design → Integrations and APIs → ABC_Order_Integration → Artifacts → ABC_Partner_to_CPI_OrderAck</span>, click <strong>Edit</strong>.</li>
+      <li><strong>Add a Content Modifier before the existing one</strong> From the palette (Transformation group) pick <strong>Content Modifier</strong> and drop it on the arrow between Start and <code>Build Acknowledgement</code>. Name it <code>Set Monitoring IDs</code>.</li>
+      <li><strong>Message Header rows</strong> Add four rows: <code>SAP_ApplicationID</code> / XPath / <code>/Orders/Order/OrderID</code> / Data Type <code>java.lang.String</code>; <code>SAP_Sender</code> / Constant / <code>WarehousePartner</code>; <code>SAP_Receiver</code> / Constant / <code>ABC_CPI</code>; <code>SAP_MessageType</code> / Constant / <code>OrderAck</code>.</li>
+      <li><strong>Exchange Property row</strong> Add <code>Customer</code> / XPath / <code>/Orders/Order/Customer</code> / <code>java.lang.String</code>. Leave the Message Body tab empty: an empty body tab does not change the body.</li>
+      <li><strong>Add a Groovy Script step</strong> From the palette choose the script group (often under Transformation → Script) and pick <strong>Groovy Script</strong>. Drop it on the arrow between <code>Set Monitoring IDs</code> and <code>Build Acknowledgement</code>. Name it <code>Log Payload</code>.</li>
+      <li><strong>Create the script</strong> With the step selected, click the <strong>Create</strong> (new script) icon next to the shape, or the processing tab's script field. An editor opens with a default template.</li>
+      <li><strong>Paste the script</strong> Replace the template with the script below. Click <strong>OK</strong> (or <strong>Apply</strong>) to return to the model. The script is saved inside the iFlow under its resources (default name like <code>script1.groovy</code>).</li>
+      <li><strong>Save and deploy</strong> Click <strong>Save</strong>, then <strong>Deploy</strong>. Wait for <strong>Started</strong> in <span class="path">Monitor → Manage Integration Content</span>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Groovy · script1.groovy (step Log Payload)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    // Read what earlier steps prepared
+    def body     = message.getBody(String) as String
+    def orderId  = message.getHeaders().get("SAP_ApplicationID") as String
+    def customer = message.getProperties().get("Customer") as String
+
+    // Get the MPL of this message (may be null in some contexts)
+    def messageLog = messageLogFactory.getMessageLog(message)
+    if (messageLog != null) {
+        // Searchable business keys
+        messageLog.addCustomHeaderProperty("OrderID", orderId ?: "unknown")
+        messageLog.addCustomHeaderProperty("Customer", customer ?: "unknown")
+        // Extra information in the log
+        messageLog.setStringProperty("LoggedBy", "Log Payload step")
+        // The inbound payload as an attachment
+        messageLog.addAttachmentAsString("Inbound order " + (orderId ?: ""), body, "text/xml")
+    }
+    return message
+}</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>Four shapes in a row: Start, Set Monitoring IDs, Log Payload, Build Acknowledgement, End. No red markers. After deployment the status is Started and the endpoint URL is unchanged from Topic 7.</div>
+
+    <div class="callout info"><span class="c-title">Where the script lives</span>Scripts created from a step are stored inside the iFlow as resources. Click on empty canvas space and look for the <strong>References</strong> or <strong>Resources</strong> view (label depends on release) to see, rename or download <code>script1.groovy</code>. Renaming it to <code>LogPayload.groovy</code> early makes the MPL error texts easier to read, because script errors mention the file name. Scripts shared by many iFlows belong in a script collection such as <code>ABC_Common_Scripts</code> (Topic 21).</div>
+
+    <h3>Part B: Send test messages</h3>
+    <ol class="steps" start="9">
+      <li><strong>Load your environment</strong> In Git Bash: <code>source abc-dev.env</code> (from Topic 7) and fetch a token.</li>
+      <li><strong>Send three messages</strong> Run the three curl commands below: <code>order.xml</code> (4500000101), <code>order-108.xml</code> and <code>order-bad.xml</code>. Expect 200, 200, 500. In Postman or Bruno, duplicate the Topic 7 request three times and change the body.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · send the three test messages</span></div><pre><code>TOKEN=$(curl -s -X POST "$TOKEN_URL" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)
+
+for f in order.xml order-108.xml order-bad.xml; do
+  echo "== $f"
+  curl -s -o /dev/null -w "%{http_code}\n" -X POST "$ENDPOINT" \
+    -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" \
+    --data-binary @"$f"
+done</code></pre></div>
+
+    <h3>Part C: Read the overview and the message list</h3>
+    <ol class="steps" start="11">
+      <li><strong>Open Monitor</strong> <span class="path">Integration Suite → Monitor → Integrations and APIs</span>. The Monitor Message Processing tiles show counts; the failed tile should show at least 1.</li>
+      <li><strong>Open the list</strong> Click the tile <strong>All Integration Flows</strong> (or the one with the past-hour window). Set <strong>Artifact</strong> to <code>ABC_Partner_to_CPI_OrderAck</code>. You see three new entries: two Completed, one Failed.</li>
+      <li><strong>Open the failed message</strong> Click the Failed entry. Read the error details: it refers to XML parsing during the XPath evaluation in <code>Set Monitoring IDs</code>.</li>
+      <li><strong>Check the IDs</strong> In the properties area note the <strong>Message ID</strong> and <strong>Correlation ID</strong>. The Application ID is empty for this message because the XPath that sets it is the step that failed. That is an important lesson: IDs set from the payload are only available if the payload is readable.</li>
+      <li><strong>Open a completed message</strong> Go back and open the message for 4500000108. Application ID shows <code>4500000108</code>; Sender <code>WarehousePartner</code>; Receiver <code>ABC_CPI</code>.</li>
+      <li><strong>Open the attachment</strong> In the <strong>Attachments</strong> area click <code>Inbound order 4500000108</code>. The original XML opens. In <strong>Custom Header Properties</strong> you see <code>OrderID = 4500000108</code> and <code>Customer = 500000</code>.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>The completed MPL at log level Info shows few step entries. The attachment and custom header properties are present anyway, because they come from your script and not from the log level.</div>
+
+    <h3>Part D: Search</h3>
+    <ol class="steps" start="17">
+      <li><strong>Search by Application ID</strong> In the message list, type <code>4500000101</code> into the <strong>ID</strong> filter field and press Enter. Exactly one message is listed.</li>
+      <li><strong>Search by Message ID</strong> Copy the Message ID returned in the Topic 7 ack reply (<code>&lt;MessageID&gt;</code>) and paste it into the same field.</li>
+      <li><strong>Search by custom header (if your UI offers it)</strong> Look for a custom header search option in the filter bar and search <code>OrderID</code> = <code>4500000108</code>. If your release has no such field, use the OData API in Part G.</li>
+    </ol>
+
+    <h3>Part E: Switch on Trace and inspect each step</h3>
+    <ol class="steps" start="20">
+      <li><strong>Open log configuration</strong> <span class="path">Monitor → Manage Integration Content → All → ABC_Partner_to_CPI_OrderAck</span>. In the details find <strong>Log Configuration</strong> and its <strong>Log Level</strong> dropdown (label may differ by release).</li>
+      <li><strong>Select Trace</strong> Choose <code>Trace</code> and confirm. A notice explains that Trace is active for a limited time and that payloads will be stored.</li>
+      <li><strong>Send a message</strong> Resend <code>order-108.xml</code> within the next few minutes.</li>
+      <li><strong>Open the trace</strong> Open the new MPL. In the logs area click the link to the trace (for example <strong>Trace</strong> next to the run). The trace view shows the iFlow model; steps with recorded content are highlighted.</li>
+      <li><strong>Inspect step by step</strong> Click <code>Set Monitoring IDs</code>, open <strong>Message Content</strong>: tabs for <strong>Header</strong>, <strong>Properties</strong> and <strong>Payload</strong>. You see <code>SAP_ApplicationID=4500000108</code> in Header and <code>Customer=500000</code> in Properties. Click <code>Build Acknowledgement</code>: the payload is now the OrderAck XML.</li>
+      <li><strong>Trace a failure</strong> Resend <code>order-bad.xml</code> while Trace is active. In its trace, the failing step shows the payload it received: the malformed XML.</li>
+    </ol>
+    <div class="callout warn"><span class="c-title">Trace shows everything</span>With Trace, all headers are stored, including <code>Authorization</code> if allowed through, and all payload data, including personal data. In production, enable Trace only with approval, only as long as needed, and inform data owners according to your company policy.</div>
+
+    <h3>Part F: Deployment errors</h3>
+    <ol class="steps" start="26">
+      <li><strong>Copy the iFlow</strong> In the package Artifacts list, open the actions menu of <code>ABC_Partner_to_CPI_OrderAck</code> and choose <strong>Copy</strong>. Name the copy <code>ABC_Partner_to_CPI_OrderAck_Copy</code>.</li>
+      <li><strong>Deploy the copy without changes</strong> Open it and click <strong>Deploy</strong>. It has the same HTTPS address <code>/abc/order/ack</code>.</li>
+      <li><strong>Watch the error</strong> In Manage Integration Content the copy goes to <strong>Error</strong>. Open its status details: the message states that the endpoint address is already in use (exact text varies).</li>
+      <li><strong>Fix and clean up</strong> Undeploy the copy (select, <strong>Undeploy</strong>) and delete it in Design, or change its address to <code>/abc/sandbox/orderack-copy</code> and redeploy.</li>
+    </ol>
+
+    <h3>Part G: Read MPLs with the OData API</h3>
+    <ol class="steps" start="30">
+      <li><strong>Create an API client</strong> BTP cockpit: <span class="path">Services → Instances and Subscriptions → Create</span>, service <code>Process Integration Runtime</code>, plan <code>api</code>, name <code>abc-monitoring-api-client</code>, grant type Client Credentials, and select the monitoring-read role offered in the form. Create a service key <code>abc-monitoring-api-key</code>.</li>
+      <li><strong>Note the API host</strong> The key's <code>url</code> is the tenant management host (it does not contain <code>-rt</code>). The API base is <code>&lt;url&gt;/api/v1</code>.</li>
+      <li><strong>Call the API</strong> Use the curl commands below, or in Postman/Bruno create a GET request with OAuth 2.0 client credentials using this key.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · OData API: last 5 failed messages of the iFlow</span></div><pre><code>API_URL='https://&lt;tenant&gt;.it-cpi0XX.cfapps.eu10.hana.ondemand.com'   # url from the api key
+API_TOKEN_URL='&lt;tokenurl from the api key&gt;'
+API_CLIENT_ID='&lt;clientid from the api key&gt;'
+API_CLIENT_SECRET='&lt;clientsecret from the api key&gt;'
+API_TOKEN=$(curl -s -X POST "$API_TOKEN_URL" -u "$API_CLIENT_ID:$API_CLIENT_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)
+
+curl -s -G "$API_URL/api/v1/MessageProcessingLogs" \
+  -H "Authorization: Bearer $API_TOKEN" -H "Accept: application/json" \
+  --data-urlencode "\$filter=IntegrationFlowName eq 'ABC_Partner_to_CPI_OrderAck' and Status eq 'FAILED'" \
+  --data-urlencode "\$orderby=LogEnd desc" \
+  --data-urlencode "\$top=5" | jq '.d.results[] | {MessageGuid, ApplicationMessageId, Status, LogEnd}'</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · error text, attachments and custom header properties of one message</span></div><pre><code>GUID='&lt;MessageGuid from the previous call&gt;'
+
+# error text as plain text
+curl -s "$API_URL/api/v1/MessageProcessingLogs('$GUID')/ErrorInformation/\$value" \
+  -H "Authorization: Bearer $API_TOKEN"
+
+# list of attachments
+curl -s "$API_URL/api/v1/MessageProcessingLogs('$GUID')/Attachments" \
+  -H "Authorization: Bearer $API_TOKEN" -H "Accept: application/json"
+
+# custom header properties
+curl -s "$API_URL/api/v1/MessageProcessingLogs('$GUID')/CustomHeaderProperties" \
+  -H "Authorization: Bearer $API_TOKEN" -H "Accept: application/json"</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · find messages by custom header property</span></div><pre><code>curl -s -G "$API_URL/api/v1/MessageProcessingLogs" \
+  -H "Authorization: Bearer $API_TOKEN" -H "Accept: application/json" \
+  --data-urlencode "\$filter=CustomHeaderProperties/any(p: p/Name eq 'OrderID' and p/Value eq '4500000108')" \
+  | jq '.d.results[] | {MessageGuid, Status}'</code></pre></div>
+    <p>Entity and field names above follow the Cloud Integration OData API as documented on the SAP Business Accelerator Hub. If a filter is rejected, check the API reference there: supported filter combinations can be restricted.</p>
+    <div class="callout tip"><span class="c-title">What you should see</span>The first call returns JSON with the failed message for 4500000107 (or no results if it is older than your filter window). The error call returns the same text you saw in the UI.</div>
+
+    <h3>Part H: Custom tile, access logs and locks</h3>
+    <ol class="steps" start="33">
+      <li><strong>Create a custom tile</strong> On the Monitor overview, click the tile with the <strong>+</strong> in Monitor Message Processing. Set <strong>Status</strong> <code>Failed</code>, <strong>Time</strong> <code>Past 24 Hours</code>, <strong>Artifact</strong> <code>ABC_Partner_to_CPI_OrderAck</code>, and a tile name such as <code>ABC OrderAck failures</code>. Save. The tile now shows a live counter (field names may differ by release).</li>
+      <li><strong>Look at the audit log</strong> <span class="path">Monitor → Access Logs → Audit Log</span>. Filter by the last hour. You see your own deploy and log-level changes with your user. Auditors use this to answer "who changed what".</li>
+      <li><strong>Look at system log files</strong> <span class="path">Monitor → Access Logs → System Log Files</span>. Download the current HTTP access log (if offered in your tenant). Search it for <code>/http/abc/order/ack</code>: you find the 401 call from Chapter 7, which never appeared as an MPL.</li>
+      <li><strong>Look at locks</strong> <span class="path">Monitor → Manage Locks → Design Time Artifact Locks</span>. While a colleague edits an iFlow, it is locked. If their browser crashed, an administrator can release the lock here. Message locks (in the same section) relate to messages being processed, for example in idempotent or retry scenarios.</li>
+    </ol>
+
+    <h3>Part I: Reset</h3>
+    <ol class="steps" start="37">
+      <li><strong>Check the log level</strong> Back in Manage Integration Content, confirm the level has fallen back from Trace (after the trace period). Set it to <code>Info</code> explicitly if you used Debug.</li>
+    </ol>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>The logging script, line by line</h3>
+    <table>
+      <thead><tr><th>Line</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>import com.sap.gateway.ip.core.customdev.util.Message</code></td><td>The CPI message class. Required in every script.</td></tr>
+        <tr><td><code>def Message processData(Message message)</code></td><td>Entry function CPI calls. Name is configurable in the step, <code>processData</code> is the default.</td></tr>
+        <tr><td><code>message.getBody(String) as String</code></td><td>Reads the whole body as text (loads it into memory).</td></tr>
+        <tr><td><code>getHeaders().get("SAP_ApplicationID")</code></td><td>Reads the header set by the previous Content Modifier.</td></tr>
+        <tr><td><code>messageLogFactory.getMessageLog(message)</code></td><td><code>messageLogFactory</code> is injected by CPI; it returns the MessageLog of this message.</td></tr>
+        <tr><td><code>if (messageLog != null)</code></td><td>Defensive: in some contexts (for example local testing) there is no log.</td></tr>
+        <tr><td><code>addCustomHeaderProperty</code></td><td>Writes a searchable key. Use short, stable names.</td></tr>
+        <tr><td><code>setStringProperty</code></td><td>Adds informational properties to the MPL.</td></tr>
+        <tr><td><code>addAttachmentAsString(name, body, "text/xml")</code></td><td>Stores the text as an attachment with a MIME type so the browser displays it properly.</td></tr>
+        <tr><td><code>return message</code></td><td>Always return the message; otherwise later steps fail.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Variation 1: Attach only when a switch is on</h3>
+    <p>Attaching every payload in production fills the database. Make it switchable with an externalized parameter (Topic 39) copied into a property.</p>
+    <div class="code"><div class="code-head"><span>Content Modifier · Exchange Property</span></div><pre><code>Name            Source Type   Source Value
+LogPayload      Constant      {{LOG_PAYLOAD}}      (externalized parameter: true or false)</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · conditional attachment</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    def logPayload = (message.getProperty("LogPayload") ?: "false").toString().toBoolean()
+    def messageLog = messageLogFactory.getMessageLog(message)
+    if (messageLog != null &amp;&amp; logPayload) {
+        messageLog.addAttachmentAsString("Payload", message.getBody(String) as String, "text/plain")
+    }
+    return message
+}</code></pre></div>
+
+    <h3>Variation 2: Set the Application ID without XPath (JSON payload)</h3>
+    <p>For JSON, read the order number in Groovy and set the header there.</p>
+    <div class="code"><div class="code-head"><span>Groovy · JSON order number as Application ID</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonSlurper
+
+def Message processData(Message message) {
+    def json = new JsonSlurper().parseText(message.getBody(String) as String)
+    def orderId = json.OrderID as String
+    message.setHeader("SAP_ApplicationID", orderId)
+    def messageLog = messageLogFactory.getMessageLog(message)
+    messageLog?.addCustomHeaderProperty("OrderID", orderId)
+    return message
+}</code></pre></div>
+    <p>The safe-navigation operator <code>?.</code> calls the method only if <code>messageLog</code> is not null.</p>
+
+    <h3>Variation 3: Log the error in an exception subprocess</h3>
+    <p>When a step fails, the exception subprocess (Topic 27) can attach the error text and the payload that caused it. The property <code>CamelExceptionCaught</code> holds the exception.</p>
+    <div class="code"><div class="code-head"><span>Groovy · attach error details (inside an exception subprocess)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    def ex = message.getProperty("CamelExceptionCaught")
+    def messageLog = messageLogFactory.getMessageLog(message)
+    if (messageLog != null &amp;&amp; ex != null) {
+        messageLog.addAttachmentAsString("Error", ex.toString(), "text/plain")
+        messageLog.addCustomHeaderProperty("ErrorClass", ex.getClass().getSimpleName())
+    }
+    return message
+}</code></pre></div>
+
+    <h3>Variation 4: Custom status for business outcomes</h3>
+    <p>A message can be technically Completed but business-wise "ignored as duplicate". Set the custom status property so dashboards can count it.</p>
+    <div class="code"><div class="code-head"><span>Content Modifier · Exchange Property</span></div><pre><code>Name                                    Source Type   Source Value
+SAP_MessageProcessingLogCustomStatus    Constant      DUPLICATE_IGNORED</code></pre></div>
+    <p>The value appears as custom status on the MPL and can be filtered via the OData API field <code>CustomStatus</code>. Check SAP Help for allowed length and characters.</p>
+
+    <h3>Variation 5: Correlate messages across iFlows</h3>
+    <p>When iFlow A calls iFlow B via ProcessDirect, both MPLs typically share the same Correlation ID, so searching the Correlation ID shows the whole chain. For JMS and other asynchronous hops, correlation depends on the correlation header being carried along; check SAP Help for your adapter. In all cases, pass <code>SAP_ApplicationID</code> along (headers travel over ProcessDirect) and set it again in B so both are findable by order number.</p>
+
+    <h3>Variation 6: One custom header per item (multi-order payloads)</h3>
+    <p>A payload with several orders should be findable by any of them. <code>addCustomHeaderProperty</code> can be called several times with the same name, so add each order number.</p>
+    <div class="code"><div class="code-head"><span>Groovy · one OrderID entry per Order element</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    def messageLog = messageLogFactory.getMessageLog(message)
+    try {
+        def orders = new XmlSlurper().parseText(message.getBody(String) as String)
+        def ids = orders.Order.collect { it.OrderID.text() }
+        ids.take(50).each { id -&gt;                 // cap the count: limits apply
+            messageLog?.addCustomHeaderProperty("OrderID", id)
+        }
+        message.setHeader("SAP_ApplicationID", ids ? ids[0] : "")
+    } catch (Exception e) {
+        messageLog?.setStringProperty("LoggingWarning", "Could not parse orders: " + e.message)
+    }
+    return message
+}</code></pre></div>
+    <p>The <code>try/catch</code> ensures that a logging problem never fails the business message, and <code>take(50)</code> avoids flooding the MPL for very large batches.</p>
+
+    <h3>Bonus: test the logging script locally with a mock</h3>
+    <p>CPI's <code>Message</code> and <code>MessageLog</code> classes are not available on your laptop, but Groovy's dynamic typing lets you test the logic with simple stand-ins. This catches null-pointer bugs before you deploy. Run with <code>groovy TestLogPayload.groovy</code> (open-source Groovy plus a JDK such as SapMachine).</p>
+    <div class="code"><div class="code-head"><span>Groovy · TestLogPayload.groovy (local only, not for CPI)</span></div><pre><code>// Minimal stand-ins for the CPI classes
+class FakeMessage {
+    def body; Map headers = [:]; Map props = [:]
+    def getBody(Class c) { body }
+    Map getHeaders() { headers }
+    Map getProperties() { props }
+    def getProperty(String n) { props[n] }
+    void setHeader(String n, v) { headers[n] = v }
+}
+class FakeLog {
+    def addCustomHeaderProperty(n, v) { println "CUSTOM  $n = $v" }
+    def setStringProperty(n, v)       { println "PROP    $n = $v" }
+    def addAttachmentAsString(n, t, m) { println "ATTACH  $n ($m, ${t.length()} chars)" }
+}
+
+// The logic from script1.groovy, with the log passed in
+def logPayload(msg, messageLog) {
+    def body     = msg.getBody(String) as String
+    def orderId  = msg.getHeaders().get("SAP_ApplicationID") as String
+    def customer = msg.getProperties().get("Customer") as String
+    if (messageLog != null) {
+        messageLog.addCustomHeaderProperty("OrderID", orderId ?: "unknown")
+        messageLog.addCustomHeaderProperty("Customer", customer ?: "unknown")
+        messageLog.addAttachmentAsString("Inbound order " + (orderId ?: ""), body, "text/xml")
+    }
+    msg
+}
+
+def m = new FakeMessage(body: "&lt;Orders/&gt;", headers: [SAP_ApplicationID: "4500000101"], props: [Customer: "500000"])
+logPayload(m, new FakeLog())
+logPayload(new FakeMessage(body: "x"), new FakeLog())   // missing IDs must not crash
+logPayload(m, null)                                      // no log must not crash</code></pre></div>
+    <table>
+      <thead><tr><th>Part</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>FakeMessage</code>, <code>FakeLog</code></td><td>Only the methods the script uses. Groovy does not check interfaces, so these are enough.</td></tr>
+        <tr><td><code>logPayload(msg, messageLog)</code></td><td>The same logic, but the log is a parameter instead of <code>messageLogFactory</code>, which exists only in CPI.</td></tr>
+        <tr><td>Three calls</td><td>Happy path, missing data, missing log: the three cases that break real scripts.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>ABC Manufacturing's support team (two people, office hours) must answer partner tickets within 30 minutes and find failed orders before the business notices. Data protection requires that customer payloads are not stored longer than necessary.</p>
+
+    <h3>Monitoring design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant WP as Warehouse partner
+  participant CPI as CPI iFlow
+  participant MPL as MPL store
+  participant API as OData API
+  participant JOB as Daily check job
+  participant SUP as Support mailbox
+  WP->>CPI: Order 4500000107
+  CPI->>MPL: Application ID 4500000107, custom header OrderID
+  CPI->>MPL: Status Failed, error attachment
+  JOB->>API: Failed messages past 24 hours
+  API-->>JOB: List with OrderID and error
+  JOB->>SUP: Summary mail with order numbers
+  SUP->>MPL: Search 4500000107 in Monitor
+</pre>
+      <div class="diagram-caption">Figure: Business IDs flow into every MPL; a scheduled job reads failures via the API and mails a summary; support searches by order number.</div>
+    </div>
+
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Application ID</td><td>Order number in every order iFlow</td><td>Partners and business users quote order numbers, not GUIDs</td></tr>
+        <tr><td>Custom header properties</td><td><code>OrderID</code>, <code>Customer</code>, <code>Country</code></td><td>Allows searching by customer when the order number is unknown</td></tr>
+        <tr><td>Payload attachments</td><td>Only in the exception subprocess, plus a switchable parameter for full logging during hypercare</td><td>Data protection and database volume</td></tr>
+        <tr><td>Log level</td><td>Info in production; Debug in QA; Trace only on approval</td><td>Performance and privacy</td></tr>
+        <tr><td>Alerting</td><td>Exception subprocess sends mail to <code>integration-support@abc-manufacturing.example.com</code> (Topic 27) plus daily API report</td><td>Immediate and summary view</td></tr>
+        <tr><td>Central monitoring</td><td>SAP Cloud ALM integration monitoring evaluated for multi-tenant view</td><td>Three tenants (dev, qa, prod) to watch</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Test data in, result out</h3>
+    <table>
+      <thead><tr><th>Input</th><th>MPL status</th><th>Application ID</th><th>Custom headers</th><th>Attachment</th></tr></thead>
+      <tbody>
+        <tr><td>order.xml (4500000101)</td><td>Completed</td><td>4500000101</td><td>OrderID, Customer</td><td>Only if switch on</td></tr>
+        <tr><td>order-108.xml</td><td>Completed</td><td>4500000108</td><td>OrderID, Customer</td><td>Only if switch on</td></tr>
+        <tr><td>order-bad.xml</td><td>Failed</td><td>empty (payload unreadable)</td><td>ErrorClass from exception subprocess</td><td>Error text and raw payload</td></tr>
+      </tbody>
+    </table>
+    <p>Improvement found in testing: for unreadable payloads the team adds a fallback in the exception subprocess that extracts the order number with a regular expression from the raw text, so even malformed messages get an Application ID.</p>
+
+    <h3>Production routine</h3>
+    <ol>
+      <li>08:30: open the custom tile "Failed, past 24 hours, ABC order flows".</li>
+      <li>For each failure: open, read error, check attachment, decide: partner data issue (reply to partner) or ABC issue (fix and resend).</li>
+      <li>Weekly: review Manage Integration Content for artifacts in Error and log levels left on Debug.</li>
+    </ol>
+
+    <h3>Runbook: the first ten minutes of an incident</h3>
+    <ol class="steps">
+      <li><strong>Capture the facts</strong> Business key (order number), time window, sender, HTTP status the sender received, tenant (prod).</li>
+      <li><strong>Search</strong> ID filter with the order number; if nothing, artifact plus time window.</li>
+      <li><strong>Classify</strong> No MPL: authentication, routing or sender-side problem. Failed: read error. Completed: logic or receiver-side problem.</li>
+      <li><strong>Evidence</strong> Download the attachment or copy the error text into the ticket (mask personal data).</li>
+      <li><strong>Decide owner</strong> Partner data issue, ABC CPI issue, or receiver system issue.</li>
+      <li><strong>Recover</strong> Synchronous HTTPS calls cannot be "restarted" in CPI: the sender must resend. Messages from JMS queues can be retried from Manage Stores → Message Queues.</li>
+      <li><strong>Prevent</strong> Add a test case, a validation or better logging so the same problem is caught earlier next time.</li>
+    </ol>
+    <div class="callout interview"><span class="c-title">Interview point</span>"Can you reprocess a failed message in CPI?" Not generically. CPI has no universal resend button like some on-premise middleware. Reprocessing depends on design: JMS queues and retry, Data Store based reprocessing, or the sender resending. Senior designs decide this per interface up front.</div>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>How to test monitoring itself</h3>
+    <p>Monitoring is a feature and must be tested like one: for every iFlow, verify that a success and a failure can be found by business ID within one minute.</p>
+    <table>
+      <thead><tr><th>Request part</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Method and URL</td><td>POST <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/ack</code></td></tr>
+        <tr><td>Headers</td><td><code>Authorization: Bearer &lt;token&gt;</code>, <code>Content-Type: application/xml</code></td></tr>
+        <tr><td>Bodies</td><td>order.xml, order-108.xml, order-bad.xml</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Calling the monitoring API from Postman or Bruno</h3>
+    <ol class="steps">
+      <li><strong>New request</strong> Method <code>GET</code>, URL <code>{{apiUrl}}/api/v1/MessageProcessingLogs</code>, where <code>apiUrl</code> is the <code>url</code> of the <code>api</code> plan key.</li>
+      <li><strong>Query parameters</strong> On <strong>Params</strong> (Postman) or <strong>Query</strong> (Bruno) add <code>$filter</code> = <code>IntegrationFlowName eq 'ABC_Partner_to_CPI_OrderAck'</code>, <code>$top</code> = <code>10</code>, <code>$orderby</code> = <code>LogEnd desc</code>. The client URL-encodes them.</li>
+      <li><strong>Header</strong> <code>Accept: application/json</code> (otherwise OData returns XML/Atom).</li>
+      <li><strong>Auth</strong> OAuth 2.0, Client Credentials, token URL, client ID and secret from the <code>api</code> key. Get token, send.</li>
+      <li><strong>Read the result</strong> JSON <code>d.results</code> array; each entry has <code>MessageGuid</code>, <code>Status</code>, <code>LogStart</code>, <code>LogEnd</code>, <code>ApplicationMessageId</code> and more.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · same request with curl</span></div><pre><code>curl -s -G "$API_URL/api/v1/MessageProcessingLogs" \
+  -H "Authorization: Bearer $API_TOKEN" -H "Accept: application/json" \
+  --data-urlencode "\$filter=IntegrationFlowName eq 'ABC_Partner_to_CPI_OrderAck'" \
+  --data-urlencode "\$top=10" --data-urlencode "\$orderby=LogEnd desc" | jq .</code></pre></div>
+
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>#</th><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Search by Application ID</td><td>order-108.xml</td><td>One Completed MPL with Application ID 4500000108</td><td>ID filter in message list</td></tr>
+        <tr><td>2</td><td>Custom headers written</td><td>order.xml</td><td>OrderID=4500000101, Customer=500000</td><td>MPL detail, Custom Header Properties</td></tr>
+        <tr><td>3</td><td>Attachment written</td><td>order.xml</td><td>Attachment "Inbound order 4500000101" with original XML</td><td>MPL detail, Attachments</td></tr>
+        <tr><td>4</td><td>Failure visible</td><td>order-bad.xml</td><td>HTTP 500, MPL Failed, no Application ID</td><td>Failed tile counter increases</td></tr>
+        <tr><td>5</td><td>Trace shows content per step</td><td>order-108.xml with Trace on</td><td>Header SAP_ApplicationID visible after Set Monitoring IDs</td><td>Trace view, Message Content</td></tr>
+        <tr><td>6</td><td>Trace expires</td><td>Wait beyond trace period</td><td>Log level no longer Trace; old trace data disappears after retention</td><td>Manage Integration Content; reopen old MPL</td></tr>
+        <tr><td>7</td><td>Auth failure not in MPL</td><td>Wrong secret</td><td>HTTP 401, no new MPL</td><td>Message list count unchanged</td></tr>
+        <tr><td>8</td><td>API returns failures</td><td>OData call with Status eq 'FAILED'</td><td>JSON containing the failed message</td><td>curl output</td></tr>
+        <tr><td>9</td><td>Deployment error visible</td><td>Copy with same address</td><td>Status Error with address conflict</td><td>Manage Integration Content</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · test 7: confirm no MPL is created for 401</span></div><pre><code># count MPLs of the iFlow, send a bad call, count again
+count() {
+  curl -s -G "$API_URL/api/v1/MessageProcessingLogs/\$count" \
+    -H "Authorization: Bearer $API_TOKEN" \
+    --data-urlencode "\$filter=IntegrationFlowName eq 'ABC_Partner_to_CPI_OrderAck'"
+}
+count; echo
+curl -s -o /dev/null -w "%{http_code}\n" -X POST "$ENDPOINT" -u "$CLIENT_ID:wrong" \
+  -H "Content-Type: application/xml" --data-binary @order.xml
+count; echo</code></pre></div>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h3>Problem 1: Message not found in Monitor</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Partner says they sent it; search returns nothing</td><td>Message list</td><td>(a) request rejected before the iFlow (401, 403, 404); (b) time filter too narrow or older than retention; (c) Application ID not set by the iFlow; (d) wrong tenant (dev vs prod)</td><td>Widen the time filter, search by Message ID or Correlation ID, check system log files (HTTP access logs) under Access Logs for the call</td><td>Set <code>SAP_ApplicationID</code> in the first step; agree that partners log HTTP status codes</td></tr></tbody>
+    </table>
+
+    <h3>Problem 2: Cannot see the payload in trace or attachments</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Trace link or attachment content not shown, or an authorization message appears</td><td>MPL detail</td><td>Missing payload access role, or trace data already expired</td><td>Ask the administrator for <code>PI_Business_Expert</code> or the equivalent; resend while Trace is active</td><td>Assign roles per support person before go-live</td></tr></tbody>
+    </table>
+
+    <h3>Problem 3: Trace switches off too quickly</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Log level falls back before the partner resends</td><td>Manage Integration Content</td><td>Trace is time-limited by design</td><td>Coordinate: switch on Trace while the partner is on the phone; or use Debug plus attachments for longer analysis</td><td>Build good attachments and custom headers so you rarely need Trace</td></tr></tbody>
+    </table>
+
+    <h3>Problem 4: Deployment status Error</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Artifact in Error tile; callers get errors</td><td>Manage Integration Content → status details</td><td>Endpoint address already used; referenced security material (credential name) does not exist on this tenant; script compile error; invalid configuration of an adapter or externalized parameter</td><td>Read the full error text, fix in Design or create the missing artifact in Manage Security, redeploy</td><td>Pre-deployment checklist per tenant: credentials, keystore entries, externalized parameters</td></tr></tbody>
+    </table>
+
+    <h3>Problem 5: MPL attachments missing or truncated</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Some messages have no attachment though the script ran; or very large payloads are cut</td><td>MPL detail</td><td>SAP limits on attachment size and volume were reached (limits and behaviour are documented in SAP Help and change over time)</td><td>Attach only relevant parts or only on error; compress or summarise</td><td>Do not attach full payloads for every message in high-volume flows</td></tr></tbody>
+    </table>
+
+    <h3>Problem 6: Message stuck in Processing or shown as Abandoned</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Status Processing for a long time, later Abandoned</td><td>Message list</td><td>Receiver call hanging until timeout, or a runtime node restart during processing</td><td>Check receiver timeouts, check Message Locks under Manage Locks if a lock blocks reprocessing, resend from the source</td><td>Set sensible timeouts on receiver adapters; use JMS for guaranteed delivery</td></tr></tbody>
+    </table>
+
+    <h3>Problem 7: Groovy logging script itself fails</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>MPL Failed at the script step with a NullPointerException or similar</td><td>MPL error details</td><td>Calling a method on a null value (for example <code>orderId.trim()</code> when the header is missing)</td><td>Use null-safe code: <code>?.</code>, <code>?:</code>, check <code>messageLog != null</code></td><td>Logging must never break the business flow: wrap logging code in try/catch</td></tr></tbody>
+    </table>
+
+    <h3>Decision tree</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Problem reported"] --> B{"MPL found?"}
+  B -->|"No"| C{"Within retention and right tenant?"}
+  C -->|"No"| C1["Data gone or wrong tenant: ask source to resend"]
+  C -->|"Yes"| C2["Rejected before iFlow: check HTTP access logs and credentials"]
+  B -->|"Yes"| D{"Status?"}
+  D -->|"Failed"| E["Read error details and attachments"]
+  D -->|"Retry"| F["Check receiver availability, wait or cancel"]
+  D -->|"Processing too long"| G["Check timeouts and locks"]
+  D -->|"Completed"| H["Logic issue: enable Trace and resend"]
+  E --> I{"Data or code issue?"}
+  I -->|"Data"| I1["Inform sender with attachment evidence"]
+  I -->|"Code"| I2["Fix in Design, deploy, resend"]
+</pre>
+      <div class="diagram-caption">Figure: Always start with "is there an MPL?". The answer tells you whether to look inside or outside the iFlow.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>Monitoring is designed, not discovered.</strong> Decide the Application ID, custom header properties and attachment policy during interface design and write them into the specification.</li>
+      <li><strong>Set IDs as early as possible.</strong> If the first XPath fails, nothing after it runs. For robustness, take the business ID from an HTTP header or query parameter if the sender can provide it, or extract it defensively in a script.</li>
+      <li><strong>Attachments are a database cost.</strong> Payload attachments on every message in a high-volume flow can push the tenant toward its storage limits and slow down Monitor for everyone. Attach on error, or behind a switch.</li>
+      <li><strong>Attachments are personal data.</strong> They are retained like MPLs and visible to everyone with payload access. Mask fields such as bank details before attaching.</li>
+      <li><strong>Custom header properties: few, short, stable.</strong> Values have length limits (check SAP Help). Use names you will still understand in five years, and the same names across iFlows (OrderID everywhere, not OrderNo in one and PO_ID in another).</li>
+      <li><strong>Splitters multiply logs.</strong> A splitter with 10,000 items at Debug level creates a huge MPL; at Trace, a huge trace. Test with production-like volume at Info.</li>
+      <li><strong>Retention is not an archive.</strong> If auditors need payloads for years, persist them deliberately (Topic 25) or archive to an external store; never rely on MPLs.</li>
+      <li><strong>Centralise.</strong> With several tenants, connect SAP Cloud ALM or build API-based reporting. Nobody logs in to three Monitor UIs every morning for long.</li>
+      <li><strong>Log levels are not transported.</strong> After moving to QA or production, the level is whatever that tenant has; set it consciously.</li>
+    </ul>
+
+    <h3>Operations calendar used on mature projects</h3>
+    <table>
+      <thead><tr><th>Frequency</th><th>Activity</th><th>Where</th></tr></thead>
+      <tbody>
+        <tr><td>Daily</td><td>Review failed and retry messages; answer partner tickets</td><td>Custom tiles, API report or Cloud ALM</td></tr>
+        <tr><td>Daily</td><td>Check artifacts in Error</td><td>Manage Integration Content → Error tile</td></tr>
+        <tr><td>Weekly</td><td>Reset log levels left on Debug; check message queues and data stores for growth</td><td>Manage Integration Content, Manage Stores</td></tr>
+        <tr><td>Monthly</td><td>Review certificates and keys that expire soon; rotate service keys per policy</td><td>Manage Security → Keystore; BTP cockpit</td></tr>
+        <tr><td>Monthly</td><td>Export audit log if long-term evidence is required</td><td>Access Logs → Audit Log or API</td></tr>
+        <tr><td>Per release</td><td>Read SAP release notes for changed limits or monitoring features</td><td>SAP Help "What's New" for Cloud Integration</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Set <code>SAP_ApplicationID</code> to the main business key in every iFlow</td><td>Rely on GUIDs that nobody outside CPI knows</td></tr>
+        <tr><td>Use consistent custom header names across the tenant</td><td>Invent a new key name per developer</td></tr>
+        <tr><td>Attach payloads on error or behind a switch</td><td>Attach every payload of every message forever</td></tr>
+        <tr><td>Keep production at Info, use Trace briefly with approval</td><td>Leave Debug on in production "just in case"</td></tr>
+        <tr><td>Wrap logging code in null checks and try/catch</td><td>Let a logging bug fail the business message</td></tr>
+        <tr><td>Create custom tiles per support team</td><td>Scroll through "All Integration Flows, past week" on a busy tenant</td></tr>
+        <tr><td>Use the OData API for reports and automation</td><td>Take screenshots of the Monitor for weekly reports</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story: the attachment avalanche</span>A team attached every inbound IDoc and every outbound payload "for transparency" in a flow processing tens of thousands of messages per day. After some weeks, Monitor became slow and SAP support pointed to MPL storage volume. The fix was a one-line switch: attach only in the exception subprocess. Lesson: logging is a feature with a cost.</div>
+    <div class="callout warn"><span class="c-title">War story: the bank details in the trace</span>During hypercare, Trace was enabled on a supplier master data flow and a screenshot of the trace view (with bank account numbers) was pasted into a project chat. The data protection officer required an incident report. Lesson: Trace and attachments contain real data; treat them like production database access.</div>
+    <div class="callout warn"><span class="c-title">War story: Monday morning with no Application ID</span>A partner reported 40 missing orders. The iFlows did not set Application IDs, and the MPLs were all "Completed". It took a day of manual trace work to prove the orders had been delivered to the wrong SFTP folder by a routing condition. After that, every iFlow got OrderID custom headers and a target-folder custom header. The next similar question took five minutes.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is a message processing log?</summary><div class="answer"><p>The log record of one message processed by one iFlow: start and end time, status, artifact, Message ID, Correlation ID, Application ID, steps (depending on log level), errors, plus attachments and custom header properties written by scripts.</p></div></details>
+    <details class="qa"><summary>Q2. Name the log levels and what each adds.</summary><div class="answer"><p>None (minimal), Info (default: start, end, errors), Debug (every step), Trace (every step plus headers, properties and payload per step, time-limited and quickly deleted).</p></div></details>
+    <details class="qa"><summary>Q3. How do you make an order number searchable in Monitor?</summary><div class="answer"><p>Set header <code>SAP_ApplicationID</code> to the order number (Application ID search), and/or call <code>messageLog.addCustomHeaderProperty("OrderID", value)</code> in Groovy (custom header search in UI or API).</p></div></details>
+    <details class="qa"><summary>Q4. Where do you change the log level?</summary><div class="answer"><p>Monitor → Integrations and APIs → Manage Integration Content → select the deployed artifact → Log Configuration → Log Level. No redeployment is needed.</p></div></details>
+    <details class="qa"><summary>Q5. Name four message statuses and their meaning.</summary><div class="answer"><p>Completed (success), Failed (error, no retry), Retry (failed, will be retried), Processing (running). Others: Escalated, Cancelled, Discarded, Abandoned.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. A partner says they got HTTP 500 for order 4500000107. How do you investigate?</summary><div class="answer"><p>500 means the iFlow ran and failed, so an MPL exists. Search by Application ID 4500000107 (or by time and artifact if the ID is set from an unreadable payload), open the Failed MPL, read the error details, check attachments. If more detail is needed, switch on Trace and ask the partner to resend, then inspect the step that failed.</p></div></details>
+    <details class="qa"><summary>Q7. Business wants every payload stored for 10 years. Do you use MPL attachments?</summary><div class="answer"><p>No. MPL data has limited retention and size limits and is not an archive. Persist the payload deliberately (Persist step, Data Store with appropriate retention, or better an external archive such as an object store or document management) according to the retention requirement.</p></div></details>
+    <details class="qa"><summary>Q8. Monitor became slow and SAP mentions MPL volume. What do you check?</summary><div class="answer"><p>Flows attaching payloads on every message, flows running at Debug or Trace in production, splitters with many iterations at high log level. Reduce attachments to error cases, reset log levels to Info, review high-volume flows.</p></div></details>
+    <details class="qa"><summary>Q9. How do you report failed messages of all ABC order flows every morning?</summary><div class="answer"><p>Use the Cloud Integration OData API <code>MessageProcessingLogs</code> with a filter on status FAILED and time window, from an <code>api</code> plan client, in a scheduled job (or a timer-triggered iFlow) that mails a summary; or connect SAP Cloud ALM integration monitoring.</p></div></details>
+    <details class="qa"><summary>Q10. Your iFlow's Application ID is empty for failed messages. Why and how do you fix it?</summary><div class="answer"><p>It is set by an XPath on the payload, and the failure is that the payload is not parseable, so the step setting the ID fails. Take the ID from a header or query parameter, or extract it in the exception subprocess with a regular expression on the raw text and set it there.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. An iFlow shows Error in Manage Integration Content after transport to production. Typical causes?</summary><div class="answer"><p>Missing security material (credential alias not created in production), missing keystore entry, externalized parameters not configured, endpoint address already used by another artifact, or an adapter-specific configuration that is valid in dev but not in production (for example a Cloud Connector location ID).</p></div></details>
+    <details class="qa"><summary>Q12. You enabled Trace but the trace shows no payload. Why?</summary><div class="answer"><p>Either you lack payload access authorization, or the message was processed before Trace was active or after it fell back, or the trace data was already deleted after its short retention.</p></div></details>
+    <details class="qa"><summary>Q13. A message stays in Retry for hours. What does it mean and what can you do?</summary><div class="answer"><p>It failed and is configured to be retried (typically from a JMS queue). Check why the receiver fails (MPL error), fix the receiver or data, and either wait for the next retry or manage the queue entry (retry, cancel or move) under Manage Stores → Message Queues.</p></div></details>
+
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. Design a monitoring standard for a 200-iFlow tenant.</summary><div class="answer"><p>Mandatory Application ID per iFlow with the main business key; a fixed list of custom header names (OrderID, Customer, DocumentType, Target); attachments only in a shared exception subprocess with masking; Info level in production with a documented Trace procedure; custom tiles per support team; API-based or Cloud ALM central monitoring with alerting; regular review of Error deployments and log levels.</p></div></details>
+    <details class="qa"><summary>Q15. Monitor UI vs OData API vs SAP Cloud ALM: when to use which?</summary><div class="answer"><p>Monitor UI for interactive analysis of single messages and traces. OData API for automation, reporting and custom dashboards. SAP Cloud ALM for central, multi-tenant, end-to-end monitoring and alerting across SAP cloud services.</p></div></details>
+
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw how an order message becomes findable by order number and how its error reaches support.</summary><div class="answer"><p>Sender → HTTPS adapter → first Content Modifier sets <code>SAP_ApplicationID</code> = OrderID and <code>SAP_Sender</code> → Groovy adds custom header properties → business steps → on error, exception subprocess attaches error text and masked payload and sends a mail alert → MPL stored with status Failed, Application ID and custom headers → support searches Monitor by order number, or a daily API job lists failures with OrderID → fix and resend.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">N-I-D-T</div>
+      <p><strong>"Nobody Is Debugging Today"</strong>: None, Info, Debug, Trace, from least to most detail. Trace is the one that "times out" because nobody should be debugging in production for long.</p>
+      <p><strong>One-line trick:</strong> Status tells you what, error tells you where, attachments tell you with which data, custom headers tell you which business object.</p>
+      <p><strong>Real-life analogy:</strong> MPL is the parcel tracking page, Trace is opening the parcel at every hub, the Application ID is the reference number you wrote on the label.</p>
+      <div class="flow-line"><span>Search ID</span><i>→</i><span>Open MPL</span><i>→</i><span>Read error</span><i>→</i><span>Attachments</span><i>→</i><span>Trace if needed</span><i>→</i><span>Fix</span><i>→</i><span>Resend</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Remember</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Business ID header</td><td><code>SAP_ApplicationID</code></td></tr>
+        <tr><td>Sender / receiver headers</td><td><code>SAP_Sender</code>, <code>SAP_Receiver</code></td></tr>
+        <tr><td>MPL ID property</td><td><code>SAP_MessageProcessingLogID</code></td></tr>
+        <tr><td>Groovy log object</td><td><code>messageLogFactory.getMessageLog(message)</code></td></tr>
+        <tr><td>Searchable key</td><td><code>addCustomHeaderProperty(name, value)</code></td></tr>
+        <tr><td>Attachment</td><td><code>addAttachmentAsString(name, text, mime)</code></td></tr>
+        <tr><td>Log level location</td><td>Manage Integration Content → Log Configuration</td></tr>
+        <tr><td>API entity</td><td><code>/api/v1/MessageProcessingLogs</code></td></tr>
+        <tr><td>Typical retention (verify)</td><td>MPL about 30 days; trace about 1 hour; trace active about 10 minutes</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Monitoring and Debugging: 3-minute revision</span><span>Topic 8</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Every message run creates an MPL; Monitor shows MPLs, traces, attachments and deployed content.</td></tr>
+          <tr><td>Why it exists</td><td>To find and fix individual message problems quickly and prove what happened.</td></tr>
+          <tr><td>Key settings</td><td>Log level None/Info/Debug/Trace per artifact; custom tiles; ID search; Endpoints and status in Manage Integration Content.</td></tr>
+          <tr><td>Code to remember</td><td><code>SAP_ApplicationID</code>; <code>messageLogFactory.getMessageLog(message)</code>; <code>addCustomHeaderProperty</code>; <code>addAttachmentAsString</code>; <code>/api/v1/MessageProcessingLogs</code>.</td></tr>
+          <tr><td>Typical errors</td><td>Message not found (rejected before iFlow, retention, wrong tenant); no payload access; Trace expired; deployment Error (duplicate address, missing credential).</td></tr>
+          <tr><td>Performance tip</td><td>Info in production; attachments only on error; beware splitters at Debug/Trace.</td></tr>
+          <tr><td>Security tip</td><td>Trace and attachments contain real data: restrict payload access, mask sensitive fields, enable Trace only with approval.</td></tr>
+          <tr><td>Interview one-liner</td><td>"I make every iFlow findable by business key with SAP_ApplicationID and custom header properties, and keep payload logging to error cases."</td></tr>
+          <tr><td>Memory trick</td><td>N-I-D-T: "Nobody Is Debugging Today".</td></tr>
+          <tr><td>Senior tip</td><td>Design monitoring into the interface spec and automate failure reporting via the API or Cloud ALM.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. Why do 401 errors not appear in the message list?</summary><div class="answer"><p>The request is rejected by platform authentication before the iFlow starts, so no MPL is created.</p></div></details>
+    <details class="qa"><summary>2. Does an attachment written by Groovy appear when the log level is Info?</summary><div class="answer"><p>Yes. Attachments and custom header properties are written by the script regardless of the log level.</p></div></details>
+    <details class="qa"><summary>3. What happens to Trace after a while?</summary><div class="answer"><p>It falls back automatically after a short activation period, and the recorded trace data is deleted after a short retention. Both durations are set by SAP; verify current values in SAP Help.</p></div></details>
+    <details class="qa"><summary>4. Which service plan do you need to read MPLs via API?</summary><div class="answer"><p>Process Integration Runtime with plan <code>api</code> and a monitoring-read role; the key's <code>url</code> is the tenant management host.</p></div></details>
+    <details class="qa"><summary>5. Name two causes of a deployment Error after transport.</summary><div class="answer"><p>Missing security material referenced by name, and an endpoint address already used by another deployed artifact (also: unconfigured externalized parameters, missing keystore entries).</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Support-ready order acknowledgement</span>
+      <p><strong>Goal:</strong> Make <code>ABC_Partner_to_CPI_OrderAck</code> fully supportable: every message findable by order number and customer, errors documented with evidence, and a daily failure report via API.</p>
+      <p><strong>Input files:</strong> order.xml, order-108.xml, order-bad.xml (Chapter 4) plus this JSON variant for stretch:</p>
+      <div class="code"><div class="code-head"><span>JSON · order-109.json</span></div><pre><code>{ "OrderID": "4500000109", "Customer": "500000", "Country": "US" }</code></pre></div>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li><code>SAP_ApplicationID</code>, <code>SAP_Sender</code>, <code>SAP_Receiver</code> set in the first step.</li>
+        <li>Custom header properties <code>OrderID</code>, <code>Customer</code>, <code>Country</code>.</li>
+        <li>Payload attachment controlled by an exchange property <code>LogPayload</code> (default false).</li>
+        <li>An exception subprocess that attaches the error text and sets custom header <code>ErrorClass</code> (Topic 27 preview: add it via the palette's Exception Subprocess).</li>
+        <li>A Bash script using curl that lists failed messages of the iFlow from the last 24 hours with Application ID and error text.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> searching 4500000108 finds one Completed MPL with three custom headers; order-bad.xml produces a Failed MPL with an "Error" attachment; switching LogPayload to true adds the payload attachment; the script prints the failed message.</p>
+      <p><strong>Stretch goal:</strong> support JSON input (order-109.json) by setting the Application ID in Groovy when Content-Type is JSON, and extract the order number with a regex in the exception subprocess for malformed XML.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Content Modifier "Set Monitoring IDs": headers as in Chapter 4, add property <code>Country</code> (XPath) and <code>LogPayload</code> (Constant false).</li>
+          <li>Groovy "Log Payload": add the three custom headers; attach only if <code>LogPayload</code> is true (Variation 1).</li>
+          <li>Add an Exception Subprocess inside the Integration Process: Error Start → Groovy (Variation 3) → End. Optionally set <code>CamelHttpResponseCode</code> 500 and a short error body.</li>
+          <li>Save, deploy, send the three files, verify in Monitor.</li>
+          <li>Script: fetch API token; call <code>MessageProcessingLogs</code> with <code>$filter=IntegrationFlowName eq '...' and Status eq 'FAILED' and LogEnd gt datetime'&lt;yesterday&gt;'</code> (check the API reference for date filter syntax); loop over <code>MessageGuid</code> and call <code>ErrorInformation/$value</code>.</li>
+          <li>Stretch: in the Groovy step check <code>message.getHeaders().get("Content-Type")</code>; for JSON use JsonSlurper (Variation 2). In the exception subprocess use <code>(body =~ /&lt;OrderID&gt;(\d+)&lt;\/OrderID&gt;/)</code> to find the number and set <code>SAP_ApplicationID</code>.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

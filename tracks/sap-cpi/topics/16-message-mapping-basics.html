@@ -1,0 +1,1254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Message Mapping Fundamentals · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="16-message-mapping-basics.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 16 · Phase 2 · Production Readiness</div>
+    <h1>Message Mapping Fundamentals</h1>
+    <p>Build graphical mappings that turn one structure into another: load source and target structures from XSD, WSDL, EDMX and JSON, map fields by drag and drop, respect occurrences, add constants, simulate with a real payload, deploy, use the mapping in an iFlow, and compare it with the same mapping written in XSLT and run in Saxon-HE.</p>
+    <div class="hero-chips"><span>Message Mapping</span><span>XSD</span><span>WSDL</span><span>EDMX</span><span>Occurrence 0..1 / 1..n</span><span>Constant</span><span>Simulate</span><span>Display Queue</span><span>Multi-mapping</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>A <strong>message mapping</strong> is a graphical, schema-based transformation. You describe the <strong>source structure</strong> (what you receive) and the <strong>target structure</strong> (what the receiver expects), then for every target field you say where its value comes from: a source field, a constant, or a chain of functions. At deployment CPI turns this definition into executable code and runs it every time a message passes the mapping step.</p>
+    <p>Why does it exist? Systems never agree on structures. S/4HANA calls it <code>OrderID</code>, the warehouse wants <code>ReferenceNo</code>; S/4HANA nests items under the order, the warehouse wants them under <code>Lines</code>; the warehouse needs a fixed warehouse code that S/4HANA does not know at all. You could write this in XSLT or Groovy, but a graphical mapping is visible to functional consultants, validated against schemas, and is the same tool SAP Process Integration (PI/PO) consultants have used for two decades, which matters for migrations.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>You have a filled-in form from one company (source) and an empty form from another company (target). Message mapping is the transparent sheet you lay between them with arrows: "box 3 on the left goes into box 7 on the right", "box 9 on the right always gets the stamp ABC-PUNE-WH1". The XSD files are the blank forms; the payload is the filled-in form.</div>
+
+    <h3>Where it sits</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["HTTPS sender: S4 sales order XML"] --> B["Content Modifier: IDs for monitoring"]
+  B --> C["Message Mapping: SalesOrder to WarehouseOrder"]
+  C --> D["XML Validator: warehouse XSD"]
+  D --> E["Send: SFTP to warehouse"]
+  X["Source XSD"] -.-> C
+  Y["Target XSD"] -.-> C
+</pre>
+      <div class="diagram-caption">Figure: The mapping step sits between receiving and delivering. Its design time inputs are the two structures; its runtime input is the message body.</div>
+    </div>
+
+    <h3>Message mapping vs the alternatives</h3>
+    <table>
+      <thead><tr><th>Criterion</th><th>Message Mapping</th><th>XSLT (Topic 19, 20)</th><th>Groovy (Topic 21, 22)</th></tr></thead>
+      <tbody>
+        <tr><td>Style</td><td>Graphical, target-field oriented</td><td>Declarative code</td><td>Imperative code</td></tr>
+        <tr><td>Needs schemas</td><td>Yes (source and target)</td><td>No</td><td>No</td></tr>
+        <tr><td>Readable by functional people</td><td>Good</td><td>Medium</td><td>Low</td></tr>
+        <tr><td>Hierarchy changes, grouping</td><td>Possible with node functions and contexts (Topic 18)</td><td>Natural (<code>for-each-group</code>)</td><td>Natural</td></tr>
+        <tr><td>PI/PO migration</td><td>Imports ESR mappings almost one to one</td><td>Reuse PI XSLTs</td><td>Rewrite</td></tr>
+        <tr><td>Local testing</td><td>Only in the tenant (Simulate)</td><td>Anywhere with Saxon-HE</td><td>Anywhere with Groovy</td></tr>
+        <tr><td>Typical use</td><td>Field-by-field structure conversion</td><td>Complex logic, sorting, grouping</td><td>Calculations, APIs, edge cases</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Source message</td><td>The structure of the incoming payload, shown on the left of the editor.</td></tr>
+        <tr><td>Target message</td><td>The structure to produce, shown on the right.</td></tr>
+        <tr><td>XSD</td><td>XML Schema Definition: describes allowed elements, order, types and occurrences (Topic 3).</td></tr>
+        <tr><td>WSDL</td><td>Web Services Description Language: describes a SOAP service; contains XSD types for request and response messages.</td></tr>
+        <tr><td>EDMX</td><td>The XML file of an OData service's <code>$metadata</code>; describes entity types and properties.</td></tr>
+        <tr><td>JSON schema</td><td>A JSON document describing a JSON structure; accepted by newer mapping editors (release dependent).</td></tr>
+        <tr><td>Root element</td><td>The top element of the payload, for example <code>SalesOrders</code>. Name and namespace must match the source structure.</td></tr>
+        <tr><td>Namespace</td><td>URI that qualifies element names (<code>http://abc-manufacturing.example.com/salesorder</code>). Part of the element's identity.</td></tr>
+        <tr><td>Occurrence (cardinality)</td><td>How often an element may appear: <code>minOccurs</code>..<code>maxOccurs</code>, shown as 0..1, 1..1, 0..unbounded, 1..unbounded.</td></tr>
+        <tr><td>Mapping expression</td><td>The definition of one target field: source fields plus functions connected graphically.</td></tr>
+        <tr><td>Standard function</td><td>Built-in function block such as <code>concat</code>, <code>Constant</code>, <code>if</code>, <code>formatNumber</code>, grouped in categories (Topic 17).</td></tr>
+        <tr><td>Constant</td><td>Function that always delivers the same value, for example <code>OUT</code>.</td></tr>
+        <tr><td>Queue</td><td>The list of values a source field delivers during mapping, in document order.</td></tr>
+        <tr><td>Context / context change</td><td>Separators in a queue that mark parent boundaries (for example "next order"). Explained fully in Topic 18.</td></tr>
+        <tr><td>Display Queue</td><td>Editor tool that shows the queue of any field or function output for the simulation payload.</td></tr>
+        <tr><td>Simulate</td><td>Run the mapping in the editor with a sample payload and view the output.</td></tr>
+        <tr><td>Multi-mapping</td><td>A mapping with several source and/or target messages, wrapped in the <code>multimap:Messages</code> envelope.</td></tr>
+        <tr><td>Message Mapping artifact</td><td>A standalone mapping object in a package, reusable by several iFlows.</td></tr>
+        <tr><td>iFlow-local mapping</td><td>A mapping stored as a resource inside one iFlow (<code>.mmap</code> file).</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC sends released sales orders from S/4HANA to its third-party warehouse in Pune. S/4HANA output (after an earlier step) follows <code>ABC_SalesOrder.xsd</code>; the warehouse management system (WMS) accepts only <code>ABC_WarehouseOrder.xsd</code>. Prices and currency must not reach the warehouse; a fixed warehouse ID and order type must be added; items become lines.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Mapping artifact</div><div class="v">ABC_MM_SalesOrder_to_WarehouseOrder</div></div>
+      <div class="data-card"><div class="k">iFlow</div><div class="v">ABC_S4_to_WMS_WarehouseOrder</div></div>
+      <div class="data-card"><div class="k">Address</div><div class="v">/abc/orders/warehouseorder</div></div>
+      <div class="data-card"><div class="k">Source namespace</div><div class="v">http://abc-manufacturing.example.com/salesorder</div></div>
+      <div class="data-card"><div class="k">Target namespace</div><div class="v">http://abc-manufacturing.example.com/warehouse</div></div>
+      <div class="data-card"><div class="k">Warehouse ID</div><div class="v">ABC-PUNE-WH1</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Tenant with the mapping editor</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite via booster (Topic 5)</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Same on a project account</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td></td></tr>
+        <tr><td>Code editor</td><td>Write and read XSD and XML files</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>An XML extension with XSD validation helps</td></tr>
+        <tr><td>xmllint (libxml2)</td><td>Validate sample payloads against the XSDs before uploading</td><td><a href="https://gitlab.gnome.org/GNOME/libxml2" target="_blank" rel="noopener">libxml2</a></td><td>Open source</td><td>Itself open source</td><td>Shipped with many Linux/macOS systems and Git for Windows installs</td></tr>
+        <tr><td>Saxon-HE</td><td>Run the XSLT version of the mapping locally</td><td><a href="https://www.saxonica.com/download/java.xml" target="_blank" rel="noopener">saxonica.com</a></td><td>Open source (HE edition)</td><td>Itself open source</td><td>Unzip; keep the <code>lib</code> folder next to the jar</td></tr>
+        <tr><td>JDK</td><td>Runs Saxon-HE</td><td><a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td><td>Open source</td><td>Itself open source</td><td>Java 17 or newer is fine for current Saxon</td></tr>
+        <tr><td>curl</td><td>Call the iFlow</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td></td></tr>
+        <tr><td>Postman</td><td>Graphical client</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a>, <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a></td><td>Reuse the Topic 7 setup</td></tr>
+        <tr><td>Git</td><td>Version XSDs, sample files and XSLT</td><td><a href="https://git-scm.com" target="_blank" rel="noopener">git-scm.com</a></td><td>Open source</td><td>Itself open source</td><td>Optional but recommended</td></tr>
+        <tr><td>Northwind $metadata</td><td>EDMX example for an OData target</td><td><a href="https://services.odata.org" target="_blank" rel="noopener">services.odata.org</a></td><td>Free public service</td><td>None needed</td><td>Save <code>.../Northwind.svc/$metadata</code> as <code>Northwind.edmx</code></td></tr>
+        <tr><td>SAP Help Portal</td><td>Reference for the mapping editor</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Create Message Mapping", "Message Mapping Functions"</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Create and edit message mappings and iFlows</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Names can differ in newer Integration Suite setups</td></tr>
+        <tr><td>Deploy</td><td>Same</td><td></td></tr>
+        <tr><td>View trace payloads</td><td><code>PI_Business_Expert</code> or <code>PI_Administrator</code></td><td>Topic 8</td></tr>
+        <tr><td>Call the iFlow</td><td>Service key with <code>ESBMessaging.send</code></td><td>Reuse <code>abc-iflow-client</code></td></tr>
+      </tbody>
+    </table>
+    <p>Message mapping is part of Cloud Integration and available in the trial. JSON schema support and some editor features arrived in later releases; if your editor does not offer an option described here, use the alternative given next to it.</p>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="03-data-formats-xml-json-csv.html">Topic 3</a>: XML, namespaces, XSD occurrences.</li>
+      <li><a href="07-first-iflow.html">Topic 7</a>: build and call an iFlow.</li>
+      <li><a href="08-monitoring-debugging.html">Topic 8</a>: trace a step.</li>
+      <li><a href="10-converters.html">Topic 10</a>: JSON to XML converters (for JSON sources).</li>
+      <li><a href="15-request-reply-enrichers.html">Topic 15</a>: the multimap envelope produced by Combine.</li>
+    </ul>
+
+    <h3>4. Sample files you will use</h3>
+    <table>
+      <thead><tr><th>File</th><th>Purpose</th><th>Shown in</th></tr></thead>
+      <tbody>
+        <tr><td><code>ABC_SalesOrder.xsd</code></td><td>Source structure</td><td>Chapter 4</td></tr>
+        <tr><td><code>ABC_WarehouseOrder.xsd</code></td><td>Target structure</td><td>Chapter 4</td></tr>
+        <tr><td><code>salesorders-sample.xml</code></td><td>Simulation and test payload</td><td>Chapter 4</td></tr>
+        <tr><td><code>so-to-wh.xsl</code></td><td>XSLT equivalent for Saxon-HE</td><td>Chapter 5</td></tr>
+        <tr><td><code>Northwind.edmx</code></td><td>EDMX target example</td><td>Chapter 5</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5. Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Tenant and package <code>ABC_Order_Integration</code></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Both XSD files saved locally as UTF-8</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Sample payload validates against the source XSD (xmllint)</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Service key for calling the iFlow</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Saxon-HE and a JDK</td><td><span class="badge optional">Optional</span> (Chapter 5 comparison)</td></tr>
+        <tr><td>Northwind.edmx downloaded</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 Runtime behaviour</h3>
+    <p>At deployment the mapping definition is compiled into executable code (the same queue-based engine idea as SAP PI's mapping runtime). At runtime the engine reads the body as XML, and builds the target <strong>field by field, from the top of the target tree downwards</strong>. For every target node it evaluates the mapping expression: it reads the <strong>queues</strong> of the source fields involved, applies functions, and creates as many target elements as values arrive (within the occurrence limits). This is why mapping thinking is "target first": you never loop over the source, you ask "where does this target field get its values from?".</p>
+    <ul>
+      <li>The body must be XML that matches the source structure's root name and namespace. JSON must be converted first (or handled by a JSON-capable editor version, see 3.3).</li>
+      <li>The output body replaces the input body. Headers and properties are unchanged unless custom functions change them (Topic 17).</li>
+      <li>The engine works on the whole document; very large payloads use memory. Split large batches first (Topic 12).</li>
+      <li>Unmapped target fields are simply not created. If they are mandatory, the mapping fails at runtime.</li>
+    </ul>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Body arrives as XML"] --> B["Parse against source structure"]
+  B --> C["Take first target node"]
+  C --> D["Read queues of mapped source fields"]
+  D --> E["Apply functions and constants"]
+  E --> F["Create target elements per value"]
+  F --> G{"More target nodes"}
+  G -->|"yes"| C
+  G -->|"no"| H["Serialize target XML as new body"]
+  F -.-> I["Mandatory node without value: mapping error"]
+</pre>
+      <div class="diagram-caption">Figure: The engine walks the target tree. A mandatory target node that receives no value stops the mapping with an error.</div>
+    </div>
+
+    <h3>3.2 Two ways to create a mapping</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Message Mapping artifact (in the package)</th><th>Mapping inside the iFlow</th></tr></thead>
+      <tbody>
+        <tr><td>Where created</td><td><span class="path">Package → Artifacts → Add → Message Mapping</span></td><td>Mapping step in the iFlow → Create (stored as an iFlow resource)</td></tr>
+        <tr><td>Reuse</td><td>Referenced by several iFlows</td><td>Only this iFlow</td></tr>
+        <tr><td>Versioning</td><td>Own version history</td><td>Versioned with the iFlow</td></tr>
+        <tr><td>Deployment</td><td>The artifact is deployed on its own on current releases; iFlows use the deployed version (check SAP Help for your release)</td><td>Deployed with the iFlow</td></tr>
+        <tr><td>Change impact</td><td>One change affects every iFlow using it: test them all</td><td>Local impact</td></tr>
+        <tr><td>Typical use</td><td>Canonical mappings, PI/PO migration, shared formats</td><td>One-off mappings, quick fixes</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 Supported structure formats</h3>
+    <table>
+      <thead><tr><th>Format</th><th>How to get it</th><th>What you choose on upload</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>XSD (<code>.xsd</code>)</td><td>Partner documentation, S/4HANA, your own design</td><td>The root element if the XSD has several global elements</td><td>Only global elements can be roots; imports/includes must be resolvable (upload referenced files too, or merge into one XSD)</td></tr>
+        <tr><td>WSDL (<code>.wsdl</code>)</td><td>SOAP service, SAP Business Accelerator Hub, PI service interface export</td><td>The message (operation request or response)</td><td>Pick the right operation; WSDLs with external XSD imports need those files</td></tr>
+        <tr><td>EDMX (<code>.edmx</code>)</td><td>OData <code>$metadata</code>, for example Northwind or an S/4HANA API</td><td>Entity set / entity type</td><td>The resulting structure matches the XML the OData adapter produces or expects (entity set root, entity elements)</td></tr>
+        <tr><td>JSON</td><td>JSON schema files (newer releases)</td><td>The schema</td><td>Release dependent. Classic and always-available pattern: JSON to XML Converter, mapping with an XSD, XML to JSON Converter (Topic 10)</td></tr>
+        <tr><td>ESR objects</td><td>SAP PI/PO Enterprise Services Repository (if connected)</td><td>Message types, mappings</td><td>Needs ES Repository connection configured; check SAP Help</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">How JSON is handled under the hood</span>The mapping engine works on XML. When JSON is used, it is turned into XML (by you with a converter, or internally by a JSON-capable editor version), mapped, and turned back. Arrays with a single entry, numbers vs strings and special characters in keys are the typical traps; test with one-element arrays and with empty arrays.</div>
+
+    <h3>3.4 Editor areas</h3>
+    <p>Layout and button labels differ slightly between releases; the areas are always the same.</p>
+    <table>
+      <thead><tr><th>Area</th><th>Where</th><th>What you do there</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Header toolbar</td><td>Top</td><td>Edit, Save, Save as version, Simulate, Deploy (artifact), Delete, version info</td><td>Nothing can change until you click <strong>Edit</strong></td></tr>
+        <tr><td>Source Messages</td><td>Left tree</td><td>Upload or change the source structure (<strong>Add source message</strong> / <strong>Edit Message</strong>, labels may differ)</td><td>Expand nodes to see occurrences in brackets or a tooltip</td></tr>
+        <tr><td>Target Messages</td><td>Right tree</td><td>Upload the target structure, select a target field to edit its mapping</td><td>Mandatory unmapped nodes are flagged (icon or color by release)</td></tr>
+        <tr><td>Mapping lines</td><td>Between the trees</td><td>Visual overview of field connections</td><td>Lines only show direct links; functions are visible in the expression area</td></tr>
+        <tr><td>Mapping expression area</td><td>Bottom</td><td>Graphical editor for the selected target field: source boxes, function boxes, target box</td><td>Every input of a function must be connected, otherwise the expression is incomplete</td></tr>
+        <tr><td>Functions list</td><td>Next to the expression area</td><td>Categories: Arithmetic, Boolean, Constants, Conversions, Date, Node Functions, Statistic, Text, Custom</td><td>Drag a function into the expression area</td></tr>
+        <tr><td>Display Queue</td><td>Context menu or button on a box in the expression area</td><td>Shows the values and context changes for the simulation payload</td><td>Needs a simulation payload loaded first</td></tr>
+        <tr><td>Simulate / Test dialog</td><td>Opened from the toolbar</td><td>Upload or paste a source payload, run, see the target or the error</td><td>Simulation does not include headers/properties unless your release allows you to enter them</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 Configuration reference</h3>
+    <table>
+      <thead><tr><th>Tab / dialog</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Create Message Mapping</td><td><strong>Name</strong></td><td>Text</td><td>Display name</td><td><code>ABC_MM_SalesOrder_to_WarehouseOrder</code></td><td>Use a convention: MM_Source_to_Target</td></tr>
+        <tr><td>Create Message Mapping</td><td><strong>ID</strong></td><td>Letters, digits, underscore, dot</td><td>Technical ID (cannot be changed later)</td><td>Same as name</td><td>Choose carefully; iFlows reference it</td></tr>
+        <tr><td>Create Message Mapping</td><td><strong>Description</strong></td><td>Text</td><td>Documentation</td><td><code>S4 sales order to WMS warehouse order</code></td><td>Mention the XSD versions</td></tr>
+        <tr><td>Source/target message</td><td>File upload</td><td>XSD, WSDL, EDMX, JSON (by release)</td><td>Creates the structure tree</td><td><code>ABC_SalesOrder.xsd</code></td><td>Re-uploading a changed XSD can break existing field mappings with renamed paths</td></tr>
+        <tr><td>Source/target message</td><td>Root / message selection</td><td>Global element, WSDL message or entity</td><td>Selects the top node</td><td><code>SalesOrders</code></td><td>Wrong root = nothing matches at runtime</td></tr>
+        <tr><td>Edit Message (multi-mapping)</td><td>Add message, Occurrence</td><td>Several structures; occurrence per message</td><td>Builds a multimap source or target</td><td>Two targets</td><td>Changes the output to the multimap envelope</td></tr>
+        <tr><td>Expression area</td><td>Source field box</td><td>Any source node or field</td><td>Delivers its queue</td><td><code>OrderID</code></td><td>Mapping a node vs a field differs: nodes give one value per occurrence</td></tr>
+        <tr><td>Expression area</td><td>Constant</td><td>Any text</td><td>Delivers one fixed value</td><td><code>OUT</code></td><td>A constant creates the target once per parent context</td></tr>
+        <tr><td>Expression area</td><td>Function properties</td><td>Function-specific (for example delimiter in <code>concat</code>)</td><td>Parametrises the function</td><td>Delimiter <code>-</code></td><td>Double-click or the settings icon opens them (by release)</td></tr>
+        <tr><td>iFlow Mapping step</td><td>Name</td><td>Text</td><td>Step label</td><td><code>Map to Warehouse Order</code></td><td></td></tr>
+        <tr><td>iFlow Mapping step</td><td>Resource / mapping reference</td><td>Message mapping artifact or iFlow resource</td><td>Which mapping runs</td><td>Select <code>ABC_MM_SalesOrder_to_WarehouseOrder</code></td><td>Exact selection dialog differs by release</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.6 Occurrences and what goes wrong</h3>
+    <table>
+      <thead><tr><th>Target occurrence</th><th>Meaning</th><th>If source gives no value</th><th>If source gives several values in one context</th><th>Typical fix</th></tr></thead>
+      <tbody>
+        <tr><td>1..1</td><td>Exactly once, mandatory</td><td>Runtime error "Cannot produce target element ..."</td><td>Only the first value can be used; extra values are a design error (check in Display Queue)</td><td>Map to a mandatory source, or use a default (<code>mapWithDefault</code>, Topic 17)</td></tr>
+        <tr><td>0..1</td><td>Optional, at most once</td><td>Element simply missing</td><td>As above</td><td>Fine for optional data</td></tr>
+        <tr><td>1..unbounded</td><td>At least once</td><td>Runtime error</td><td>One element per value</td><td>Map to the matching repeating source node</td></tr>
+        <tr><td>0..unbounded</td><td>Any number</td><td>No elements</td><td>One element per value</td><td>Typical for item lists</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Source vs target</th><th>Risk</th></tr></thead>
+      <tbody>
+        <tr><td>Source 0..1 → target 1..1</td><td>Fails when the source field is missing in a real message (simulation with a complete sample hides it)</td></tr>
+        <tr><td>Source 0..unbounded → target 1..1</td><td>Several values per context: wrong context or lost data</td></tr>
+        <tr><td>Source 1..1 → target 0..unbounded</td><td>Usually fine</td></tr>
+        <tr><td>Repeating target node mapped to the root</td><td>Only one target node instead of one per source record (classic context error)</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Error text you will meet</span>When a mandatory target cannot be filled, the MPL shows an exception whose message reads similar to: "Cannot produce target element /ns0:WarehouseOrders/ns0:WarehouseOrder/ns0:Header/ns0:ReferenceNo. Check xml instance is valid for the source xsd and target-field mapping fulfills requirements of the target xsd". The path tells you exactly which target field failed.</div>
+
+    <div class="callout s4"><span class="c-title">Release and PI/PO notes</span>The CPI mapping editor is web-based and modelled on PI's ESR mapping editor; PI message mappings can be imported (ESR connection or migration tooling). Newer releases added JSON structure support, an improved simulation dialog and other conveniences; button labels may differ by release. Neo and Cloud Foundry tenants share the same mapping engine; Cloud Foundry is the current platform.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>You will create the mapping artifact <code>ABC_MM_SalesOrder_to_WarehouseOrder</code>, map a full ABC sales order to the warehouse order format, simulate it, deploy it, and use it in the iFlow <code>ABC_S4_to_WMS_WarehouseOrder</code>.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  C["curl or S4D"] -->|"HTTPS POST"| S["Start"]
+  subgraph IP["Integration Process"]
+    S --> CM["Content Modifier: Set IDs"]
+    CM --> MM["Message Mapping: Map to Warehouse Order"]
+    MM --> E["End"]
+  end
+  A["Artifact ABC_MM_SalesOrder_to_WarehouseOrder"] -.-> MM
+</pre>
+      <div class="diagram-caption">Figure: The lab iFlow references the mapping artifact. The reply body is the warehouse order so you can see the result immediately.</div>
+    </div>
+
+    <h3>The source structure: ABC_SalesOrder.xsd</h3>
+    <div class="code"><div class="code-head"><span>XSD · ABC_SalesOrder.xsd</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns="http://abc-manufacturing.example.com/salesorder"
+           targetNamespace="http://abc-manufacturing.example.com/salesorder"
+           elementFormDefault="qualified"&gt;
+
+  &lt;xs:element name="SalesOrders"&gt;
+    &lt;xs:complexType&gt;
+      &lt;xs:sequence&gt;
+        &lt;xs:element name="SalesOrder" type="SalesOrderType" maxOccurs="unbounded"/&gt;
+      &lt;/xs:sequence&gt;
+    &lt;/xs:complexType&gt;
+  &lt;/xs:element&gt;
+
+  &lt;xs:complexType name="SalesOrderType"&gt;
+    &lt;xs:sequence&gt;
+      &lt;xs:element name="OrderID"      type="xs:string"/&gt;
+      &lt;xs:element name="OrderDate"    type="xs:date"/&gt;
+      &lt;xs:element name="Customer"     type="xs:string"/&gt;
+      &lt;xs:element name="CustomerName" type="xs:string" minOccurs="0"/&gt;
+      &lt;xs:element name="Country"      type="CountryType"/&gt;
+      &lt;xs:element name="Currency"     type="xs:string"/&gt;
+      &lt;xs:element name="ShipTo"       type="AddressType" minOccurs="0"/&gt;
+      &lt;xs:element name="Item"         type="ItemType" maxOccurs="unbounded"/&gt;
+    &lt;/xs:sequence&gt;
+  &lt;/xs:complexType&gt;
+
+  &lt;xs:complexType name="AddressType"&gt;
+    &lt;xs:sequence&gt;
+      &lt;xs:element name="Name"       type="xs:string"/&gt;
+      &lt;xs:element name="Street"     type="xs:string"/&gt;
+      &lt;xs:element name="City"       type="xs:string"/&gt;
+      &lt;xs:element name="PostalCode" type="xs:string" minOccurs="0"/&gt;
+    &lt;/xs:sequence&gt;
+  &lt;/xs:complexType&gt;
+
+  &lt;xs:complexType name="ItemType"&gt;
+    &lt;xs:sequence&gt;
+      &lt;xs:element name="ItemNo"      type="xs:positiveInteger"/&gt;
+      &lt;xs:element name="Material"    type="xs:string"/&gt;
+      &lt;xs:element name="Description" type="xs:string" minOccurs="0"/&gt;
+      &lt;xs:element name="Quantity"    type="xs:decimal"/&gt;
+      &lt;xs:element name="Unit"        type="xs:string"/&gt;
+      &lt;xs:element name="Price"       type="xs:decimal"/&gt;
+    &lt;/xs:sequence&gt;
+  &lt;/xs:complexType&gt;
+
+  &lt;xs:simpleType name="CountryType"&gt;
+    &lt;xs:restriction base="xs:string"&gt;
+      &lt;xs:pattern value="[A-Z]{2}"/&gt;
+    &lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+&lt;/xs:schema&gt;</code></pre></div>
+
+    <h3>The target structure: ABC_WarehouseOrder.xsd</h3>
+    <div class="code"><div class="code-head"><span>XSD · ABC_WarehouseOrder.xsd</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns="http://abc-manufacturing.example.com/warehouse"
+           targetNamespace="http://abc-manufacturing.example.com/warehouse"
+           elementFormDefault="qualified"&gt;
+
+  &lt;xs:element name="WarehouseOrders"&gt;
+    &lt;xs:complexType&gt;
+      &lt;xs:sequence&gt;
+        &lt;xs:element name="WarehouseOrder" type="WarehouseOrderType" maxOccurs="unbounded"/&gt;
+      &lt;/xs:sequence&gt;
+    &lt;/xs:complexType&gt;
+  &lt;/xs:element&gt;
+
+  &lt;xs:complexType name="WarehouseOrderType"&gt;
+    &lt;xs:sequence&gt;
+      &lt;xs:element name="Header" type="HeaderType"/&gt;
+      &lt;xs:element name="Lines"  type="LinesType"/&gt;
+    &lt;/xs:sequence&gt;
+  &lt;/xs:complexType&gt;
+
+  &lt;xs:complexType name="HeaderType"&gt;
+    &lt;xs:sequence&gt;
+      &lt;xs:element name="WarehouseID"        type="xs:string"/&gt;
+      &lt;xs:element name="ReferenceNo"        type="xs:string"/&gt;
+      &lt;xs:element name="OrderType"          type="OrderTypeType"/&gt;
+      &lt;xs:element name="ConsigneeID"        type="xs:string"/&gt;
+      &lt;xs:element name="ConsigneeName"      type="xs:string" minOccurs="0"/&gt;
+      &lt;xs:element name="DestinationCountry" type="xs:string"/&gt;
+      &lt;xs:element name="RequestedDate"      type="xs:date"/&gt;
+      &lt;xs:element name="DeliveryAddress"    type="DeliveryAddressType" minOccurs="0"/&gt;
+    &lt;/xs:sequence&gt;
+  &lt;/xs:complexType&gt;
+
+  &lt;xs:complexType name="DeliveryAddressType"&gt;
+    &lt;xs:sequence&gt;
+      &lt;xs:element name="Name"   type="xs:string"/&gt;
+      &lt;xs:element name="Street" type="xs:string"/&gt;
+      &lt;xs:element name="City"   type="xs:string"/&gt;
+      &lt;xs:element name="Zip"    type="xs:string" minOccurs="0"/&gt;
+    &lt;/xs:sequence&gt;
+  &lt;/xs:complexType&gt;
+
+  &lt;xs:complexType name="LinesType"&gt;
+    &lt;xs:sequence&gt;
+      &lt;xs:element name="Line" type="LineType" maxOccurs="unbounded"/&gt;
+    &lt;/xs:sequence&gt;
+  &lt;/xs:complexType&gt;
+
+  &lt;xs:complexType name="LineType"&gt;
+    &lt;xs:sequence&gt;
+      &lt;xs:element name="LineNo" type="xs:positiveInteger"/&gt;
+      &lt;xs:element name="SKU"    type="xs:string"/&gt;
+      &lt;xs:element name="Text"   type="xs:string" minOccurs="0"/&gt;
+      &lt;xs:element name="Qty"    type="xs:decimal"/&gt;
+      &lt;xs:element name="UoM"    type="xs:string"/&gt;
+    &lt;/xs:sequence&gt;
+  &lt;/xs:complexType&gt;
+
+  &lt;xs:simpleType name="OrderTypeType"&gt;
+    &lt;xs:restriction base="xs:string"&gt;
+      &lt;xs:enumeration value="OUT"/&gt;
+      &lt;xs:enumeration value="RET"/&gt;
+    &lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+&lt;/xs:schema&gt;</code></pre></div>
+
+    <h3>The test payload</h3>
+    <div class="code"><div class="code-head"><span>XML · salesorders-sample.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;SalesOrders xmlns="http://abc-manufacturing.example.com/salesorder"&gt;
+  &lt;SalesOrder&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;OrderDate&gt;2026-12-01&lt;/OrderDate&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;CustomerName&gt;XYZ Retail Ltd.&lt;/CustomerName&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Currency&gt;INR&lt;/Currency&gt;
+    &lt;ShipTo&gt;
+      &lt;Name&gt;XYZ Retail Ltd. Central Store&lt;/Name&gt;
+      &lt;Street&gt;Plot 12, MIDC Bhosari&lt;/Street&gt;
+      &lt;City&gt;Pune&lt;/City&gt;
+      &lt;PostalCode&gt;411026&lt;/PostalCode&gt;
+    &lt;/ShipTo&gt;
+    &lt;Item&gt;
+      &lt;ItemNo&gt;10&lt;/ItemNo&gt;
+      &lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;Description&gt;Steel Cabinet&lt;/Description&gt;
+      &lt;Quantity&gt;2&lt;/Quantity&gt;
+      &lt;Unit&gt;EA&lt;/Unit&gt;
+      &lt;Price&gt;15000&lt;/Price&gt;
+    &lt;/Item&gt;
+    &lt;Item&gt;
+      &lt;ItemNo&gt;20&lt;/ItemNo&gt;
+      &lt;Material&gt;PACK01&lt;/Material&gt;
+      &lt;Description&gt;Carton Box&lt;/Description&gt;
+      &lt;Quantity&gt;2&lt;/Quantity&gt;
+      &lt;Unit&gt;EA&lt;/Unit&gt;
+      &lt;Price&gt;45&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/SalesOrder&gt;
+  &lt;SalesOrder&gt;
+    &lt;OrderID&gt;4500000102&lt;/OrderID&gt;
+    &lt;OrderDate&gt;2026-12-02&lt;/OrderDate&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;NZ&lt;/Country&gt;
+    &lt;Currency&gt;INR&lt;/Currency&gt;
+    &lt;Item&gt;
+      &lt;ItemNo&gt;10&lt;/ItemNo&gt;
+      &lt;Material&gt;RAW001&lt;/Material&gt;
+      &lt;Quantity&gt;150&lt;/Quantity&gt;
+      &lt;Unit&gt;KG&lt;/Unit&gt;
+      &lt;Price&gt;85&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/SalesOrder&gt;
+&lt;/SalesOrders&gt;</code></pre></div>
+    <p>The second order deliberately has no CustomerName, no ShipTo and no Description: it proves that optional fields are handled.</p>
+
+    <h3>Mapping specification (what you will build)</h3>
+    <table>
+      <thead><tr><th>Target node / field</th><th>Occ.</th><th>Source / rule</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>WarehouseOrders</td><td>1..1</td><td>SalesOrders</td><td>Root to root</td></tr>
+        <tr><td>WarehouseOrder</td><td>1..n</td><td>SalesOrder</td><td>One warehouse order per sales order</td></tr>
+        <tr><td>Header</td><td>1..1</td><td>SalesOrder</td><td>One header per order</td></tr>
+        <tr><td>Header/WarehouseID</td><td>1..1</td><td>Constant <code>ABC-PUNE-WH1</code></td><td>Not in the source</td></tr>
+        <tr><td>Header/ReferenceNo</td><td>1..1</td><td>SalesOrder/OrderID</td><td></td></tr>
+        <tr><td>Header/OrderType</td><td>1..1</td><td>Constant <code>OUT</code></td><td>Enumeration OUT or RET</td></tr>
+        <tr><td>Header/ConsigneeID</td><td>1..1</td><td>SalesOrder/Customer</td><td></td></tr>
+        <tr><td>Header/ConsigneeName</td><td>0..1</td><td>SalesOrder/CustomerName</td><td>Missing in order 2: element omitted</td></tr>
+        <tr><td>Header/DestinationCountry</td><td>1..1</td><td>SalesOrder/Country</td><td></td></tr>
+        <tr><td>Header/RequestedDate</td><td>1..1</td><td>SalesOrder/OrderDate</td><td>Same format yyyy-MM-dd; date conversion in Topic 17</td></tr>
+        <tr><td>Header/DeliveryAddress</td><td>0..1</td><td>SalesOrder/ShipTo</td><td>Node to node</td></tr>
+        <tr><td>DeliveryAddress/Name, Street, City</td><td>1..1</td><td>ShipTo/Name, Street, City</td><td></td></tr>
+        <tr><td>DeliveryAddress/Zip</td><td>0..1</td><td>ShipTo/PostalCode</td><td>Different name</td></tr>
+        <tr><td>Lines</td><td>1..1</td><td>SalesOrder</td><td>One Lines block per order</td></tr>
+        <tr><td>Lines/Line</td><td>1..n</td><td>SalesOrder/Item</td><td>One line per item</td></tr>
+        <tr><td>Line/LineNo</td><td>1..1</td><td>Item/ItemNo</td><td></td></tr>
+        <tr><td>Line/SKU</td><td>1..1</td><td>Item/Material</td><td></td></tr>
+        <tr><td>Line/Text</td><td>0..1</td><td>Item/Description</td><td></td></tr>
+        <tr><td>Line/Qty</td><td>1..1</td><td>Item/Quantity</td><td></td></tr>
+        <tr><td>Line/UoM</td><td>1..1</td><td>Item/Unit</td><td></td></tr>
+        <tr><td>(not mapped)</td><td></td><td>Currency, Price</td><td>The warehouse must not receive prices</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Part A: Validate the files locally</h3>
+    <ol class="steps">
+      <li><strong>Save the three files</strong> In a folder <code>abc-mapping</code> save <code>ABC_SalesOrder.xsd</code>, <code>ABC_WarehouseOrder.xsd</code> and <code>salesorders-sample.xml</code> (UTF-8).</li>
+      <li><strong>Validate the sample</strong> Run the command below. A payload that does not match its own XSD will confuse you later in simulation.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · validate with xmllint</span></div><pre><code>cd abc-mapping
+xmllint --noout --schema ABC_SalesOrder.xsd salesorders-sample.xml
+# expected: salesorders-sample.xml validates</code></pre></div>
+
+    <h3>Part B: Create the mapping artifact</h3>
+    <ol class="steps" start="3">
+      <li><strong>Open the package</strong> <span class="path">Integration Suite → Design → Integrations and APIs → ABC_Order_Integration</span>, click <strong>Edit</strong>.</li>
+      <li><strong>Add the artifact</strong> <span class="path">Artifacts → Add → Message Mapping</span>.</li>
+      <li><strong>Fill the dialog</strong> <strong>Name</strong> <code>ABC_MM_SalesOrder_to_WarehouseOrder</code>, <strong>ID</strong> same, <strong>Description</strong> <code>S4 sales order to WMS warehouse order, XSD v1</code>. Click <strong>Create</strong> (or OK).</li>
+      <li><strong>Open it</strong> Click the new artifact in the list; the mapping editor opens. Click <strong>Edit</strong>.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>An empty editor with a source area on the left and a target area on the right, each offering to add a message (label such as "Add source message" / "Add target message").</div>
+
+    <h3>Part C: Upload the structures</h3>
+    <ol class="steps" start="7">
+      <li><strong>Source</strong> Click the add option in the source area, choose <strong>Upload from file system</strong> (label may differ), select <code>ABC_SalesOrder.xsd</code>.</li>
+      <li><strong>Pick the root</strong> If asked, choose element <code>SalesOrders</code>. The tree appears.</li>
+      <li><strong>Target</strong> Repeat on the right with <code>ABC_WarehouseOrder.xsd</code>, root <code>WarehouseOrders</code>.</li>
+      <li><strong>Inspect occurrences</strong> Hover or expand: <code>SalesOrder</code> shows 1..unbounded, <code>CustomerName</code> 0..1, <code>Line</code> 1..unbounded. Mandatory unmapped target nodes are flagged.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>Two trees. On the right, many fields are flagged as not yet mapped. Your goal is to remove every flag on mandatory fields.</div>
+
+    <h3>Part D: Map the fields</h3>
+    <ol class="steps" start="11">
+      <li><strong>Root</strong> Drag <code>SalesOrders</code> (left) onto <code>WarehouseOrders</code> (right). A line appears.</li>
+      <li><strong>Orders</strong> Drag <code>SalesOrder</code> onto <code>WarehouseOrder</code>.</li>
+      <li><strong>Header node</strong> Drag <code>SalesOrder</code> onto <code>Header</code>. (Yes, the same source node twice: it means "one header per order".)</li>
+      <li><strong>Direct fields</strong> Drag <code>OrderID</code> → <code>ReferenceNo</code>, <code>Customer</code> → <code>ConsigneeID</code>, <code>CustomerName</code> → <code>ConsigneeName</code>, <code>Country</code> → <code>DestinationCountry</code>, <code>OrderDate</code> → <code>RequestedDate</code>.</li>
+      <li><strong>Constant WarehouseID</strong> Select <code>WarehouseID</code> on the right. In the expression area open the function list, category <strong>Constants</strong>, drag <strong>Constant</strong> into the area, open its properties, enter <code>ABC-PUNE-WH1</code>, connect its output to the <code>WarehouseID</code> target box.</li>
+      <li><strong>Constant OrderType</strong> Same with value <code>OUT</code> for <code>OrderType</code>.</li>
+      <li><strong>Address</strong> Drag <code>ShipTo</code> → <code>DeliveryAddress</code>, then <code>Name</code> → <code>Name</code>, <code>Street</code> → <code>Street</code>, <code>City</code> → <code>City</code>, <code>PostalCode</code> → <code>Zip</code>.</li>
+      <li><strong>Lines block</strong> Drag <code>SalesOrder</code> → <code>Lines</code>.</li>
+      <li><strong>Line node</strong> Drag <code>Item</code> → <code>Line</code>.</li>
+      <li><strong>Line fields</strong> <code>ItemNo</code> → <code>LineNo</code>, <code>Material</code> → <code>SKU</code>, <code>Description</code> → <code>Text</code>, <code>Quantity</code> → <code>Qty</code>, <code>Unit</code> → <code>UoM</code>.</li>
+      <li><strong>Check flags</strong> No mandatory target field should be flagged any more. Leave <code>Currency</code> and <code>Price</code> unmapped on purpose.</li>
+      <li><strong>Save</strong> Click <strong>Save</strong>.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>Lines from the source tree to every target field; the expression area for <code>WarehouseID</code> shows a Constant box connected to the target box. Selecting <code>SKU</code> shows a simple Material → SKU connection.</div>
+
+    <h3>Part E: Simulate and look at a queue</h3>
+    <ol class="steps" start="23">
+      <li><strong>Open Simulate</strong> Click <strong>Simulate</strong> in the toolbar (label may be "Test" in some releases).</li>
+      <li><strong>Provide the payload</strong> Upload or paste <code>salesorders-sample.xml</code>, run the simulation.</li>
+      <li><strong>Compare</strong> The output must equal the expected output below (namespace prefix names may differ).</li>
+      <li><strong>Display Queue</strong> Select target <code>SKU</code>, in the expression area use <strong>Display Queue</strong> on the <code>Material</code> box. You see <code>FG100</code>, <code>PACK01</code>, a context change, <code>RAW001</code>: one context per sales order (details in <a href="18-node-functions-contexts.html">Topic 18</a>).</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · expected mapping output</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;ns0:WarehouseOrders xmlns:ns0="http://abc-manufacturing.example.com/warehouse"&gt;
+  &lt;ns0:WarehouseOrder&gt;
+    &lt;ns0:Header&gt;
+      &lt;ns0:WarehouseID&gt;ABC-PUNE-WH1&lt;/ns0:WarehouseID&gt;
+      &lt;ns0:ReferenceNo&gt;4500000101&lt;/ns0:ReferenceNo&gt;
+      &lt;ns0:OrderType&gt;OUT&lt;/ns0:OrderType&gt;
+      &lt;ns0:ConsigneeID&gt;500000&lt;/ns0:ConsigneeID&gt;
+      &lt;ns0:ConsigneeName&gt;XYZ Retail Ltd.&lt;/ns0:ConsigneeName&gt;
+      &lt;ns0:DestinationCountry&gt;IN&lt;/ns0:DestinationCountry&gt;
+      &lt;ns0:RequestedDate&gt;2026-12-01&lt;/ns0:RequestedDate&gt;
+      &lt;ns0:DeliveryAddress&gt;
+        &lt;ns0:Name&gt;XYZ Retail Ltd. Central Store&lt;/ns0:Name&gt;
+        &lt;ns0:Street&gt;Plot 12, MIDC Bhosari&lt;/ns0:Street&gt;
+        &lt;ns0:City&gt;Pune&lt;/ns0:City&gt;
+        &lt;ns0:Zip&gt;411026&lt;/ns0:Zip&gt;
+      &lt;/ns0:DeliveryAddress&gt;
+    &lt;/ns0:Header&gt;
+    &lt;ns0:Lines&gt;
+      &lt;ns0:Line&gt;
+        &lt;ns0:LineNo&gt;10&lt;/ns0:LineNo&gt;
+        &lt;ns0:SKU&gt;FG100&lt;/ns0:SKU&gt;
+        &lt;ns0:Text&gt;Steel Cabinet&lt;/ns0:Text&gt;
+        &lt;ns0:Qty&gt;2&lt;/ns0:Qty&gt;
+        &lt;ns0:UoM&gt;EA&lt;/ns0:UoM&gt;
+      &lt;/ns0:Line&gt;
+      &lt;ns0:Line&gt;
+        &lt;ns0:LineNo&gt;20&lt;/ns0:LineNo&gt;
+        &lt;ns0:SKU&gt;PACK01&lt;/ns0:SKU&gt;
+        &lt;ns0:Text&gt;Carton Box&lt;/ns0:Text&gt;
+        &lt;ns0:Qty&gt;2&lt;/ns0:Qty&gt;
+        &lt;ns0:UoM&gt;EA&lt;/ns0:UoM&gt;
+      &lt;/ns0:Line&gt;
+    &lt;/ns0:Lines&gt;
+  &lt;/ns0:WarehouseOrder&gt;
+  &lt;ns0:WarehouseOrder&gt;
+    &lt;ns0:Header&gt;
+      &lt;ns0:WarehouseID&gt;ABC-PUNE-WH1&lt;/ns0:WarehouseID&gt;
+      &lt;ns0:ReferenceNo&gt;4500000102&lt;/ns0:ReferenceNo&gt;
+      &lt;ns0:OrderType&gt;OUT&lt;/ns0:OrderType&gt;
+      &lt;ns0:ConsigneeID&gt;500000&lt;/ns0:ConsigneeID&gt;
+      &lt;ns0:DestinationCountry&gt;NZ&lt;/ns0:DestinationCountry&gt;
+      &lt;ns0:RequestedDate&gt;2026-12-02&lt;/ns0:RequestedDate&gt;
+    &lt;/ns0:Header&gt;
+    &lt;ns0:Lines&gt;
+      &lt;ns0:Line&gt;
+        &lt;ns0:LineNo&gt;10&lt;/ns0:LineNo&gt;
+        &lt;ns0:SKU&gt;RAW001&lt;/ns0:SKU&gt;
+        &lt;ns0:Qty&gt;150&lt;/ns0:Qty&gt;
+        &lt;ns0:UoM&gt;KG&lt;/ns0:UoM&gt;
+      &lt;/ns0:Line&gt;
+    &lt;/ns0:Lines&gt;
+  &lt;/ns0:WarehouseOrder&gt;
+&lt;/ns0:WarehouseOrders&gt;</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>Two WarehouseOrder blocks; the second has no ConsigneeName, no DeliveryAddress and no Text; no price anywhere. If you see only one WarehouseOrder containing three lines, you mapped WarehouseOrder or Lines to the root instead of SalesOrder.</div>
+
+    <h3>Part F: Deploy the mapping artifact</h3>
+    <ol class="steps" start="27">
+      <li><strong>Save as version</strong> Click <strong>Save as version</strong>, version <code>1.0.0</code>, comment <code>Initial warehouse mapping</code>.</li>
+      <li><strong>Deploy</strong> Click <strong>Deploy</strong> and confirm. On current releases the artifact then appears in <span class="path">Monitor → Integrations and APIs → Manage Integration Content</span> (deployment model of mapping artifacts may differ by release; check SAP Help).</li>
+    </ol>
+
+    <h3>Part G: Use the mapping in an iFlow</h3>
+    <ol class="steps" start="29">
+      <li><strong>Create the iFlow</strong> In the package <span class="path">Artifacts → Add → Integration Flow</span>, Name <code>ABC_S4_to_WMS_WarehouseOrder</code>. Open it, click <strong>Edit</strong>.</li>
+      <li><strong>Sender</strong> Sender participant <code>S4D</code> → Start, adapter <strong>HTTPS</strong>, Address <code>/abc/orders/warehouseorder</code>, clear CSRF Protected (lab only).</li>
+      <li><strong>Content Modifier "Set IDs"</strong> Runtime Configuration → Namespace Mapping: <code>xmlns:so=http://abc-manufacturing.example.com/salesorder</code>. In the Content Modifier add header <code>SAP_ApplicationID</code> = XPath <code>/so:SalesOrders/so:SalesOrder[1]/so:OrderID</code>, type java.lang.String.</li>
+      <li><strong>Add the Mapping step</strong> Palette <span class="path">Mapping → Message Mapping</span>, drop it after the Content Modifier, name <code>Map to Warehouse Order</code>.</li>
+      <li><strong>Reference the artifact</strong> On the step choose <strong>Select</strong> (or the Processing tab's mapping reference), pick <code>ABC_MM_SalesOrder_to_WarehouseOrder</code> from the package. (Choosing <strong>Create</strong> instead would build an iFlow-local mapping.)</li>
+      <li><strong>Save, deploy, wait for Started</strong> Copy the endpoint from Manage Integration Content.</li>
+      <li><strong>Call it</strong> With the curl command below. The reply is the mapping output.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · call the iFlow</span></div><pre><code>ENDPOINT='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/orders/warehouseorder'
+TOKEN='&lt;access_token&gt;'
+
+curl -i -X POST "$ENDPOINT" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" \
+  --data-binary @salesorders-sample.xml -o warehouse-out.xml
+
+# validate what CPI produced against the target XSD
+xmllint --noout --schema ABC_WarehouseOrder.xsd warehouse-out.xml</code></pre></div>
+    <p>(With <code>-o</code> curl writes only the body to the file; drop <code>-i</code> if you want a clean XML file for xmllint.)</p>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 The same mapping in XSLT, run with Saxon-HE</h3>
+    <p>Writing the mapping in XSLT and running it locally is the best way to understand what the graphical mapping does, and gives you an open-source test harness.</p>
+    <div class="code"><div class="code-head"><span>XSLT · so-to-wh.xsl</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="2.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:so="http://abc-manufacturing.example.com/salesorder"
+    xmlns="http://abc-manufacturing.example.com/warehouse"
+    exclude-result-prefixes="so"&gt;
+
+  &lt;xsl:output method="xml" indent="yes" encoding="UTF-8"/&gt;
+
+  &lt;!-- root to root --&gt;
+  &lt;xsl:template match="/so:SalesOrders"&gt;
+    &lt;WarehouseOrders&gt;
+      &lt;xsl:apply-templates select="so:SalesOrder"/&gt;
+    &lt;/WarehouseOrders&gt;
+  &lt;/xsl:template&gt;
+
+  &lt;!-- one WarehouseOrder per SalesOrder --&gt;
+  &lt;xsl:template match="so:SalesOrder"&gt;
+    &lt;WarehouseOrder&gt;
+      &lt;Header&gt;
+        &lt;WarehouseID&gt;ABC-PUNE-WH1&lt;/WarehouseID&gt;
+        &lt;ReferenceNo&gt;&lt;xsl:value-of select="so:OrderID"/&gt;&lt;/ReferenceNo&gt;
+        &lt;OrderType&gt;OUT&lt;/OrderType&gt;
+        &lt;ConsigneeID&gt;&lt;xsl:value-of select="so:Customer"/&gt;&lt;/ConsigneeID&gt;
+        &lt;xsl:if test="so:CustomerName"&gt;
+          &lt;ConsigneeName&gt;&lt;xsl:value-of select="so:CustomerName"/&gt;&lt;/ConsigneeName&gt;
+        &lt;/xsl:if&gt;
+        &lt;DestinationCountry&gt;&lt;xsl:value-of select="so:Country"/&gt;&lt;/DestinationCountry&gt;
+        &lt;RequestedDate&gt;&lt;xsl:value-of select="so:OrderDate"/&gt;&lt;/RequestedDate&gt;
+        &lt;xsl:apply-templates select="so:ShipTo"/&gt;
+      &lt;/Header&gt;
+      &lt;Lines&gt;
+        &lt;xsl:apply-templates select="so:Item"/&gt;
+      &lt;/Lines&gt;
+    &lt;/WarehouseOrder&gt;
+  &lt;/xsl:template&gt;
+
+  &lt;xsl:template match="so:ShipTo"&gt;
+    &lt;DeliveryAddress&gt;
+      &lt;Name&gt;&lt;xsl:value-of select="so:Name"/&gt;&lt;/Name&gt;
+      &lt;Street&gt;&lt;xsl:value-of select="so:Street"/&gt;&lt;/Street&gt;
+      &lt;City&gt;&lt;xsl:value-of select="so:City"/&gt;&lt;/City&gt;
+      &lt;xsl:if test="so:PostalCode"&gt;
+        &lt;Zip&gt;&lt;xsl:value-of select="so:PostalCode"/&gt;&lt;/Zip&gt;
+      &lt;/xsl:if&gt;
+    &lt;/DeliveryAddress&gt;
+  &lt;/xsl:template&gt;
+
+  &lt;xsl:template match="so:Item"&gt;
+    &lt;Line&gt;
+      &lt;LineNo&gt;&lt;xsl:value-of select="so:ItemNo"/&gt;&lt;/LineNo&gt;
+      &lt;SKU&gt;&lt;xsl:value-of select="so:Material"/&gt;&lt;/SKU&gt;
+      &lt;xsl:if test="so:Description"&gt;
+        &lt;Text&gt;&lt;xsl:value-of select="so:Description"/&gt;&lt;/Text&gt;
+      &lt;/xsl:if&gt;
+      &lt;Qty&gt;&lt;xsl:value-of select="so:Quantity"/&gt;&lt;/Qty&gt;
+      &lt;UoM&gt;&lt;xsl:value-of select="so:Unit"/&gt;&lt;/UoM&gt;
+    &lt;/Line&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>XSLT construct</th><th>Graphical mapping equivalent</th></tr></thead>
+      <tbody>
+        <tr><td><code>xmlns:so=...</code> and <code>so:</code> in paths</td><td>The source structure's namespace (the editor handles it for you)</td></tr>
+        <tr><td>Default <code>xmlns=".../warehouse"</code></td><td>The target structure's namespace</td></tr>
+        <tr><td><code>apply-templates select="so:SalesOrder"</code></td><td>Mapping SalesOrder → WarehouseOrder (one per occurrence)</td></tr>
+        <tr><td>Literal <code>&lt;WarehouseID&gt;ABC-PUNE-WH1&lt;/WarehouseID&gt;</code></td><td>Constant function</td></tr>
+        <tr><td><code>xsl:if test="so:CustomerName"</code></td><td>Optional 0..1 mapping: no source value, no target element</td></tr>
+        <tr><td><code>apply-templates select="so:ShipTo"</code></td><td>Node mapping ShipTo → DeliveryAddress</td></tr>
+        <tr><td><code>apply-templates select="so:Item"</code> inside Lines</td><td>Item → Line in the context of the current order</td></tr>
+        <tr><td>Nothing for Price and Currency</td><td>Unmapped source fields</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · run and validate locally</span></div><pre><code># Saxon-HE (use the jar name of the version you downloaded; keep its lib folder next to it)
+java -jar saxon-he-12.5.jar -s:salesorders-sample.xml -xsl:so-to-wh.xsl -o:wh-xslt.xml
+# alternative form with an explicit classpath (Linux/macOS separator ':', Windows ';')
+java -cp "saxon-he-12.5.jar:lib/*" net.sf.saxon.Transform -s:salesorders-sample.xml -xsl:so-to-wh.xsl -o:wh-xslt.xml
+
+# both outputs must validate against the target XSD
+xmllint --noout --schema ABC_WarehouseOrder.xsd wh-xslt.xml
+xmllint --noout --schema ABC_WarehouseOrder.xsd warehouse-out.xml
+
+# compare canonical forms (prefix ns0 vs default namespace is not a real difference)
+xmllint --c14n wh-xslt.xml &gt; a.xml
+xmllint --c14n warehouse-out.xml &gt; b.xml
+diff a.xml b.xml</code></pre></div>
+    <div class="callout info"><span class="c-title">Why the diff may still show lines</span>Canonical XML keeps namespace prefixes and whitespace, so <code>ns0:Header</code> vs <code>Header</code> with a default namespace still differ textually although they are the same XML information. Validation against the XSD plus a visual check is the reliable test; for an exact comparison run both through the same identity XSLT with indentation first.</div>
+    <table>
+      <thead><tr><th>Compare</th><th>CPI Message Mapping</th><th>XSLT in Saxon-HE</th></tr></thead>
+      <tbody>
+        <tr><td>Cost</td><td>Part of CPI</td><td>Open source (HE); XSLT also runs in CPI's XSLT Mapping step</td></tr>
+        <tr><td>Schema awareness</td><td>Structures required, editor flags mandatory fields</td><td>HE is not schema-aware; validate output with xmllint</td></tr>
+        <tr><td>Optional fields</td><td>Automatic: no value, no element</td><td>Explicit <code>xsl:if</code></td></tr>
+        <tr><td>Error for missing mandatory field</td><td>Runtime "Cannot produce target element"</td><td>No error: produces an empty element unless you add checks</td></tr>
+        <tr><td>Testing</td><td>Simulate in the tenant</td><td>Local, scriptable, CI-friendly</td></tr>
+        <tr><td>Grouping, sorting</td><td>Possible but harder (Topic 18)</td><td>Easy (<code>xsl:for-each-group</code>, <code>xsl:sort</code>)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Variation 1: JSON source</h3>
+    <p>The warehouse sometimes receives orders from ABC's web shop as JSON.</p>
+    <div class="code"><div class="code-head"><span>JSON · order.json</span></div><pre><code>{
+  "salesOrders": [
+    {
+      "orderId": "4500000103",
+      "orderDate": "2026-12-03",
+      "customer": "500000",
+      "country": "US",
+      "items": [
+        { "itemNo": 10, "material": "FG100", "quantity": 1, "unit": "EA" }
+      ]
+    }
+  ]
+}</code></pre></div>
+    <p><strong>Option A (works on every release):</strong> JSON to XML Converter (Topic 10) with a namespace mapping, then a mapping whose source is an XSD describing the converted XML, then optionally XML to JSON. The converter's output root and the handling of arrays depend on its settings; with a single-entry array check the trace, because the XML looks identical for one entry and for a non-array value.</p>
+    <p><strong>Option B (newer releases):</strong> upload a JSON schema as the source structure if your editor offers it; the runtime converts internally. Test with one-element and empty arrays.</p>
+    <p><strong>Local open-source equivalent:</strong> XSLT 3.0 in Saxon-HE reads JSON directly with <code>json-to-xml()</code>:</p>
+    <div class="code"><div class="code-head"><span>XSLT 3.0 · json-to-wh.xsl</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="3.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:fn="http://www.w3.org/2005/xpath-functions"
+    xmlns="http://abc-manufacturing.example.com/warehouse"
+    exclude-result-prefixes="fn"&gt;
+
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+  &lt;xsl:param name="input" select="'order.json'"/&gt;
+
+  &lt;xsl:template name="xsl:initial-template"&gt;
+    &lt;xsl:variable name="j" select="json-to-xml(unparsed-text($input))"/&gt;
+    &lt;WarehouseOrders&gt;
+      &lt;xsl:for-each select="$j/fn:map/fn:array[@key='salesOrders']/fn:map"&gt;
+        &lt;WarehouseOrder&gt;
+          &lt;Header&gt;
+            &lt;WarehouseID&gt;ABC-PUNE-WH1&lt;/WarehouseID&gt;
+            &lt;ReferenceNo&gt;&lt;xsl:value-of select="fn:string[@key='orderId']"/&gt;&lt;/ReferenceNo&gt;
+            &lt;OrderType&gt;OUT&lt;/OrderType&gt;
+            &lt;ConsigneeID&gt;&lt;xsl:value-of select="fn:string[@key='customer']"/&gt;&lt;/ConsigneeID&gt;
+            &lt;DestinationCountry&gt;&lt;xsl:value-of select="fn:string[@key='country']"/&gt;&lt;/DestinationCountry&gt;
+            &lt;RequestedDate&gt;&lt;xsl:value-of select="fn:string[@key='orderDate']"/&gt;&lt;/RequestedDate&gt;
+          &lt;/Header&gt;
+          &lt;Lines&gt;
+            &lt;xsl:for-each select="fn:array[@key='items']/fn:map"&gt;
+              &lt;Line&gt;
+                &lt;LineNo&gt;&lt;xsl:value-of select="fn:number[@key='itemNo']"/&gt;&lt;/LineNo&gt;
+                &lt;SKU&gt;&lt;xsl:value-of select="fn:string[@key='material']"/&gt;&lt;/SKU&gt;
+                &lt;Qty&gt;&lt;xsl:value-of select="fn:number[@key='quantity']"/&gt;&lt;/Qty&gt;
+                &lt;UoM&gt;&lt;xsl:value-of select="fn:string[@key='unit']"/&gt;&lt;/UoM&gt;
+              &lt;/Line&gt;
+            &lt;/xsl:for-each&gt;
+          &lt;/Lines&gt;
+        &lt;/WarehouseOrder&gt;
+      &lt;/xsl:for-each&gt;
+    &lt;/WarehouseOrders&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · run without a source document</span></div><pre><code>java -jar saxon-he-12.5.jar -xsl:json-to-wh.xsl -it -o:wh-from-json.xml
+xmllint --noout --schema ABC_WarehouseOrder.xsd wh-from-json.xml</code></pre></div>
+    <p><code>-it</code> starts at the template named <code>xsl:initial-template</code>. <code>json-to-xml()</code> turns JSON into <code>fn:map</code>, <code>fn:array</code>, <code>fn:string</code>, <code>fn:number</code> elements with <code>@key</code> attributes, which is a good mental model of what any JSON-to-XML step does.</p>
+
+    <h3>Variation 2: EDMX target (Northwind)</h3>
+    <ol class="steps">
+      <li><strong>Download metadata</strong> <code>curl -s "https://services.odata.org/V2/Northwind/Northwind.svc/\$metadata" -o Northwind.edmx</code>.</li>
+      <li><strong>Create a mapping</strong> <code>ABC_MM_Distributor_to_NW_Customer</code>; source: a small XSD of ABC distributors; target: upload <code>Northwind.edmx</code>.</li>
+      <li><strong>Choose the entity</strong> Select the entity set <code>Customers</code> when asked. The target tree shows <code>Customers/Customer</code> with CustomerID, CompanyName, ContactName, City, Country and the other properties.</li>
+      <li><strong>Use it</strong> Such a mapping produces the XML that the OData receiver expects for Create operations. Northwind is read-only, so you only simulate; the same steps apply to S/4HANA APIs in Topic 32.</li>
+    </ol>
+
+    <h3>Variation 3: WSDL source</h3>
+    <p>Partners with SOAP interfaces send a WSDL. Upload it as source or target and choose the message (for example the request of operation <code>CreateOrder</code>). The tree then shows the request element defined in the WSDL's <code>types</code> section.</p>
+    <div class="code"><div class="code-head"><span>WSDL · minimal ABC_OrderService.wsdl (WSDL 1.1)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/"
+    xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:tns="http://abc-manufacturing.example.com/orderservice"
+    targetNamespace="http://abc-manufacturing.example.com/orderservice"&gt;
+  &lt;wsdl:types&gt;
+    &lt;xs:schema targetNamespace="http://abc-manufacturing.example.com/orderservice" elementFormDefault="qualified"&gt;
+      &lt;xs:element name="CreateOrderRequest"&gt;
+        &lt;xs:complexType&gt;&lt;xs:sequence&gt;
+          &lt;xs:element name="OrderID" type="xs:string"/&gt;
+          &lt;xs:element name="Material" type="xs:string" maxOccurs="unbounded"/&gt;
+        &lt;/xs:sequence&gt;&lt;/xs:complexType&gt;
+      &lt;/xs:element&gt;
+      &lt;xs:element name="CreateOrderResponse"&gt;
+        &lt;xs:complexType&gt;&lt;xs:sequence&gt;
+          &lt;xs:element name="Status" type="xs:string"/&gt;
+        &lt;/xs:sequence&gt;&lt;/xs:complexType&gt;
+      &lt;/xs:element&gt;
+    &lt;/xs:schema&gt;
+  &lt;/wsdl:types&gt;
+  &lt;wsdl:message name="CreateOrderIn"&gt;&lt;wsdl:part name="body" element="tns:CreateOrderRequest"/&gt;&lt;/wsdl:message&gt;
+  &lt;wsdl:message name="CreateOrderOut"&gt;&lt;wsdl:part name="body" element="tns:CreateOrderResponse"/&gt;&lt;/wsdl:message&gt;
+  &lt;wsdl:portType name="OrderPort"&gt;
+    &lt;wsdl:operation name="CreateOrder"&gt;
+      &lt;wsdl:input message="tns:CreateOrderIn"/&gt;
+      &lt;wsdl:output message="tns:CreateOrderOut"/&gt;
+    &lt;/wsdl:operation&gt;
+  &lt;/wsdl:portType&gt;
+  &lt;wsdl:binding name="OrderBinding" type="tns:OrderPort"&gt;
+    &lt;soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/&gt;
+    &lt;wsdl:operation name="CreateOrder"&gt;
+      &lt;soap:operation soapAction="CreateOrder"/&gt;
+      &lt;wsdl:input&gt;&lt;soap:body use="literal"/&gt;&lt;/wsdl:input&gt;
+      &lt;wsdl:output&gt;&lt;soap:body use="literal"/&gt;&lt;/wsdl:output&gt;
+    &lt;/wsdl:operation&gt;
+  &lt;/wsdl:binding&gt;
+  &lt;wsdl:service name="OrderService"&gt;
+    &lt;wsdl:port name="OrderPort" binding="tns:OrderBinding"&gt;
+      &lt;soap:address location="https://orders.abc-manufacturing.example.com/soap"/&gt;
+    &lt;/wsdl:port&gt;
+  &lt;/wsdl:service&gt;
+&lt;/wsdl:definitions&gt;</code></pre></div>
+    <p>In the mapping you map to <code>CreateOrderRequest</code>, not to the SOAP envelope: the SOAP adapter adds the envelope.</p>
+
+    <h3>Variation 4: Multi-mapping (introduction)</h3>
+    <p>A multi-mapping has more than one source or target message. Use <strong>Edit Message</strong> (label may differ) in the source or target area to add a second message and set its occurrence. The payload then uses the envelope from the namespace <code>http://sap.com/xi/XI/SplitAndMerge</code>.</p>
+    <table>
+      <thead><tr><th>Type</th><th>Example</th><th>Where the input comes from</th></tr></thead>
+      <tbody>
+        <tr><td>1:n (split)</td><td>One sales order file → WarehouseOrders plus a Notification list for the export desk</td><td>Normal body; after the mapping a splitter or router separates the messages</td></tr>
+        <tr><td>n:1 (merge)</td><td>Orders plus Northwind customers → one enriched order</td><td>Gather (Topic 13) or Content Enricher Combine (Topic 15)</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>XML · shape of a 1:2 multi-mapping output (check exact wrapper in simulation)</span></div><pre><code>&lt;multimap:Messages xmlns:multimap="http://sap.com/xi/XI/SplitAndMerge"&gt;
+  &lt;multimap:Message1&gt;
+    &lt;ns0:WarehouseOrders xmlns:ns0="http://abc-manufacturing.example.com/warehouse"&gt;
+      ...
+    &lt;/ns0:WarehouseOrders&gt;
+  &lt;/multimap:Message1&gt;
+  &lt;multimap:Message2&gt;
+    &lt;ns1:Notifications xmlns:ns1="http://abc-manufacturing.example.com/notify"&gt;
+      &lt;ns1:Notification&gt;&lt;ns1:OrderID&gt;4500000102&lt;/ns1:OrderID&gt;&lt;ns1:Reason&gt;Export NZ&lt;/ns1:Reason&gt;&lt;/ns1:Notification&gt;
+    &lt;/ns1:Notifications&gt;
+  &lt;/multimap:Message2&gt;
+&lt;/multimap:Messages&gt;</code></pre></div>
+    <div class="callout warn"><span class="c-title">Envelope spelling</span>Multi-mappings and Gather use <code>multimap:Message1</code>, <code>multimap:Message2</code>. The Content Enricher's Combine output has been documented with lowercase, unprefixed <code>message1</code> / <code>message2</code>. If you feed an enricher result into a multi-mapping, compare the trace with the mapping's source structure and adjust (for example with a small XSLT) when they differ.</div>
+
+    <h3>Variation 5: Display Queue preview</h3>
+    <p>For target <code>Line/SKU</code> with the sample payload, Display Queue on <code>Material</code> shows:</p>
+    <div class="code"><div class="code-head"><span>Text · queue of Material (simplified)</span></div><pre><code>FG100
+PACK01
+-- context change --
+RAW001</code></pre></div>
+    <p>Each sales order is a context; that is why lines land under the right order. Contexts, <code>removeContexts</code>, <code>splitByValue</code> and <code>collapseContexts</code> are the subject of <a href="18-node-functions-contexts.html">Topic 18</a>.</p>
+
+    <h3>Variation 6: A first custom function (preview of Topic 17)</h3>
+    <div class="code"><div class="code-head"><span>Groovy · custom function script in the mapping</span></div><pre><code>import com.sap.it.api.mapping.*
+
+// Prefix a reference with the warehouse ID; the optional MappingContext
+// gives access to headers and properties of the message
+def String buildReference(String orderId, MappingContext context) {
+    def wh = context.getProperty("WarehouseID") ?: "ABC-PUNE-WH1"
+    return wh + "/" + orderId
+}</code></pre></div>
+    <p>Custom functions appear in the function list under the script's name. Use them sparingly; Topic 17 covers standard functions first.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>ABC outsources finished-goods storage to a logistics provider in Pune. Every released sales order from S/4HANA (<code>S4D</code>, client 100) must reach the provider's WMS as a warehouse order file on <code>sftp.abc-warehouse.example.com</code>, folder <code>/inbound/orders</code>, within five minutes. The provider published <code>ABC_WarehouseOrder.xsd</code> and rejects any file that does not validate. Prices are confidential and must never be in the file.</p>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant S4 as S4D
+  participant CPI as CPI ABC_S4_to_WMS_WarehouseOrder
+  participant MM as Mapping artifact
+  participant SF as Warehouse SFTP
+  S4->>CPI: HTTPS POST SalesOrders XML
+  CPI->>CPI: Content Modifier sets SAP_ApplicationID
+  CPI->>MM: Message Mapping SalesOrder to WarehouseOrder
+  MM-->>CPI: WarehouseOrders XML
+  CPI->>CPI: XML Validator against warehouse XSD
+  CPI->>SF: Send file WO_timestamp.xml
+  CPI-->>S4: HTTP 200 with file name
+</pre>
+      <div class="diagram-caption">Figure: Mapping as a reusable artifact, validated output, file delivery by Send.</div>
+    </div>
+
+    <h3>Configuration decisions and reasons</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Transformation tool</td><td>Graphical Message Mapping</td><td>Pure field-to-field with constants; the functional consultant can review it; schemas exist on both sides</td></tr>
+        <tr><td>Artifact vs local</td><td>Message Mapping artifact</td><td>The same mapping is reused by a second iFlow that resends orders from a JMS error queue</td></tr>
+        <tr><td>Validation</td><td>XML Validator with the target XSD after the mapping (Topic 23)</td><td>Catch problems in CPI instead of a rejection at the provider</td></tr>
+        <tr><td>Prices</td><td>Not mapped</td><td>Confidentiality; reviewed in the mapping sign-off</td></tr>
+        <tr><td>Constants</td><td><code>ABC-PUNE-WH1</code>, <code>OUT</code></td><td>Agreed in the interface specification; candidate for value mapping if more warehouses come (Topic 17)</td></tr>
+        <tr><td>File name</td><td>Header <code>CamelFileName</code> = <code>WO_${date:now:yyyyMMddHHmmssSSS}.xml</code></td><td>Unique, sortable</td></tr>
+        <tr><td>Monitoring ID</td><td><code>SAP_ApplicationID</code> = first OrderID</td><td>Support searches by order number</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build summary</h3>
+    <ol>
+      <li>Mapping artifact built and simulated as in Chapter 4; version 1.0.0 deployed.</li>
+      <li>iFlow: HTTPS sender → Content Modifier "Set IDs" → Message Mapping (reference) → XML Validator (<code>ABC_WarehouseOrder.xsd</code> as iFlow resource) → Content Modifier (CamelFileName) → Send → SFTP receiver → Content Modifier reply body → End.</li>
+      <li>Exception subprocess: alert mail via ProcessDirect to <code>ABC_Common_Alert_Mail</code>, Error End.</li>
+      <li>Externalized parameters for SFTP host, directory, credential name.</li>
+    </ol>
+
+    <h3>Test data in and result out</h3>
+    <table>
+      <thead><tr><th>Input</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td><code>salesorders-sample.xml</code></td><td>File with two warehouse orders, validates, HTTP 200</td></tr>
+        <tr><td>Order without OrderID</td><td>Mapping error "Cannot produce target element .../ReferenceNo", no file, alert mail, HTTP 500</td></tr>
+        <tr><td>Order with Country <code>India</code> (wrong pattern)</td><td>Mapping still runs (the source is not validated), XML Validator passes (target has no pattern), but the provider rejects it. Lesson: add the pattern to the source validation or a check (Topic 23)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Monitoring in production</h3>
+    <ul>
+      <li>Search failed messages by order number via <code>SAP_ApplicationID</code>.</li>
+      <li>Mapping errors appear in the MPL with the target path; attach the input payload in the exception subprocess for quick reproduction in Simulate.</li>
+      <li>Keep a regression set of real (anonymised) orders and run them through Simulate and Saxon-HE before every mapping change.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>Three levels of testing</h3>
+    <table>
+      <thead><tr><th>Level</th><th>Tool</th><th>What it proves</th></tr></thead>
+      <tbody>
+        <tr><td>1. Mapping simulation</td><td>Simulate in the mapping editor; Display Queue</td><td>Field logic and contexts for a given payload</td></tr>
+        <tr><td>2. iFlow simulation</td><td>iFlow simulation from Start to after the mapping (Topic 8)</td><td>The mapping works with the body as the iFlow sees it (after earlier steps)</td></tr>
+        <tr><td>3. End-to-end</td><td>curl/Postman/Bruno against the deployed endpoint, trace</td><td>Deployment, references, adapters</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Request</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Method</td><td>POST</td></tr>
+        <tr><td>URL</td><td><code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/orders/warehouseorder</code></td></tr>
+        <tr><td>Headers</td><td><code>Authorization: Bearer &lt;token&gt;</code>, <code>Content-Type: application/xml</code></td></tr>
+        <tr><td>Body</td><td><code>salesorders-sample.xml</code> or the negative files below</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>XML · neg-missing-orderid.xml</span></div><pre><code>&lt;SalesOrders xmlns="http://abc-manufacturing.example.com/salesorder"&gt;
+  &lt;SalesOrder&gt;
+    &lt;OrderDate&gt;2026-12-01&lt;/OrderDate&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Currency&gt;INR&lt;/Currency&gt;
+    &lt;Item&gt;&lt;ItemNo&gt;10&lt;/ItemNo&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;1&lt;/Quantity&gt;&lt;Unit&gt;EA&lt;/Unit&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/SalesOrder&gt;
+&lt;/SalesOrders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · negative tests</span></div><pre><code># missing mandatory OrderID
+curl -i -X POST "$ENDPOINT" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" \
+  --data-binary @neg-missing-orderid.xml
+
+# wrong namespace (no xmlns): nothing matches the source root
+curl -i -X POST "$ENDPOINT" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" \
+  --data-binary '&lt;SalesOrders&gt;&lt;SalesOrder&gt;&lt;OrderID&gt;4500000109&lt;/OrderID&gt;&lt;/SalesOrder&gt;&lt;/SalesOrders&gt;'
+
+# JSON sent to an XML mapping
+curl -i -X POST "$ENDPOINT" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  --data-binary '{"salesOrders":[{"orderId":"4500000110"}]}'</code></pre></div>
+
+    <h3>What to check in Monitor</h3>
+    <ol>
+      <li>MPL status and the step "Map to Warehouse Order".</li>
+      <li>Trace: body before the mapping (source) and after (target).</li>
+      <li>For failures: the error text names the target path; reproduce in Simulate with the traced input.</li>
+    </ol>
+
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1. Happy path</td><td>salesorders-sample.xml</td><td>HTTP 200, two WarehouseOrder blocks, no prices</td><td>Response; xmllint against target XSD</td></tr>
+        <tr><td>2. Optional fields missing</td><td>Order 2 of the sample</td><td>No ConsigneeName, DeliveryAddress, Text elements</td><td>Response</td></tr>
+        <tr><td>3. Mandatory field missing</td><td>neg-missing-orderid.xml</td><td>Failed, "Cannot produce target element ... ReferenceNo"</td><td>MPL error</td></tr>
+        <tr><td>4. Wrong namespace</td><td>Payload without xmlns</td><td>Failed, "Cannot produce target element" for the root or the first mandatory node</td><td>MPL error</td></tr>
+        <tr><td>5. JSON body</td><td>JSON</td><td>Failed with an XML parse error such as "Content is not allowed in prolog."</td><td>MPL error</td></tr>
+        <tr><td>6. Many items</td><td>One order with 50 items</td><td>50 Line elements under one Lines</td><td>Count with <code>xmllint --xpath "count(//*[local-name()='Line'])" out.xml</code></td></tr>
+        <tr><td>7. Regression vs XSLT</td><td>Same payload through Saxon-HE</td><td>Same content</td><td>Both validate; visual comparison</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h3>Problem 1: Cannot produce target element</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Exception text similar to "Cannot produce target element /ns0:WarehouseOrders/.../ns0:ReferenceNo. Check xml instance is valid for the source xsd ..."</td><td>MPL error, simulation result</td><td>A mandatory target got no value: source field missing in this message, field not mapped, wrong root/namespace, or a parent mapped to a node that does not exist</td><td>Open the mapping, check the named target field; run Simulate with the traced input; add a default (Topic 17) or fix the source</td><td>Simulate with minimal payloads (only mandatory fields), not only with full samples</td></tr></tbody>
+    </table>
+
+    <h3>Problem 2: Only one target record instead of many</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>One WarehouseOrder containing all lines of all orders</td><td>Output</td><td>WarehouseOrder (or Lines) mapped to the root instead of SalesOrder: wrong context</td><td>Map repeating target nodes to the corresponding repeating source node</td><td>Always test with at least two records; Display Queue (Topic 18)</td></tr></tbody>
+    </table>
+
+    <h3>Problem 3: Structure upload fails</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Upload dialog shows an error or the tree is incomplete</td><td>Mapping editor</td><td>XSD with <code>xs:import</code>/<code>xs:include</code> of files not uploaded, invalid XSD, unsupported constructs</td><td>Validate the XSD locally (<code>xmllint --noout --schema x.xsd sample.xml</code>), merge imports or upload the referenced files as required by your release</td><td>Keep partner XSDs self-contained where possible</td></tr></tbody>
+    </table>
+
+    <h3>Problem 4: Changes do not take effect</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Output still shows old logic after editing the mapping</td><td>Response, trace</td><td>Mapping artifact saved but not redeployed, or the iFlow uses its own local copy instead of the artifact</td><td>Deploy the mapping artifact (and redeploy the iFlow if your release requires it); check the step's reference</td><td>Release checklist: mapping version, iFlow version, both deployed</td></tr></tbody>
+    </table>
+
+    <h3>Problem 5: XML parse error</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Error such as "Content is not allowed in prolog."</td><td>MPL error at the mapping step</td><td>Body is not XML (JSON, CSV, empty, or BOM/garbage before the root)</td><td>Add a converter before the mapping or fix the sender; inspect the body in trace</td><td>Router on Content-Type or a converter step for non-XML input</td></tr></tbody>
+    </table>
+
+    <h3>Problem 6: Output valid in CPI, rejected by the receiver</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Partner says "invalid file", CPI shows Completed</td><td>Partner feedback</td><td>Message mapping does not validate data types or patterns (a decimal with a comma, a too-long string, wrong enumeration value)</td><td>Add XML Validator after the mapping; fix data with functions (Topic 17)</td><td>Validate against the partner XSD in CPI and locally with xmllint</td></tr></tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Mapping problem"] --> B{"Message failed"}
+  B -->|"yes"| C{"Error says Cannot produce target element"}
+  C -->|"yes"| D["Check named field, source presence, root and namespace"]
+  C -->|"no"| E{"XML parse error"}
+  E -->|"yes"| F["Body is not XML, add converter"]
+  E -->|"no"| G["Check mapping reference and deployment"]
+  B -->|"no, wrong output"| H{"Too few or too many records"}
+  H -->|"yes"| I["Fix node mapping and contexts, see Topic 18"]
+  H -->|"no"| J{"Receiver rejects file"}
+  J -->|"yes"| K["Add XML Validator, fix types with functions"]
+  J -->|"no"| L["Compare Simulate output with expected"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshooting decision tree for message mappings.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>Samples lie.</strong> Partners send "complete" sample files; production sends the minimum. Build a test set with only mandatory fields, with empty optional nodes, with one record and with many records.</li>
+      <li><strong>XSD changes break mappings quietly.</strong> When a partner renames or moves a field and you re-upload the XSD, existing field mappings on that path disappear. Compare the mapping before and after and re-run your regression set.</li>
+      <li><strong>Namespace discipline.</strong> The most common day-one issue is a source payload without the namespace the XSD declares. Agree namespaces in the interface specification and check them in the first trace.</li>
+      <li><strong>Mapping is not validation.</strong> The mapping engine does not check that a decimal is a decimal or that a code is in an enumeration. Use the XML Validator (Topic 23).</li>
+      <li><strong>Memory.</strong> Mappings process the whole document. For files with tens of thousands of items, split first (Topic 12) and map per chunk.</li>
+      <li><strong>Reuse has a price.</strong> A shared mapping artifact used by five iFlows means five regression tests per change. Version the artifact and document which iFlows use it (the "where-used" view of your release helps).</li>
+      <li><strong>PI/PO migration.</strong> Imported mappings usually work, but user-defined functions written in Java must be rewritten in Groovy, and some PI-specific features (for example certain lookups) need a different CPI approach.</li>
+      <li><strong>Keep business logic visible.</strong> Constants like warehouse IDs belong in value mappings or externalized parameters once there is more than one value.</li>
+    </ul>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Map repeating target nodes to their source nodes explicitly</td><td>Leave parent nodes unmapped and hope children create them</td></tr>
+        <tr><td>Simulate with minimal, typical and maximal payloads</td><td>Test only with the partner's sample</td></tr>
+        <tr><td>Validate output against the target XSD</td><td>Assume a successful mapping means a valid file</td></tr>
+        <tr><td>Name mappings <code>ABC_MM_Source_to_Target</code> with version comments</td><td>Use names like <code>Mapping1</code></td></tr>
+        <tr><td>Keep XSDs and samples in Git</td><td>Keep the only copy in the tenant</td></tr>
+        <tr><td>Use XSLT or Groovy for grouping and sorting heavy logic</td><td>Force complex grouping into dozens of node functions</td></tr>
+        <tr><td>Exclude confidential fields consciously and document it</td><td>Map everything "because it is there"</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story 1: the silent price leak</span>A team mapped a sales order to a carrier format and, to be helpful, also mapped net value into a free-text field because the target XSD had one. The carrier printed it on delivery notes handed to the customer's competitor at a shared dock. Fix: field-by-field sign-off of the mapping specification with the business, and explicit "not mapped" rows for confidential fields.</div>
+    <div class="callout warn"><span class="c-title">War story 2: the single-item order</span>A JSON-to-XML conversion produced an array element for orders with two items but a plain element for orders with one item. The mapping worked in every test with two items and failed in production on the first one-item order. Fix: configure the converter for arrays (Topic 10), add one-item orders to the regression set.</div>
+    <div class="callout warn"><span class="c-title">War story 3: the forgotten redeploy</span>A mapping fix was saved and the iFlow redeployed, but the shared mapping artifact itself was not deployed. Production ran the old logic for two days. Fix: transport and deployment checklist listing every artifact in the change.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. Which file types can define the structures of a message mapping?</summary><div class="answer"><p>XSD, WSDL, EDMX (OData metadata) and, on newer releases, JSON schema; also objects from a connected PI/PO ES Repository.</p></div></details>
+    <details class="qa"><summary>Q2. What is the difference between a mapping artifact and an iFlow-local mapping?</summary><div class="answer"><p>The artifact lives in the package, has its own version and deployment and can be referenced by several iFlows; the local mapping is a resource of one iFlow and is deployed with it.</p></div></details>
+    <details class="qa"><summary>Q3. What does occurrence 0..1 mean for a target field?</summary><div class="answer"><p>Optional, at most once: if the source has no value, the element is not created and there is no error.</p></div></details>
+    <details class="qa"><summary>Q4. How do you put a fixed value into a target field?</summary><div class="answer"><p>Use the Constant function from the Constants category, set the value and connect it to the target field.</p></div></details>
+    <details class="qa"><summary>Q5. How do you test a mapping without deploying?</summary><div class="answer"><p>Use Simulate in the mapping editor with a sample payload and Display Queue for individual fields.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. The output has one header but should have one per order. What went wrong?</summary><div class="answer"><p>The repeating target node was mapped to the root (or not mapped) instead of the repeating source node SalesOrder. Map it to SalesOrder; contexts then separate the orders.</p></div></details>
+    <details class="qa"><summary>Q7. A partner sends JSON; your target is an XSD-based IDoc-like XML. Options?</summary><div class="answer"><p>JSON to XML Converter then a mapping with an XSD for the converted XML; or a JSON schema source on releases that support it; or XSLT 3.0 / Groovy if logic is complex. Test arrays with one element.</p></div></details>
+    <details class="qa"><summary>Q8. Two iFlows need the same mapping, one of them also a slightly different date format. Design?</summary><div class="answer"><p>One shared mapping artifact for the common structure; the date difference via a property read in a custom function or via a second mapping step / small XSLT in the special iFlow. Avoid copying the full mapping.</p></div></details>
+    <details class="qa"><summary>Q9. The warehouse must not receive prices. How do you guarantee it?</summary><div class="answer"><p>Leave price fields unmapped, document it in the specification, ensure the target XSD has no price field or that it stays unmapped, and add a test that asserts no price element appears.</p></div></details>
+    <details class="qa"><summary>Q10. You need orders plus customer data from a lookup in one mapping. How?</summary><div class="answer"><p>Content Enricher Combine or Gather to get both payloads in a multimap envelope, then a multi-mapping with two source messages (check the envelope spelling), or Enrich followed by a single-source mapping.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. "Cannot produce target element" in production but Simulate works. Why?</summary><div class="answer"><p>Production payload lacks a field that the sample had (optional in source, mandatory in target), or uses another namespace/root. Reproduce with the traced payload; add defaults or fix the sender.</p></div></details>
+    <details class="qa"><summary>Q12. "Content is not allowed in prolog." at the mapping step. Cause?</summary><div class="answer"><p>The body is not XML (JSON, CSV, empty, or garbage before the root). Check trace and add a converter.</p></div></details>
+    <details class="qa"><summary>Q13. You fixed the mapping but behaviour did not change. Checks?</summary><div class="answer"><p>Was the mapping artifact deployed, does the iFlow reference the artifact or a local copy, did you edit the right version, is the iFlow redeployed if needed.</p></div></details>
+
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. When do you choose Message Mapping over XSLT?</summary><div class="answer"><p>When both schemas exist, the logic is mostly field-to-field with some functions, functional reviewers need to read it, or you migrate PI mappings. Choose XSLT for grouping, sorting, complex conditions, schema-less payloads or when you want local, scriptable testing.</p></div></details>
+    <details class="qa"><summary>Q15. How do you organise mappings across dev, QA and prod?</summary><div class="answer"><p>Artifacts in the package with semantic versions, XSDs and regression payloads in Git, transport via cTMS or export/import with the iFlows that use them, a where-used list, and deployment checklists.</p></div></details>
+
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Sketch the mapping for S/4HANA sales orders to a WMS that wants one file per order, lines without prices, and a fixed warehouse ID.</summary><div class="answer"><p>Source XSD SalesOrders/SalesOrder/Item; target WarehouseOrders/WarehouseOrder/Header + Lines/Line. Root → root, SalesOrder → WarehouseOrder, SalesOrder → Header and → Lines, Item → Line, constants for WarehouseID and OrderType, prices unmapped. In the iFlow: mapping, then General Splitter on WarehouseOrder for one file per order, XML Validator, CamelFileName from ReferenceNo, Send to SFTP. Mention testing with one and many orders, missing optional fields, and Display Queue.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">S-T-M-S-D</div>
+      <p><strong>"Source, Target, Map, Simulate, Deploy"</strong>: load the source structure, load the target structure, map target-first, simulate with real payloads, deploy and reference.</p>
+      <p><strong>One-line trick:</strong> stand on the target and ask "where do I come from?", never stand on the source and ask "where do I go?".</p>
+      <p><strong>Real-life analogy:</strong> filling an official form from your passport: you look at each box on the form and find the value in the passport; some boxes always get the same stamp (constant); some boxes stay empty if you have no value (0..1); a mandatory box you cannot fill stops the whole application (Cannot produce target element).</p>
+      <div class="flow-line"><span>Upload XSDs</span><i>→</i><span>Map nodes</span><i>→</i><span>Map fields</span><i>→</i><span>Constants</span><i>→</i><span>Simulate</span><i>→</i><span>Deploy</span><i>→</i><span>Reference in iFlow</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Remember</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Structure formats</td><td>XSD, WSDL, EDMX, JSON (release dependent)</td></tr>
+        <tr><td>Create artifact</td><td>Package → Artifacts → Add → Message Mapping</td></tr>
+        <tr><td>Use in iFlow</td><td>Mapping → Message Mapping step, select the artifact</td></tr>
+        <tr><td>Fixed value</td><td>Constants → Constant</td></tr>
+        <tr><td>Mandatory without value</td><td>"Cannot produce target element"</td></tr>
+        <tr><td>Not XML</td><td>"Content is not allowed in prolog."</td></tr>
+        <tr><td>Multimap namespace</td><td><code>http://sap.com/xi/XI/SplitAndMerge</code></td></tr>
+        <tr><td>Contexts and queues</td><td>Topic 18</td></tr>
+        <tr><td>Local equivalent</td><td>XSLT in Saxon-HE, validate with xmllint</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Message Mapping: 3-minute revision</span><span>Topic 16</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Graphical, schema-based, target-field oriented transformation; the output replaces the body.</td></tr>
+          <tr><td>Why it exists</td><td>Systems disagree on structures; mappings make the conversion visible, reviewable and reusable (and PI-compatible).</td></tr>
+          <tr><td>Key settings</td><td>Source and target structures (XSD, WSDL, EDMX, JSON), root selection, node and field mappings, constants, occurrences, mapping reference in the iFlow.</td></tr>
+          <tr><td>Expressions to remember</td><td>Root → root, repeating node → repeating node, Constant <code>ABC-PUNE-WH1</code>, Display Queue on a source box.</td></tr>
+          <tr><td>Typical errors</td><td>Cannot produce target element, one record instead of many, namespace mismatch, non-XML body, artifact not redeployed.</td></tr>
+          <tr><td>Performance tip</td><td>Split very large payloads before mapping; map only what is needed.</td></tr>
+          <tr><td>Security tip</td><td>Exclude confidential fields consciously; validate output with the target XSD.</td></tr>
+          <tr><td>Interview one-liner</td><td>"Message mapping works target-first on queues; a mandatory target without a value fails the message."</td></tr>
+          <tr><td>Memory trick</td><td>S-T-M-S-D: Source, Target, Map, Simulate, Deploy.</td></tr>
+          <tr><td>Senior tip</td><td>Keep XSDs, samples and an XSLT twin in Git as a regression harness.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. Why map SalesOrder to both Header and Lines?</summary><div class="answer"><p>Each target node needs a source that occurs once per sales order; mapping both to SalesOrder creates exactly one Header and one Lines per order.</p></div></details>
+    <details class="qa"><summary>2. What happens to Price in the lab?</summary><div class="answer"><p>Nothing: it is not mapped, so it does not appear in the output.</p></div></details>
+    <details class="qa"><summary>3. Order 2 has no CustomerName. What appears in the target?</summary><div class="answer"><p>No ConsigneeName element, because the target is 0..1 and there is no source value.</p></div></details>
+    <details class="qa"><summary>4. Which open-source tools reproduce the mapping and its validation locally?</summary><div class="answer"><p>Saxon-HE runs the equivalent XSLT; xmllint validates input and output against the XSDs.</p></div></details>
+    <details class="qa"><summary>5. What envelope does a multi-mapping use?</summary><div class="answer"><p><code>multimap:Messages</code> with <code>multimap:Message1</code>, <code>multimap:Message2</code> ... in namespace <code>http://sap.com/xi/XI/SplitAndMerge</code>.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Goods receipt to supplier confirmation</span>
+      <p><strong>Goal:</strong> Build mapping <code>ABC_MM_GoodsReceipt_to_SupplierConfirmation</code> and use it in iFlow <code>ABC_S4_to_Supplier_GRConfirmation</code> (address <code>/abc/gr/confirmation</code>).</p>
+      <p><strong>Input file:</strong></p>
+      <div class="code"><div class="code-head"><span>XML · goodsreceipt.xml</span></div><pre><code>&lt;GoodsReceipts xmlns="http://abc-manufacturing.example.com/gr"&gt;
+  &lt;GoodsReceipt&gt;
+    &lt;GRNumber&gt;5000001234&lt;/GRNumber&gt;
+    &lt;PONumber&gt;4500000101&lt;/PONumber&gt;
+    &lt;PostingDate&gt;2026-12-02&lt;/PostingDate&gt;
+    &lt;Plant&gt;1000&lt;/Plant&gt;
+    &lt;Item&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Quantity&gt;500&lt;/Quantity&gt;&lt;Unit&gt;KG&lt;/Unit&gt;&lt;Batch&gt;B2026-12&lt;/Batch&gt;&lt;/Item&gt;
+    &lt;Item&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;200&lt;/Quantity&gt;&lt;Unit&gt;EA&lt;/Unit&gt;&lt;/Item&gt;
+  &lt;/GoodsReceipt&gt;
+&lt;/GoodsReceipts&gt;</code></pre></div>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>Write both XSDs: source as above (Batch 0..1); target <code>Confirmations/Confirmation</code> with <code>CustomerCode</code> (constant <code>ABC-MFG</code>), <code>ReceiptRef</code>, <code>OrderRef</code>, <code>ReceivedOn</code>, and repeating <code>Position</code> with <code>Article</code>, <code>ReceivedQty</code>, <code>UoM</code>, optional <code>Lot</code>.</li>
+        <li>Plant is not sent to the supplier.</li>
+        <li>Simulate with the input, then with a version containing two goods receipts.</li>
+        <li>Deploy the artifact, reference it in the iFlow, call with curl.</li>
+        <li>Write the same mapping in XSLT and run it in Saxon-HE; validate both outputs with xmllint.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> output validates against your target XSD; two Positions; Lot only on the first; no Plant; two receipts give two Confirmations; a receipt without GRNumber fails with "Cannot produce target element ... ReceiptRef".</p>
+      <p><strong>Stretch goal:</strong> make it a 1:2 multi-mapping that also produces an internal <code>AuditRecord</code> per receipt, then split the two messages with a General Splitter in the iFlow.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Source XSD: namespace <code>http://abc-manufacturing.example.com/gr</code>, GoodsReceipts → GoodsReceipt 1..n → GRNumber, PONumber, PostingDate (xs:date), Plant, Item 1..n (Material, Quantity xs:decimal, Unit, Batch 0..1). Target XSD similar with your own namespace.</li>
+          <li>Mapping: GoodsReceipts → Confirmations, GoodsReceipt → Confirmation, Constant <code>ABC-MFG</code> → CustomerCode, GRNumber → ReceiptRef, PONumber → OrderRef, PostingDate → ReceivedOn, Item → Position, Material → Article, Quantity → ReceivedQty, Unit → UoM, Batch → Lot; Plant unmapped.</li>
+          <li>Simulate both payloads; Display Queue on Material shows one context per receipt.</li>
+          <li>Save as version, deploy; iFlow with HTTPS sender, Message Mapping referencing the artifact; curl as in Chapter 4.</li>
+          <li>XSLT: templates for GoodsReceipt and Item with <code>xsl:if test="gr:Batch"</code>; <code>java -jar saxon-he-12.5.jar -s:goodsreceipt.xml -xsl:gr.xsl -o:out.xml</code>; <code>xmllint --noout --schema target.xsd out.xml</code>.</li>
+          <li>Stretch: Edit Message on the target side, add AuditRecord message; General Splitter on <code>/multimap:Messages/multimap:Message1</code> and <code>Message2</code> (namespace mapping for <code>multimap</code> in Runtime Configuration), or a Router on the root of each part.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

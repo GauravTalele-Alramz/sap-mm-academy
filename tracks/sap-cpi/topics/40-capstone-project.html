@@ -1,0 +1,1752 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Capstone: Order-to-Warehouse Integration · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="40-capstone-project.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 40 · Phase 3 · Mastery &amp; Architecture</div>
+    <h1>Capstone: Order-to-Warehouse Integration</h1>
+    <p>Build, over several days, the complete ABC Manufacturing order-to-warehouse integration: a sales order created in S/4HANA reaches CPI as an event, an OData poll or an IDoc, is validated, enriched, mapped, numbered and de-duplicated, is decoupled through JMS, lands at the warehouse as a zipped CSV on SFTP and as JSON on a REST API with retries and dead-lettering, can be tracked through a status API protected by API Management, and is transported from DEV to QA with a runbook that a support team can follow.</p>
+    <div class="hero-chips"><span>Event Mesh abc/orders/em/created</span><span>XML Validator</span><span>Content Enricher</span><span>Message Mapping + Value Mapping</span><span>Idempotent Process Call</span><span>JMS + Retry + Dead Letter</span><span>SFTP + ZIP</span><span>API Management + API Key</span><span>cTMS</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>The Business Case &amp; Architecture</h2>
+    <p>Every topic so far taught one building block. Real projects never ask for one building block: they ask for an <strong>interface</strong> that works every day, survives outages, never ships an order twice, tells someone when it breaks and can be moved from DEV to production without editing the iFlow. This capstone is that interface. You will reuse almost everything from Topics 7 to 39, and you will finish with something you can demonstrate in an interview, screen by screen, with real messages in the monitor.</p>
+
+    <h3>The business case</h3>
+    <p>ABC Manufacturing Pvt. Ltd. (Pune) has outsourced finished-goods warehousing to a third-party logistics partner (3PL). Today, the customer service team prints every new sales order from S/4HANA (<code>S4D</code> client 100) and emails it to the warehouse, which retypes it into its warehouse management system (WMS). The result: an average of 6 hours from order to pick, around 3 percent typing errors, duplicate shipments when a mail is forwarded twice, and nobody can answer the customer's question "where is my order?".</p>
+    <table>
+      <thead><tr><th>Requirement</th><th>Type</th><th>Detail</th><th>Covered in</th></tr></thead>
+      <tbody>
+        <tr><td>R1 Order to warehouse within 5 minutes</td><td>Functional / NFR</td><td>Every released sales order of sales org ABC reaches the WMS automatically</td><td>M2 to M6</td></tr>
+        <tr><td>R2 Accept three trigger styles</td><td>Functional</td><td>Event (SAP Event Mesh topic <code>abc/orders/em/order/created/v1</code>, consumed from queue <code>abc/orders/em/created</code>), OData polling (fallback when events are not enabled) and IDoc ORDERS05 (legacy output)</td><td>M2</td></tr>
+        <tr><td>R3 Reject bad data early</td><td>Functional</td><td>Schema validation, quantity greater than 0, known units and countries, header total equals sum of items</td><td>M2, M3</td></tr>
+        <tr><td>R4 Delivery contact on every order</td><td>Functional</td><td>Contact name and phone from the customer master (Northwind stands in for it in the lab)</td><td>M3</td></tr>
+        <tr><td>R5 Warehouse formats</td><td>Functional</td><td>WMS REST API (JSON) for the pick order; zipped CSV on SFTP for the 3PL's legacy billing tool</td><td>M4, M6</td></tr>
+        <tr><td>R6 Never ship twice</td><td>Functional</td><td>The same sales order number must produce one warehouse order only, even if S/4 sends the event again</td><td>M5</td></tr>
+        <tr><td>R7 Survive outages</td><td>NFR</td><td>The WMS has a maintenance window every Sunday; orders must wait and be retried, then parked and alerted</td><td>M5, M6</td></tr>
+        <tr><td>R8 Order status for customer service</td><td>Functional</td><td>"Where is my order?" answered by an API protected by an API key</td><td>M7</td></tr>
+        <tr><td>R9 No hard-coded endpoints</td><td>NFR</td><td>All hosts, folders, credentials and limits externalized; DEV and QA differ only in configuration</td><td>M8</td></tr>
+        <tr><td>R10 Operable</td><td>NFR</td><td>Alert mail on every give-up, a runbook, monitoring KPIs</td><td>M6, M8</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Think of a restaurant kitchen. The waiter (S/4HANA) shouts "new order!" (event). The pass (inbound iFlow) checks the ticket is readable (validation), adds the table's allergy notes from the reservation book (enrichment), rewrites it in kitchen shorthand (mapping), stamps a ticket number (number range), and spikes it on the rail so it cannot be cooked twice (idempotency). The ticket goes onto two rails (JMS queues): one for the grill (REST API) and one for the bar (SFTP file). If the grill is down, the ticket waits on the rail and the chef tries again later (retry); after three failures it goes to the manager's tray (dead letter) and the manager's phone rings (alert). The waiter can always ask the pass "where is table 4's order?" (status API).</div>
+
+    <h3>Target architecture</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  subgraph SRC["Source: S/4HANA S4D"]
+    EM["Event Mesh topic abc/orders/em/order/created/v1"]
+    OD["OData API_SALES_ORDER_SRV poll"]
+    ID["IDoc ORDERS05"]
+  end
+  subgraph CPI["Cloud Integration tenant abc-dev"]
+    CH["Channel iFlows: normalize to canonical XML"]
+    CORE["Core iFlow: validate, de-duplicate, enrich, number, map"]
+    Q1[("JMS ABC_O2W_WMS_OUT")]
+    Q2[("JMS ABC_O2W_SFTP_OUT")]
+    D1["Dispatcher: JSON to WMS API"]
+    D2["Dispatcher: CSV ZIP to SFTP"]
+    AL["ABC_Common_Alert_Mail via ProcessDirect"]
+    ST[("Data Store ABC_DS_O2W_STATUS")]
+  end
+  EM --> CH
+  OD --> CH
+  ID --> CH
+  CH -->|"ProcessDirect /abc/o2w/core"| CORE
+  CORE --> Q1
+  CORE --> Q2
+  Q1 --> D1
+  Q2 --> D2
+  D1 -->|"HTTP POST JSON"| WMS["WMS REST API"]
+  D2 -->|"SFTP via Cloud Connector"| SF["3PL SFTP /inbound/orders"]
+  D1 -. "give up" .-> AL
+  D2 -. "give up" .-> AL
+  CORE --> ST
+  APIM["API Management proxy with API key"] -->|"status lookup"| ST
+</pre>
+      <div class="diagram-caption">Figure 1: Order-to-Warehouse (O2W) target architecture. Channel iFlows only translate the trigger into one canonical order; the core holds every business rule once; two JMS queues decouple the two receivers so that one being down never blocks the other.</div>
+    </div>
+
+    <h3>End-to-end message flow for one order</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant S4 as S/4HANA
+  participant CH as Channel iFlow
+  participant CO as Core iFlow
+  participant Q as JMS queues
+  participant DW as WMS dispatcher
+  participant W as WMS API
+  S4->>CH: Order 4500000101 created event
+  CH->>CO: Canonical SalesOrders XML via ProcessDirect
+  CO->>CO: XSD check, idempotency, Northwind lookup, totals, dispatch number, mapping
+  CO->>Q: Two persistent copies in one JMS transaction
+  CO-->>CH: ACCEPTED with dispatch number WH-2026-000123
+  Q->>DW: Consume ABC_O2W_WMS_OUT
+  DW->>W: POST warehouse JSON with X-API-Key
+  W-->>DW: 201 Created
+  DW->>CO: Status DELIVERED written to Data Store
+</pre>
+      <div class="diagram-caption">Figure 2: The caller is answered as soon as both queue copies are committed; delivery happens asynchronously with its own retry.</div>
+    </div>
+
+    <h3>Interface catalogue</h3>
+    <p>An interface catalogue is the first deliverable of any CPI project: one row per artifact, agreed with the business before anyone opens the editor. Every name below is used exactly in the build.</p>
+    <table>
+      <thead><tr><th>ID</th><th>Artifact (package ABC_O2W_Order_to_Warehouse)</th><th>Type</th><th>Sender / trigger</th><th>Receiver</th><th>Pattern</th><th>Milestone</th></tr></thead>
+      <tbody>
+        <tr><td>O2W-01</td><td><code>ABC_S4_to_CPI_O2W_OrderEventHTTPS</code></td><td>iFlow (channel)</td><td>HTTPS <code>/abc/o2w/orders</code> (simulated S/4 event, curl/Bruno)</td><td>Core via ProcessDirect</td><td>Sync, JSON in, JSON reply</td><td>M2</td></tr>
+        <tr><td>O2W-02</td><td><code>ABC_EM_to_CPI_O2W_OrderEvent</code></td><td>iFlow (channel)</td><td>AMQP sender, SAP Event Mesh queue <code>abc/orders/em/created</code> subscribed to topic <code>abc/orders/em/order/created/v1</code> (Topic 35 names)</td><td>Core via ProcessDirect</td><td>Async event</td><td>M2 (optional)</td></tr>
+        <tr><td>O2W-03</td><td><code>ABC_S4_to_CPI_O2W_OrderPoll</code></td><td>iFlow (channel)</td><td>Timer every 5 min, OData <code>API_SALES_ORDER_SRV</code> (sandbox or WireMock)</td><td>Core via ProcessDirect</td><td>Polling with watermark</td><td>M2 (optional)</td></tr>
+        <tr><td>O2W-04</td><td><code>ABC_S4_to_CPI_O2W_OrderIDoc</code></td><td>iFlow (channel)</td><td>IDoc sender <code>/abc/o2w/idoc/orders05</code></td><td>Core via ProcessDirect</td><td>Async IDoc</td><td>M2 (optional)</td></tr>
+        <tr><td>O2W-05</td><td><code>ABC_CPI_O2W_OrderCore</code></td><td>iFlow (core)</td><td>ProcessDirect <code>/abc/o2w/core</code></td><td>JMS queues, Data Store</td><td>Validate, idempotent, enrich, map</td><td>M2 to M5</td></tr>
+        <tr><td>O2W-06</td><td><code>ABC_JMS_to_WMS_O2W_OrderAPI</code></td><td>iFlow (dispatcher)</td><td>JMS <code>ABC_O2W_WMS_OUT</code></td><td>WMS REST API (WireMock)</td><td>Retry with backoff, dead letter</td><td>M6</td></tr>
+        <tr><td>O2W-07</td><td><code>ABC_JMS_to_SFTP_O2W_OrderFile</code></td><td>iFlow (dispatcher)</td><td>JMS <code>ABC_O2W_SFTP_OUT</code></td><td>SFTP (SFTPGo via Cloud Connector)</td><td>CSV, ZIP, retry, dead letter</td><td>M6</td></tr>
+        <tr><td>O2W-08</td><td><code>ABC_APIM_to_CPI_O2W_OrderStatus</code></td><td>iFlow (API)</td><td>HTTPS <code>/abc/o2w/status</code> behind API Management</td><td>Data Store read</td><td>Sync lookup</td><td>M7</td></tr>
+        <tr><td>O2W-09</td><td><code>ABC_Common_Alert_Mail</code> (reused, package ABC_Order_Integration)</td><td>iFlow (shared service)</td><td>ProcessDirect <code>/abc/common/alert</code></td><td>Mail (Mailpit or Gmail)</td><td>Reusable alert</td><td>M6</td></tr>
+        <tr><td>O2W-10</td><td><code>ABC_MM_O2W_SalesOrder_to_WarehouseOrder</code></td><td>Message mapping</td><td colspan="2">Canonical sales order to warehouse order (extends Topic 16 mapping)</td><td>Graphical mapping</td><td>M4</td></tr>
+        <tr><td>O2W-11</td><td><code>ABC_VM_Codes</code> (reused from Topic 17, extended)</td><td>Value mapping</td><td colspan="2">Country ISO2 to ISO3, S/4 unit to WMS unit, S/4 customer to Northwind customer</td><td>Lookup</td><td>M4</td></tr>
+        <tr><td>O2W-12</td><td><code>ABC_O2W_Scripts</code></td><td>Script collection</td><td colspan="2">All Groovy scripts of Chapter 5</td><td>Shared code</td><td>M2 to M7</td></tr>
+        <tr><td>O2W-13</td><td><code>ABC_O2W_OrderStatus_API</code></td><td>API proxy (API Management)</td><td>Customer service tool</td><td>O2W-08</td><td>API key, quota</td><td>M7</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Terminology used in this capstone</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Meaning here</th></tr></thead>
+      <tbody>
+        <tr><td>O2W</td><td>Order-to-Warehouse, the short name used in every artifact so that all pieces sort together in Monitor.</td></tr>
+        <tr><td>Canonical order</td><td>The one internal XML format (<code>ABC_O2W_SalesOrder.xsd</code>) that every channel converts to. Business rules are written once against it.</td></tr>
+        <tr><td>Channel iFlow</td><td>A thin iFlow per trigger style (HTTPS, AMQP, OData, IDoc) whose only job is "receive and normalize".</td></tr>
+        <tr><td>Core iFlow</td><td>The iFlow that owns validation, idempotency, enrichment, numbering and mapping.</td></tr>
+        <tr><td>Dispatcher</td><td>An iFlow that consumes one JMS queue and delivers to one receiver, with its own retry policy.</td></tr>
+        <tr><td>Dispatch number</td><td><code>WH-2026-000123</code>: the warehouse reference, built from number range <code>ABC_NR_O2W_DISPATCH</code>.</td></tr>
+        <tr><td>Dead letter</td><td>Here: the business error queue <code>ABC_O2W_ERR</code>, where messages go after the maximum retries. Not the same as the JMS adapter's own "Dead-Letter Queue" option, which protects the node from crashing messages (Topic 27).</td></tr>
+        <tr><td>Status store</td><td>Data Store <code>ABC_DS_O2W_STATUS</code> with entries <code>&lt;OrderID&gt;-CORE</code>, <code>&lt;OrderID&gt;-WMS</code>, <code>&lt;OrderID&gt;-SFTP</code>.</td></tr>
+        <tr><td>Watermark</td><td>The last processed change timestamp, kept in a global variable so the poller only reads new orders (Topic 24).</td></tr>
+        <tr><td>Acceptance criterion</td><td>A test you can run and a result you can see; a milestone is done only when its criterion passes.</td></tr>
+        <tr><td>Runbook</td><td>The document that tells the support team what to check daily and what to do for each alert.</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout tip"><span class="c-title">How to work through this capstone</span>Plan five to eight sessions of two to three hours. Do the milestones in order: each one ends with a test and an acceptance criterion, and you commit the exported package plus your scripts to Git after each one. If a service is missing in your account, use the fallback in Chapter 2 and note the deviation in your design document: deviations explained well are a strength in interviews, not a weakness.</div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Everything You Need</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial or free tier</td><td>Integration Suite tenant (Cloud Integration, optionally API Management and Event Mesh)</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a>, <a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free trial / free tier / paid</td><td>None: SAP service</td><td>Activate Cloud Integration and, if offered, API Management in the Integration Suite capabilities (<a href="05-integration-suite-setup.html">Topic 5</a>)</td></tr>
+        <tr><td>Second subaccount for QA</td><td>Target of the cTMS transport (M8)</td><td>Same BTP account</td><td>Free tier / paid</td><td>None: SAP service</td><td>A trial usually has one tenant; see the fallback table</td></tr>
+        <tr><td>SAP Event Mesh or Advanced Event Mesh</td><td>Event channel O2W-02</td><td>BTP service catalogue (<a href="35-event-mesh.html">Topic 35</a>)</td><td>Plan-dependent</td><td><a href="https://activemq.apache.org/components/artemis/" target="_blank" rel="noopener">Apache ActiveMQ Artemis</a> (AMQP 1.0)</td><td>Namespace <code>abc/orders/em</code> (three segments), queue <code>abc/orders/em/created</code>, topic <code>abc/orders/em/order/created/v1</code>, as in Topic 35. On a local practice broker (Artemis here, Solace in Topic 35) the short name <code>abc/orders/created</code> is used instead</td></tr>
+        <tr><td>SAP Cloud Transport Management</td><td>DEV to QA transport (M8)</td><td>BTP service catalogue (<a href="38-ctms-transport.html">Topic 38</a>)</td><td>Free tier / paid</td><td>None: SAP service (Git plus manual package export is the low-tech fallback)</td><td>Needs Content Agent or the direct Cloud Integration transport setup</td></tr>
+        <tr><td>SAP Cloud Connector</td><td>Reach SFTPGo, WireMock and Mailpit on your laptop as if they were on-premise</td><td><a href="https://tools.hana.ondemand.com/#cloud" target="_blank" rel="noopener">tools.hana.ondemand.com</a></td><td>Free download (SAP software)</td><td>None for Cloud Connector; JDK: <a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td><td>Location ID <code>ABC_PUNE</code> (<a href="31-cloud-connector.html">Topic 31</a>)</td></tr>
+        <tr><td>SAP Business Accelerator Hub</td><td>S/4HANA Cloud sandbox for <code>API_SALES_ORDER_SRV</code> (read only)</td><td><a href="https://api.sap.com" target="_blank" rel="noopener">api.sap.com</a></td><td>Free with SAP account</td><td><a href="https://wiremock.org" target="_blank" rel="noopener">WireMock</a> stub of the same URL</td><td>Sandbox calls need your personal API key in header <code>APIKey</code></td></tr>
+        <tr><td>Docker Desktop or Podman</td><td>Run all mock servers with one compose file</td><td><a href="https://www.docker.com/products/docker-desktop/" target="_blank" rel="noopener">docker.com</a></td><td>Free for personal use (check license for companies)</td><td><a href="https://podman.io" target="_blank" rel="noopener">Podman</a> with podman-compose</td><td>Each tool also runs without containers (see each project's site)</td></tr>
+        <tr><td>WireMock</td><td>Mock WMS REST API with failure scenarios; mock S/4 OData</td><td><a href="https://wiremock.org" target="_blank" rel="noopener">wiremock.org</a></td><td>Open source</td><td>Itself open source; json-server for simple CRUD</td><td>Host port 8081</td></tr>
+        <tr><td>SFTPGo</td><td>The 3PL SFTP server</td><td><a href="https://github.com/drakkan/sftpgo" target="_blank" rel="noopener">github.com/drakkan/sftpgo</a></td><td>Open source</td><td>Itself; or <a href="https://www.openssh.com" target="_blank" rel="noopener">OpenSSH</a></td><td>User <code>abcwh</code>, folder <code>/inbound/orders</code> (<a href="29-mail-sftp-compression.html">Topic 29</a>)</td></tr>
+        <tr><td>Mailpit</td><td>Catch alert mails locally</td><td><a href="https://mailpit.axllent.org" target="_blank" rel="noopener">mailpit.axllent.org</a></td><td>Open source</td><td>Itself open source</td><td>Web inbox on port 8025</td></tr>
+        <tr><td>ActiveMQ Artemis</td><td>Practice the event channel without Event Mesh</td><td><a href="https://activemq.apache.org/components/artemis/" target="_blank" rel="noopener">activemq.apache.org</a></td><td>Open source</td><td>Also <a href="https://www.rabbitmq.com" target="_blank" rel="noopener">RabbitMQ</a> with AMQP 1.0</td><td>AMQP port 5672, console 8161</td></tr>
+        <tr><td>json-server</td><td>Local customer master when Northwind is unreachable</td><td><a href="https://github.com/typicode/json-server" target="_blank" rel="noopener">github.com/typicode/json-server</a></td><td>Open source</td><td>WireMock</td><td>Runs on Node.js; port 3000</td></tr>
+        <tr><td>Northwind OData</td><td>Customer contact lookup (stand-in for the S/4 business partner)</td><td><a href="https://services.odata.org" target="_blank" rel="noopener">services.odata.org</a></td><td>Free public service</td><td>json-server</td><td>Read only, data is fictitious</td></tr>
+        <tr><td>curl</td><td>Every test call</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td>On Windows use <code>curl.exe</code></td></tr>
+        <tr><td>Postman</td><td>Graphical API client (optional)</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a>, <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a></td><td>A Bruno collection is given in Chapter 5</td></tr>
+        <tr><td>VS Code</td><td>Edit scripts, XSD, XSLT, JSON</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">code.visualstudio.com</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>XML and Groovy extensions</td></tr>
+        <tr><td>Groovy + JDK</td><td>Unit-test scripts locally before upload</td><td><a href="https://groovy-lang.org/download.html" target="_blank" rel="noopener">groovy-lang.org</a>, <a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td><td>Open source</td><td>Itself open source</td><td>Mock Message class from <a href="21-groovy-basics.html">Topic 21</a></td></tr>
+        <tr><td>Saxon-HE and xmllint</td><td>Test the CSV XSLT and validate payloads against the XSD</td><td><a href="https://www.saxonica.com/download/java.xml" target="_blank" rel="noopener">Saxon-HE</a>, <a href="https://gitlab.gnome.org/GNOME/libxml2" target="_blank" rel="noopener">libxml2</a></td><td>Open source</td><td>Itself open source</td><td>Keep Saxon's lib folder next to the jar</td></tr>
+        <tr><td>WinSCP / FileZilla</td><td>Look at the files the 3PL receives</td><td><a href="https://winscp.net" target="_blank" rel="noopener">winscp.net</a>, <a href="https://filezilla-project.org" target="_blank" rel="noopener">filezilla-project.org</a></td><td>Open source</td><td>OpenSSH <code>sftp</code> client</td><td>Port 2022 locally</td></tr>
+        <tr><td>Git</td><td>Version the exported package, scripts and test data after each milestone</td><td><a href="https://git-scm.com" target="_blank" rel="noopener">git-scm.com</a></td><td>Open source</td><td>Itself open source</td><td>One repo <code>abc-o2w-capstone</code></td></tr>
+        <tr><td>SAP Help Portal</td><td>Reference for every step and adapter</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Check labels that differ by release</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection / capability</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Design, deploy, configure</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Names can differ in newer Integration Suite setups</td></tr>
+        <tr><td>Read trace payloads, data stores</td><td><code>PI_Business_Expert</code> or <code>PI_Administrator</code></td><td>Topic 8</td></tr>
+        <tr><td>Call iFlow endpoints</td><td>Service key of instance <code>abc-iflow-client</code> (plan integration-flow) with role <code>ESBMessaging.send</code></td><td>Topic 7</td></tr>
+        <tr><td>JMS queues</td><td>Message queues capability on the tenant (enterprise plans; usually not in trial)</td><td>Fallback in the table below</td></tr>
+        <tr><td>API Management</td><td>API Management capability activated, roles for API portal and developer hub</td><td><a href="37-api-management.html">Topic 37</a>; exact role names differ by release</td></tr>
+        <tr><td>Transport</td><td>cTMS subscription plus <code>WorkspacePackagesTransport</code>-style permission in Cloud Integration</td><td>Exact role naming: check SAP Help and Topic 38</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <div class="card-grid">
+      <div class="card"><h4>Core flow building</h4><p><a href="07-first-iflow.html">Topic 7</a>, <a href="09-content-modifier.html">Topic 9</a> (number ranges), <a href="14-process-call-local-process.html">Topic 14</a> (ProcessDirect, LIP, the alert iFlow).</p></div>
+      <div class="card"><h4>Transformation</h4><p><a href="16-message-mapping-basics.html">Topic 16</a>, <a href="17-mapping-functions-value-mapping.html">Topic 17</a> (ABC_VM_Codes), <a href="20-xslt-advanced.html">Topic 20</a>, <a href="22-groovy-advanced.html">Topic 22</a>.</p></div>
+      <div class="card"><h4>Reliability</h4><p><a href="23-xml-validator.html">Topic 23</a>, <a href="24-data-stores-variables.html">Topic 24</a>, <a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>, <a href="27-exception-handling-jms-retry.html">Topic 27</a>.</p></div>
+      <div class="card"><h4>Connectivity and security</h4><p><a href="29-mail-sftp-compression.html">Topic 29</a>, <a href="30-security-essentials.html">Topic 30</a>, <a href="31-cloud-connector.html">Topic 31</a>, <a href="32-s4hana-odata-adapter.html">Topic 32</a>, <a href="33-rfc-idoc-adapters.html">Topic 33</a>.</p></div>
+      <div class="card"><h4>Platform</h4><p><a href="35-event-mesh.html">Topic 35</a>, <a href="37-api-management.html">Topic 37</a>, <a href="38-ctms-transport.html">Topic 38</a>, <a href="39-architecture-operations.html">Topic 39</a>.</p></div>
+    </div>
+
+    <h3>4. One compose file for all mock systems</h3>
+    <p>Create a folder <code>abc-o2w-capstone</code> with sub-folders <code>wiremock/mappings</code>, <code>wiremock/__files</code> and <code>jsonserver</code>, put the file below at the top, and start everything with <code>docker compose up -d</code>. Image tags without a version pull the latest image: fine for a lab; pin versions in a team setup.</p>
+    <div class="code"><div class="code-head"><span>YAML · abc-o2w-capstone/docker-compose.yml</span></div><pre><code>services:
+  wiremock:                         # WMS REST API mock and S/4 OData mock
+    image: wiremock/wiremock
+    ports: ["8081:8080"]
+    volumes: ["./wiremock:/home/wiremock"]
+    command: ["--global-response-templating", "--verbose"]
+  sftpgo:                           # 3PL SFTP server (create user abcwh in the web admin)
+    image: drakkan/sftpgo
+    ports: ["8080:8080", "2022:2022"]
+    volumes: ["sftpgo-data:/srv/sftpgo", "sftpgo-home:/var/lib/sftpgo"]
+  mailpit:                          # catches alert mails
+    image: axllent/mailpit
+    ports: ["8025:8025", "1025:1025"]
+  artemis:                          # Event Mesh substitute (AMQP 1.0)
+    image: apache/activemq-artemis
+    ports: ["5672:5672", "8161:8161"]
+    environment:
+      ARTEMIS_USER: abc
+      ARTEMIS_PASSWORD: Abc-Lab-2026!
+  jsonserver:                       # local customer master
+    image: node:20-alpine
+    working_dir: /data
+    volumes: ["./jsonserver:/data"]
+    ports: ["3000:3000"]
+    command: ["npx", "-y", "json-server@0.17.4", "--host", "0.0.0.0", "--port", "3000", "db.json"]
+volumes:
+  sftpgo-data:
+  sftpgo-home:</code></pre></div>
+    <table>
+      <thead><tr><th>Service</th><th>Local URL</th><th>Cloud Connector virtual host (Topic 31)</th><th>Protocol in Cloud Connector</th><th>Used by</th></tr></thead>
+      <tbody>
+        <tr><td>WireMock</td><td><code>http://localhost:8081</code></td><td><code>wms-api.abc-warehouse.example.com:8080</code> and <code>s4d-virtual:44300</code></td><td>HTTP</td><td>O2W-06, O2W-03</td></tr>
+        <tr><td>SFTPGo</td><td><code>localhost:2022</code> (admin <code>http://localhost:8080/web/admin</code>)</td><td><code>sftp.abc-warehouse.example.com:22</code></td><td>TCP</td><td>O2W-07</td></tr>
+        <tr><td>Mailpit</td><td><code>http://localhost:8025</code>, SMTP 1025</td><td><code>mailpit-virtual:25</code></td><td>TCP</td><td>O2W-09</td></tr>
+        <tr><td>Artemis</td><td>console <code>http://localhost:8161</code>, AMQP 5672</td><td><code>artemis-virtual:5672</code></td><td>TCP</td><td>O2W-02 fallback</td></tr>
+        <tr><td>json-server</td><td><code>http://localhost:3000/customers</code></td><td><code>custmaster-virtual:3000</code></td><td>HTTP</td><td>Variation of M3</td></tr>
+      </tbody>
+    </table>
+    <div class="callout danger"><span class="c-title">Never expose lab servers to the internet</span>Do not open router ports or use tunnelling services to make SFTPGo or WireMock reachable. Cloud Connector creates an outbound, authenticated tunnel and only exposes the exact hosts and paths you allow. That is the production pattern, so practise it.</div>
+
+    <h3>5. Fallback plan for accounts that lack a service</h3>
+    <table>
+      <thead><tr><th>Missing in your account</th><th>What breaks</th><th>Fallback that keeps the learning goal</th><th>What to say in an interview</th></tr></thead>
+      <tbody>
+        <tr><td>JMS message queues (typical in trial)</td><td>Queues <code>ABC_O2W_WMS_OUT</code>, <code>ABC_O2W_SFTP_OUT</code>, <code>ABC_O2W_ERR</code> cannot be deployed</td><td>Buffer in Data Stores instead (Topic 24 pattern): core writes to <code>ABC_DS_O2W_WMS_OUT</code> / <code>ABC_DS_O2W_SFTP_OUT</code>; dispatchers poll with a Data Store sender or a Timer plus Select; keep an attempt counter in the entry and move to <code>ABC_DS_O2W_DEAD</code> after the maximum</td><td>"JMS gives transactional at-least-once delivery and automatic redelivery; with Data Stores I rebuilt the retry myself and I know what I lost: no transaction across two writes, polling latency."</td></tr>
+        <tr><td>Event Mesh</td><td>O2W-02</td><td>Use the HTTPS channel O2W-01 with curl (same payload), or Artemis via Cloud Connector with the AMQP adapter (proxy on-premise support: check SAP Help for your adapter version)</td><td>"The channel iFlow is thin by design; swapping the trigger did not touch the core."</td></tr>
+        <tr><td>API Management</td><td>O2W-13</td><td>Call O2W-08 directly with the service key; add a Groovy API-key check against Secure Parameter <code>ABC_O2W_STATUS_APIKEY</code> as a stand-in (Chapter 5 variation)</td><td>"In production the gateway owns keys, quotas and analytics; an iFlow-level key check is a lab stand-in only."</td></tr>
+        <tr><td>S/4HANA</td><td>No real events or IDocs</td><td>Simulate the event with curl (O2W-01), the OData API with the Business Accelerator Hub sandbox or WireMock, and the IDoc with a curl POST of ORDERS05 XML</td><td>"I tested with SAP's published API shape and a realistic IDoc; the only missing part is the S/4 output configuration (Topic 33)."</td></tr>
+        <tr><td>Second tenant / cTMS</td><td>M8 transport</td><td>Export the package as a zip (Design, package, Export), import it under a new name in the same tenant (for example suffix <code>_QA</code>), and set QA values for externalized parameters; document the cTMS route you would use</td><td>"I know the cTMS route and nodes; I practised the configuration delta with a copy."</td></tr>
+        <tr><td>Cloud Connector (cannot install)</td><td>SFTP, WireMock and Mailpit unreachable</td><td>Use a public mock for HTTP (an HTTP test service of your choice, never with real data), Gmail SMTP for alerts (<code>ABC_GMAIL_SMTP</code>), and replace SFTP by a mail attachment of the ZIP</td><td>"File delivery to a partner always needs a reachable SFTP; I simulated it and know the known_hosts and credential setup."</td></tr>
+      </tbody>
+    </table>
+
+    <h3>6. Readiness checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Need</th></tr></thead>
+      <tbody>
+        <tr><td>Tenant with Cloud Integration, package rights</td><td>Design opens, Create package possible</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Service key <code>abc-iflow-client</code></td><td>Topic 7 test call returns 200</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Mock systems up</td><td><code>docker compose ps</code> lists five running services</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Cloud Connector connected, location <code>ABC_PUNE</code></td><td>BTP cockpit, Connectivity, Cloud Connectors shows it</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td><code>ABC_Common_Alert_Mail</code> deployed</td><td>Manage Integration Content shows Started</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Message queues</td><td>Monitor, Manage Stores, Message Queues tile visible</td><td><span class="badge optional">Optional</span> (fallback above)</td></tr>
+        <tr><td>API Management, Event Mesh, cTMS</td><td>Capability or subscription visible</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Git repo <code>abc-o2w-capstone</code></td><td><code>git status</code> works</td><td><span class="badge optional">Optional</span> (strongly recommended)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>The Design Specification</h2>
+    <p>This chapter is the technical design document (TDD) of the capstone. In a real project it is reviewed and signed before the build starts; here it is your single source of truth: every name, parameter, credential and payload the build in Chapter 4 uses. Keep it open in a second window while you build.</p>
+
+    <h3>3.1 Runtime behaviour of the whole solution</h3>
+    <ul>
+      <li><strong>Synchronous part</strong>: channel iFlow plus core iFlow run in one call chain (ProcessDirect is an in-tenant synchronous call). The caller waits until both JMS copies are committed and gets <code>ACCEPTED</code>, <code>DUPLICATE</code>, <code>REJECTED</code> or <code>ERROR</code>.</li>
+      <li><strong>Asynchronous part</strong>: each dispatcher consumes its own queue. A failure rolls the JMS transaction back, the message stays in the queue and is redelivered with exponential backoff. The dispatcher counts deliveries with <code>SAPJMSRetries</code> and after <code>{{MAX_RETRIES}}</code> parks the message in <code>ABC_O2W_ERR</code> and calls the alert service.</li>
+      <li><strong>Idempotency scope</strong>: the Idempotent Process Call in the core protects "number, enrich, map and enqueue". Validation runs before it, so an invalid message never consumes an ID. If the protected Local Integration Process fails, the ID is not recorded and a corrected resend is processed.</li>
+      <li><strong>Status</strong>: each stage overwrites only its own Data Store entry (<code>-CORE</code>, <code>-WMS</code>, <code>-SFTP</code>), so the two dispatchers never overwrite each other's status.</li>
+      <li><strong>Memory</strong>: orders are small (a few KB) and travel one order per message. Batch triggers (OData poll) are split into single orders before ProcessDirect, so the core never handles a batch.</li>
+    </ul>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["ProcessDirect /abc/o2w/core"] --> B["Content Modifier: OrderID, SAP_ApplicationID"]
+  B --> C["XML Validator ABC_O2W_SalesOrder.xsd"]
+  C --> D["Idempotent Process Call on OrderID"]
+  D --> E{"CamelDuplicateMessage true?"}
+  E -->|"Yes"| F["Reply DUPLICATE"]
+  E -->|"No"| G["Reply ACCEPTED with dispatch number"]
+  subgraph LIP["Local process: Process new order"]
+    L1["Number range ABC_NR_O2W_DISPATCH"] --> L2["Request Reply Northwind customer"]
+    L2 --> L3["Groovy: contact, totals, dispatch number"]
+    L3 --> L4["Message Mapping with ABC_VM_Codes"]
+    L4 --> L5["Data Store write status CORE"]
+    L5 --> L6["Send to JMS WMS and SFTP queues"]
+  end
+  D -. "calls" .-> L1
+  X["Exception Subprocess: classify, reply REJECTED or ERROR"]
+</pre>
+      <div class="diagram-caption">Figure 3: Internal flow of the core iFlow <code>ABC_CPI_O2W_OrderCore</code>.</div>
+    </div>
+
+    <h3>3.2 All artifacts</h3>
+    <table>
+      <thead><tr><th>Artifact type</th><th>Name</th><th>Where</th><th>Content / purpose</th></tr></thead>
+      <tbody>
+        <tr><td>Package</td><td><code>ABC_O2W_Order_to_Warehouse</code></td><td>Design</td><td>All capstone artifacts; the transport unit for cTMS</td></tr>
+        <tr><td>iFlows</td><td>O2W-01 to O2W-08</td><td>Package</td><td>See the interface catalogue (Chapter 1)</td></tr>
+        <tr><td>Message mapping</td><td><code>ABC_MM_O2W_SalesOrder_to_WarehouseOrder</code></td><td>Package</td><td>Source <code>ABC_O2W_SalesOrder.xsd</code>, target <code>ABC_O2W_WarehouseOrder.xsd</code></td></tr>
+        <tr><td>Value mapping</td><td><code>ABC_VM_Codes</code></td><td>Package ABC_Order_Integration (Topic 17), rows added</td><td>Country, Unit and Customer groups (CSV in Chapter 5)</td></tr>
+        <tr><td>Script collection</td><td><code>ABC_O2W_Scripts</code></td><td>Package</td><td>NormalizeS4Order, ReadCustomer, CalcTotalsAndDispatchNo, BuildWarehouseJson, ZipCsv, SetApiKey, HandleDispatchError, ClassifyCoreError, BuildStatusResponse</td></tr>
+        <tr><td>XSD (resources)</td><td><code>ABC_O2W_SalesOrder.xsd</code>, <code>ABC_O2W_WarehouseOrder.xsd</code></td><td>Core iFlow resources, mapping</td><td>Validation and mapping structures</td></tr>
+        <tr><td>XSLT (resources)</td><td><code>ABC_O2W_WarehouseCsv.xsl</code>, <code>ABC_O2W_ORDERS05_to_SalesOrder.xsl</code></td><td>O2W-07, O2W-04</td><td>CSV creation, IDoc normalization</td></tr>
+        <tr><td>Number range</td><td><code>ABC_NR_O2W_DISPATCH</code></td><td>Monitor, Manage Stores, Number Ranges</td><td>Min 1, max 999999, field length 6, rotate on; not transported with the package</td></tr>
+        <tr><td>JMS queues</td><td><code>ABC_O2W_WMS_OUT</code>, <code>ABC_O2W_SFTP_OUT</code>, <code>ABC_O2W_ERR</code></td><td>Created at deployment</td><td>Decoupling and dead letter. New names on purpose: Topic 27's <code>ABC_ORDERS_IN</code> already has a consumer, and two consumers on one queue compete for messages</td></tr>
+        <tr><td>Data Store</td><td><code>ABC_DS_O2W_STATUS</code> (visibility Global)</td><td>Created at first write</td><td>Order status for the status API, retention 90 days</td></tr>
+        <tr><td>Global variable</td><td><code>ABC_O2W_LastPollTime</code></td><td>O2W-03</td><td>Watermark for the OData poll</td></tr>
+        <tr><td>API Management objects</td><td>Proxy <code>ABC_O2W_OrderStatus_API</code>, product <code>ABC_O2W_CustomerService</code>, application <code>ABC_O2W_CS_Tool</code></td><td>API Management</td><td>Status API with API key and quota</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 All externalized parameters</h3>
+    <p>Externalize every value that differs between DEV and QA (<a href="39-architecture-operations.html">Topic 39</a>). After transport you only change these in <strong>Configure</strong>; the iFlow itself never changes between tenants.</p>
+    <table>
+      <thead><tr><th>iFlow</th><th>Parameter</th><th>Used in</th><th>DEV value</th><th>QA value</th></tr></thead>
+      <tbody>
+        <tr><td>O2W-01</td><td><code>O2W_INBOUND_PATH</code></td><td>HTTPS sender Address</td><td><code>/abc/o2w/orders</code></td><td>same</td></tr>
+        <tr><td>O2W-01 to 04</td><td><code>CORE_ADDRESS</code></td><td>ProcessDirect receiver Address</td><td><code>/abc/o2w/core</code></td><td>same</td></tr>
+        <tr><td>O2W-02</td><td><code>EM_HOST</code>, <code>EM_QUEUE</code>, <code>EM_CREDENTIAL</code></td><td>AMQP sender</td><td>your Event Mesh host, <code>abc/orders/em/created</code>, <code>ABC_EM_OAUTH</code></td><td>QA instance values</td></tr>
+        <tr><td>O2W-03</td><td><code>S4_ODATA_ADDRESS</code>, <code>S4_PROXY_TYPE</code>, <code>POLL_INTERVAL</code></td><td>OData receiver, Timer</td><td><code>http://s4d-virtual:44300/sap/opu/odata/sap/API_SALES_ORDER_SRV</code>, <code>On-Premise</code>, 5 min</td><td>S4Q host, 5 min</td></tr>
+        <tr><td>O2W-05</td><td><code>NW_BASE_URL</code></td><td>HTTP receiver (customer lookup)</td><td><code>https://services.odata.org/V2/Northwind/Northwind.svc</code></td><td>same (prod: S/4 business partner API)</td></tr>
+        <tr><td>O2W-05</td><td><code>WAREHOUSE_ID</code></td><td>Content Modifier property</td><td><code>ABC-PUNE-WH1</code></td><td><code>ABC-PUNE-WH1</code></td></tr>
+        <tr><td>O2W-05</td><td><code>QUEUE_WMS</code>, <code>QUEUE_SFTP</code></td><td>JMS receivers</td><td><code>ABC_O2W_WMS_OUT</code>, <code>ABC_O2W_SFTP_OUT</code></td><td>same</td></tr>
+        <tr><td>O2W-06</td><td><code>WMS_API_URL</code></td><td>HTTP receiver Address</td><td><code>http://wms-api.abc-warehouse.example.com:8080/wms/api/v1/orders</code></td><td>QA WMS URL</td></tr>
+        <tr><td>O2W-06</td><td><code>WMS_PROXY_TYPE</code>, <code>LOCATION_ID</code></td><td>HTTP receiver</td><td><code>On-Premise</code>, <code>ABC_PUNE</code></td><td><code>Internet</code> (real 3PL), empty</td></tr>
+        <tr><td>O2W-06</td><td><code>WMS_TIMEOUT_MS</code></td><td>HTTP receiver Timeout</td><td>30000</td><td>30000</td></tr>
+        <tr><td>O2W-06, 07</td><td><code>MAX_RETRIES</code></td><td>Content Modifier property read by the give-up Router</td><td>2 (three deliveries)</td><td>5</td></tr>
+        <tr><td>O2W-06, 07</td><td><code>RETRY_INTERVAL</code>, <code>MAX_RETRY_INTERVAL</code></td><td>JMS sender Retry tab</td><td>1, 10 (minutes)</td><td>5, 60</td></tr>
+        <tr><td>O2W-07</td><td><code>SFTP_ADDRESS</code>, <code>SFTP_DIRECTORY</code>, <code>SFTP_CREDENTIAL</code></td><td>SFTP receiver</td><td><code>sftp.abc-warehouse.example.com:22</code>, <code>/inbound/orders</code>, <code>ABC_WAREHOUSE_SFTP</code></td><td>QA host, <code>/qa/inbound/orders</code>, same name with the QA password</td></tr>
+        <tr><td>O2W-06, 07</td><td><code>ENV</code></td><td>Alert subject</td><td><code>DEV</code></td><td><code>QA</code></td></tr>
+        <tr><td>O2W-08</td><td><code>STATUS_PATH</code></td><td>HTTPS sender Address</td><td><code>/abc/o2w/status</code></td><td>same</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Externalization gotchas</span>Not every field of every step can be externalized, and mixing an externalized parameter with a dynamic expression inside one field is accepted in some fields and releases but not in others (label and behaviour may differ by release; check SAP Help "Externalize Parameters"). If a field refuses <code>{{NW_BASE_URL}}/Customers('${property.NwCustomerID}')</code>, build the full URL in a Content Modifier property first and use <code>${property.NwUrl}</code> in the adapter.</div>
+
+    <h3>3.4 All security material</h3>
+    <table>
+      <thead><tr><th>Name</th><th>Type</th><th>Content (lab)</th><th>Used by</th><th>Owner / rotation</th></tr></thead>
+      <tbody>
+        <tr><td><code>ABC_WAREHOUSE_SFTP</code></td><td>User Credentials</td><td><code>abcwh</code> / <code>Wh-Lab-2026!</code> (Topic 29)</td><td>O2W-07</td><td>3PL, rotate every 90 days; production: SSH key instead</td></tr>
+        <tr><td>known_hosts</td><td>Known Hosts (SSH)</td><td>Host key of <code>sftp.abc-warehouse.example.com</code></td><td>O2W-07</td><td>Update when the 3PL rotates server keys</td></tr>
+        <tr><td><code>ABC_WAREHOUSE_APIKEY</code></td><td>Secure Parameter</td><td><code>wms-lab-key-0001</code></td><td>O2W-06 (script SetApiKey)</td><td>3PL issues it, yearly</td></tr>
+        <tr><td><code>ABC_EM_OAUTH</code></td><td>OAuth2 Client Credentials</td><td>clientid, clientsecret, token URL from the Event Mesh service key</td><td>O2W-02</td><td>Create a new service key to rotate</td></tr>
+        <tr><td><code>ABC_ARTEMIS_USER</code></td><td>User Credentials</td><td><code>abc</code> / <code>Abc-Lab-2026!</code></td><td>O2W-02 fallback</td><td>Lab only</td></tr>
+        <tr><td><code>ABC_S4_USER</code></td><td>User Credentials</td><td>Technical user for S4D OData (WireMock ignores it)</td><td>O2W-03</td><td>Basis team</td></tr>
+        <tr><td><code>ABC_S4_SANDBOX_APIKEY</code></td><td>Secure Parameter</td><td>Your api.sap.com key</td><td>O2W-03 sandbox variant</td><td>Personal, never in a shared tenant</td></tr>
+        <tr><td><code>ABC_GMAIL_SMTP</code></td><td>User Credentials</td><td>Gmail address and app password</td><td>O2W-09 Gmail variant</td><td>Personal</td></tr>
+        <tr><td>Service key of <code>abc-iflow-client</code></td><td>Process Integration Runtime instance, plan integration-flow</td><td>clientid / clientsecret</td><td>curl callers and the APIM target</td><td>Rotate by creating a new key</td></tr>
+        <tr><td>APIM application key</td><td>Application <code>ABC_O2W_CS_Tool</code></td><td>Generated key</td><td>Customer service tool</td><td>Revoke in the developer hub</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 Error code catalogue</h3>
+    <table>
+      <thead><tr><th>Code</th><th>Meaning</th><th>Raised by</th><th>HTTP to caller</th><th>Retry?</th><th>Alert?</th></tr></thead>
+      <tbody>
+        <tr><td><code>ABC-VAL-001</code></td><td>Payload does not match <code>ABC_O2W_SalesOrder.xsd</code></td><td>Core, XML Validator</td><td>400</td><td>No: sender must fix</td><td>No (daily report)</td></tr>
+        <tr><td><code>ABC-VAL-002</code></td><td>Header total differs from the item sum</td><td>Core, CalcTotalsAndDispatchNo</td><td>422</td><td>No</td><td>No</td></tr>
+        <tr><td><code>ABC-MAP-001</code></td><td>Unknown country, unit or customer in the value mapping</td><td>Core, mapping</td><td>422</td><td>Resend after master data fix</td><td>Yes (master data team)</td></tr>
+        <tr><td><code>ABC-DUP-001</code></td><td>Order already processed (informational)</td><td>Core, Idempotent Process Call</td><td>200, status DUPLICATE</td><td>No</td><td>No</td></tr>
+        <tr><td><code>ABC-ENR-001</code></td><td>Customer lookup failed technically</td><td>Core</td><td>503</td><td>Yes, sender resends</td><td>If repeated</td></tr>
+        <tr><td><code>ABC-TEC-001</code></td><td>Queue write or other technical failure</td><td>Core</td><td>503</td><td>Yes</td><td>Yes</td></tr>
+        <tr><td><code>ABC-WMS-001</code></td><td>WMS API not reachable after retries</td><td>O2W-06</td><td>n/a (async)</td><td>Automatic, then dead letter</td><td>Yes</td></tr>
+        <tr><td><code>ABC-SFTP-001</code></td><td>SFTP write failed after retries</td><td>O2W-07</td><td>n/a (async)</td><td>Automatic, then dead letter</td><td>Yes</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.6 Payload samples (all in full)</h3>
+    <p><strong>A. S/4 order event (JSON)</strong>. A CloudEvents-style envelope. Field names inside <code>data</code> follow the S/4HANA <code>API_SALES_ORDER_SRV</code> entity <code>A_SalesOrder</code> and its items (<code>to_Item</code>); <code>ShipToCountry</code>, <code>ShipToAddress</code> and <code>TotalNetAmount</code> on the header are an ABC extension so the event carries everything the warehouse needs. SAP's standard sales order events are "notification" events that mostly carry the key only (event type of the form <code>sap.s4.beh.salesorder.v1.SalesOrder.Created.v1</code>; check the event catalogue on api.sap.com); Chapter 9 explains when to use which.</p>
+    <div class="code"><div class="code-head"><span>JSON · s4-event-4500000101.json</span></div><pre><code>{
+  "specversion": "1.0",
+  "type": "abc.s4.salesorder.created.v1",
+  "source": "/abc/s4d/100",
+  "id": "8f2c1d7e-4b1a-4c5e-9a71-4500000101",
+  "time": "2026-12-02T09:15:30Z",
+  "datacontenttype": "application/json",
+  "data": {
+    "SalesOrder": "4500000101",
+    "SalesOrderType": "OR",
+    "SalesOrganization": "ABC1",
+    "SoldToParty": "500000",
+    "PurchaseOrderByCustomer": "XYZ-PO-7781",
+    "SalesOrderDate": "2026-12-02",
+    "RequestedDeliveryDate": "2026-12-04",
+    "TransactionCurrency": "INR",
+    "TotalNetAmount": "30450.00",
+    "CustomerName": "XYZ Retail Ltd.",
+    "ShipToCountry": "IN",
+    "ShipToAddress": {
+      "Name": "XYZ Retail Ltd. Central Store",
+      "Street": "Plot 12, MIDC Bhosari",
+      "City": "Pune",
+      "PostalCode": "411026"
+    },
+    "to_Item": {
+      "results": [
+        { "SalesOrderItem": "10", "Material": "FG100", "SalesOrderItemText": "Steel Cabinet",
+          "RequestedQuantity": "2", "RequestedQuantityUnit": "ST", "NetAmount": "30000.00" },
+        { "SalesOrderItem": "20", "Material": "PACK01", "SalesOrderItemText": "Carton Box",
+          "RequestedQuantity": "10", "RequestedQuantityUnit": "KAR", "NetAmount": "450.00" }
+      ]
+    }
+  }
+}</code></pre></div>
+
+    <p><strong>B. Canonical order (XML)</strong>, produced by every channel iFlow and validated by the core. Same namespace and shape as Topic 16's <code>ABC_SalesOrder.xsd</code>, extended with <code>CustomerPO</code>, <code>RequestedDate</code>, <code>NetValue</code> and <code>Source</code>.</p>
+    <div class="code"><div class="code-head"><span>XML · canonical-4500000101.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;SalesOrders xmlns="http://abc-manufacturing.example.com/salesorder"&gt;
+  &lt;SalesOrder&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;OrderDate&gt;2026-12-02&lt;/OrderDate&gt;
+    &lt;RequestedDate&gt;2026-12-04&lt;/RequestedDate&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;CustomerName&gt;XYZ Retail Ltd.&lt;/CustomerName&gt;
+    &lt;CustomerPO&gt;XYZ-PO-7781&lt;/CustomerPO&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Currency&gt;INR&lt;/Currency&gt;
+    &lt;NetValue&gt;30450.00&lt;/NetValue&gt;
+    &lt;Source&gt;EVENT&lt;/Source&gt;
+    &lt;ShipTo&gt;
+      &lt;Name&gt;XYZ Retail Ltd. Central Store&lt;/Name&gt;
+      &lt;Street&gt;Plot 12, MIDC Bhosari&lt;/Street&gt;
+      &lt;City&gt;Pune&lt;/City&gt;
+      &lt;PostalCode&gt;411026&lt;/PostalCode&gt;
+    &lt;/ShipTo&gt;
+    &lt;Item&gt;
+      &lt;ItemNo&gt;10&lt;/ItemNo&gt;
+      &lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;Description&gt;Steel Cabinet&lt;/Description&gt;
+      &lt;Quantity&gt;2&lt;/Quantity&gt;
+      &lt;Unit&gt;ST&lt;/Unit&gt;
+      &lt;Price&gt;30000.00&lt;/Price&gt;
+    &lt;/Item&gt;
+    &lt;Item&gt;
+      &lt;ItemNo&gt;20&lt;/ItemNo&gt;
+      &lt;Material&gt;PACK01&lt;/Material&gt;
+      &lt;Description&gt;Carton Box&lt;/Description&gt;
+      &lt;Quantity&gt;10&lt;/Quantity&gt;
+      &lt;Unit&gt;KAR&lt;/Unit&gt;
+      &lt;Price&gt;450.00&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/SalesOrder&gt;
+&lt;/SalesOrders&gt;</code></pre></div>
+    <p>Note: <code>Price</code> is the item net amount (line value), not a unit price. The rule <code>sum(Item/Price) = NetValue</code> is the total check (30000.00 + 450.00 = 30450.00).</p>
+
+    <p><strong>C. Warehouse order (XML, output of the mapping)</strong>, the format on both queues.</p>
+    <div class="code"><div class="code-head"><span>XML · warehouse-4500000101.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;ns0:WarehouseOrders xmlns:ns0="http://abc-manufacturing.example.com/warehouse"&gt;
+  &lt;ns0:WarehouseOrder&gt;
+    &lt;ns0:Header&gt;
+      &lt;ns0:WarehouseID&gt;ABC-PUNE-WH1&lt;/ns0:WarehouseID&gt;
+      &lt;ns0:DispatchNo&gt;WH-2026-000123&lt;/ns0:DispatchNo&gt;
+      &lt;ns0:ReferenceNo&gt;4500000101&lt;/ns0:ReferenceNo&gt;
+      &lt;ns0:CustomerPO&gt;XYZ-PO-7781&lt;/ns0:CustomerPO&gt;
+      &lt;ns0:OrderType&gt;OUT&lt;/ns0:OrderType&gt;
+      &lt;ns0:ConsigneeID&gt;500000&lt;/ns0:ConsigneeID&gt;
+      &lt;ns0:ConsigneeName&gt;XYZ Retail Ltd.&lt;/ns0:ConsigneeName&gt;
+      &lt;ns0:DestinationCountry&gt;IND&lt;/ns0:DestinationCountry&gt;
+      &lt;ns0:RequestedDate&gt;2026-12-04&lt;/ns0:RequestedDate&gt;
+      &lt;ns0:DeliveryAddress&gt;
+        &lt;ns0:Name&gt;XYZ Retail Ltd. Central Store&lt;/ns0:Name&gt;
+        &lt;ns0:Street&gt;Plot 12, MIDC Bhosari&lt;/ns0:Street&gt;
+        &lt;ns0:City&gt;Pune&lt;/ns0:City&gt;
+        &lt;ns0:Zip&gt;411026&lt;/ns0:Zip&gt;
+      &lt;/ns0:DeliveryAddress&gt;
+      &lt;ns0:Contact&gt;
+        &lt;ns0:Name&gt;Maria Anders&lt;/ns0:Name&gt;
+        &lt;ns0:Phone&gt;030-0074321&lt;/ns0:Phone&gt;
+      &lt;/ns0:Contact&gt;
+      &lt;ns0:LineCount&gt;2&lt;/ns0:LineCount&gt;
+      &lt;ns0:TotalQty&gt;12&lt;/ns0:TotalQty&gt;
+    &lt;/ns0:Header&gt;
+    &lt;ns0:Lines&gt;
+      &lt;ns0:Line&gt;&lt;ns0:LineNo&gt;10&lt;/ns0:LineNo&gt;&lt;ns0:SKU&gt;FG100&lt;/ns0:SKU&gt;&lt;ns0:Text&gt;Steel Cabinet&lt;/ns0:Text&gt;&lt;ns0:Qty&gt;2&lt;/ns0:Qty&gt;&lt;ns0:UoM&gt;EA&lt;/ns0:UoM&gt;&lt;/ns0:Line&gt;
+      &lt;ns0:Line&gt;&lt;ns0:LineNo&gt;20&lt;/ns0:LineNo&gt;&lt;ns0:SKU&gt;PACK01&lt;/ns0:SKU&gt;&lt;ns0:Text&gt;Carton Box&lt;/ns0:Text&gt;&lt;ns0:Qty&gt;10&lt;/ns0:Qty&gt;&lt;ns0:UoM&gt;CT&lt;/ns0:UoM&gt;&lt;/ns0:Line&gt;
+    &lt;/ns0:Lines&gt;
+  &lt;/ns0:WarehouseOrder&gt;
+&lt;/ns0:WarehouseOrders&gt;</code></pre></div>
+    <p>The contact (Maria Anders) comes from Northwind customer <code>ALFKI</code>: fictitious but real lookup mechanics. Prices and currency are deliberately not sent to the warehouse (Topic 16 rule).</p>
+
+    <p><strong>D. Warehouse CSV (inside the ZIP)</strong>, file <code>ABC_WH_WH-2026-000123.csv</code>, zipped as <code>ABC_WH_WH-2026-000123.zip</code>, UTF-8, comma separated, one row per line, header row first, fields quoted.</p>
+    <div class="code"><div class="code-head"><span>CSV · ABC_WH_WH-2026-000123.csv</span></div><pre><code>"DispatchNo","OrderRef","WarehouseID","LineNo","SKU","Description","Qty","UoM","ConsigneeID","ConsigneeName","Street","City","Zip","Country","RequestedDate","ContactName","ContactPhone"
+"WH-2026-000123","4500000101","ABC-PUNE-WH1","10","FG100","Steel Cabinet","2","EA","500000","XYZ Retail Ltd.","Plot 12, MIDC Bhosari","Pune","411026","IND","2026-12-04","Maria Anders","030-0074321"
+"WH-2026-000123","4500000101","ABC-PUNE-WH1","20","PACK01","Carton Box","10","CT","500000","XYZ Retail Ltd.","Plot 12, MIDC Bhosari","Pune","411026","IND","2026-12-04","Maria Anders","030-0074321"</code></pre></div>
+
+    <p><strong>E. Warehouse JSON (POST body to the WMS API)</strong></p>
+    <div class="code"><div class="code-head"><span>JSON · wms-4500000101.json</span></div><pre><code>{
+  "dispatchNo": "WH-2026-000123",
+  "orderRef": "4500000101",
+  "customerPo": "XYZ-PO-7781",
+  "warehouseId": "ABC-PUNE-WH1",
+  "orderType": "OUT",
+  "requestedDate": "2026-12-04",
+  "consignee": {
+    "id": "500000",
+    "name": "XYZ Retail Ltd.",
+    "address": { "name": "XYZ Retail Ltd. Central Store", "street": "Plot 12, MIDC Bhosari",
+                 "city": "Pune", "zip": "411026", "country": "IND" },
+    "contact": { "name": "Maria Anders", "phone": "030-0074321" }
+  },
+  "totals": { "lineCount": 2, "totalQty": 12 },
+  "lines": [
+    { "lineNo": 10, "sku": "FG100", "text": "Steel Cabinet", "qty": 2, "uom": "EA" },
+    { "lineNo": 20, "sku": "PACK01", "text": "Carton Box", "qty": 10, "uom": "CT" }
+  ]
+}</code></pre></div>
+    <p>WMS reply (WireMock) on success: <code>201 Created</code> with <code>{"accepted": true, "wmsOrderId": "WMS-4500000101", "dispatchNo": "WH-2026-000123"}</code>.</p>
+
+    <p><strong>F. Replies of the inbound API and the error JSON</strong></p>
+    <div class="code"><div class="code-head"><span>JSON · replies of O2W-01 (one per outcome)</span></div><pre><code>// 202 Accepted
+{ "status": "ACCEPTED", "orderId": "4500000101", "dispatchNo": "WH-2026-000123",
+  "messageId": "AGdq3xxxxxxxxxxxxxxxxxxx" }
+
+// 200 OK (duplicate)
+{ "status": "DUPLICATE", "orderId": "4500000101", "errorCode": "ABC-DUP-001",
+  "info": "Order already processed; nothing was sent again", "messageId": "AGdq4xxxxxxxxxxxxxxxxxxx" }
+
+// 400 / 422 / 503 (error JSON, same shape for every error)
+{
+  "status": "REJECTED",
+  "orderId": "4500000105",
+  "errorCode": "ABC-VAL-001",
+  "error": "Order does not match the agreed schema",
+  "detail": "Item 10: Quantity must be greater than 0",
+  "messageId": "AGdq5xxxxxxxxxxxxxxxxxxx",
+  "timestamp": "2026-12-02T09:20:11Z"
+}</code></pre></div>
+    <p>JSON does not allow comments; the <code>//</code> lines only label the three examples. <code>status</code> is <code>REJECTED</code> for 400 and 422 and <code>ERROR</code> for 503. <code>detail</code> is a cleaned, shortened text, never a stack trace.</p>
+
+    <p><strong>G. Status entry and status API reply</strong></p>
+    <div class="code"><div class="code-head"><span>JSON · Data Store entry 4500000101-WMS and GET /abc/o2w/status?orderId=4500000101</span></div><pre><code>// entry body written by a stage (one per stage)
+{ "stage": "WMS", "status": "DELIVERED", "dispatchNo": "WH-2026-000123",
+  "at": "2026-12-02T09:15:34Z", "detail": "WMS-4500000101", "attempts": 1 }
+
+// reply of the status API (combines the three entries)
+{
+  "orderId": "4500000101",
+  "overall": "DELIVERED",
+  "dispatchNo": "WH-2026-000123",
+  "stages": [
+    { "stage": "CORE", "status": "QUEUED",    "at": "2026-12-02T09:15:31Z" },
+    { "stage": "WMS",  "status": "DELIVERED", "at": "2026-12-02T09:15:34Z", "detail": "WMS-4500000101" },
+    { "stage": "SFTP", "status": "DELIVERED", "at": "2026-12-02T09:15:36Z", "detail": "ABC_WH_WH-2026-000123.zip" }
+  ]
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Overall status rule</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td>No CORE entry</td><td><code>UNKNOWN</code> (HTTP 404)</td></tr>
+        <tr><td>Any stage <code>FAILED</code></td><td><code>FAILED</code></td></tr>
+        <tr><td>WMS and SFTP both <code>DELIVERED</code></td><td><code>DELIVERED</code></td></tr>
+        <tr><td>Otherwise</td><td><code>IN_PROGRESS</code></td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.7 Mapping specification (delta to Topic 16)</h3>
+    <table>
+      <thead><tr><th>Target field</th><th>Source / rule</th><th>Function</th></tr></thead>
+      <tbody>
+        <tr><td>Header/WarehouseID</td><td>Property <code>WarehouseID</code> (externalized <code>{{WAREHOUSE_ID}}</code>)</td><td>Custom function <code>getProperty</code></td></tr>
+        <tr><td>Header/DispatchNo</td><td>Header <code>DispatchNo</code> set by Groovy</td><td>Custom function <code>getHeader</code></td></tr>
+        <tr><td>Header/ReferenceNo, CustomerPO, ConsigneeID, ConsigneeName</td><td>OrderID, CustomerPO, Customer, CustomerName</td><td>Direct</td></tr>
+        <tr><td>Header/OrderType</td><td>Constant <code>OUT</code></td><td>Constant</td></tr>
+        <tr><td>Header/DestinationCountry</td><td>Country</td><td>Value Mapping S4D/Country to WMS/CountryISO3, on failure throw exception</td></tr>
+        <tr><td>Header/RequestedDate</td><td>RequestedDate</td><td>Direct (both yyyy-MM-dd)</td></tr>
+        <tr><td>Header/DeliveryAddress</td><td>ShipTo (PostalCode to Zip)</td><td>Direct, node to node</td></tr>
+        <tr><td>Header/Contact/Name, Phone</td><td>Properties <code>ContactName</code>, <code>ContactPhone</code></td><td><code>getProperty</code>; Contact created only if ContactName is not empty</td></tr>
+        <tr><td>Header/LineCount, TotalQty</td><td>Headers <code>LineCount</code>, <code>TotalQty</code></td><td><code>getHeader</code></td></tr>
+        <tr><td>Line/LineNo, SKU, Text, Qty</td><td>ItemNo, Material, Description, Quantity</td><td>Direct</td></tr>
+        <tr><td>Line/UoM</td><td>Unit</td><td>Value Mapping S4D/Unit to WMS/UoM, on failure throw exception</td></tr>
+        <tr><td>(not mapped)</td><td>Currency, NetValue, Price, Source, OrderDate</td><td>Prices never reach the warehouse</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>The Build in Eight Milestones</h2>
+    <p>Each milestone lists the steps, the test to run and the acceptance criterion. Do not start the next milestone until the criterion passes. After every milestone: <strong>Save as version</strong> on each changed artifact (version comment <code>M3: enrichment done</code>), export the package, commit to Git.</p>
+    <table>
+      <thead><tr><th>Milestone</th><th>Goal</th><th>Effort</th><th>Acceptance criterion (short)</th></tr></thead>
+      <tbody>
+        <tr><td>M1</td><td>Landscape, mocks, security material, shared objects</td><td>2 to 3 h</td><td>All connectivity tests green</td></tr>
+        <tr><td>M2</td><td>Channel iFlow and core skeleton with XSD validation</td><td>2 to 3 h</td><td>Valid order 202, invalid order 400 with ABC-VAL-001</td></tr>
+        <tr><td>M3</td><td>Enrichment, totals, dispatch number</td><td>2 h</td><td>Trace shows contact, totals, WH number; mismatch gives 422</td></tr>
+        <tr><td>M4</td><td>Mapping with value mapping</td><td>2 h</td><td>Output equals sample C; unknown unit gives ABC-MAP-001</td></tr>
+        <tr><td>M5</td><td>Idempotency, JMS, status store</td><td>2 h</td><td>Second send gives DUPLICATE; two queue entries for one order</td></tr>
+        <tr><td>M6</td><td>Dispatchers, retry, dead letter, alert</td><td>3 to 4 h</td><td>JSON at WireMock, ZIP on SFTP; WMS down leads to ERR queue and mail</td></tr>
+        <tr><td>M7</td><td>Status API and API Management</td><td>2 h</td><td>401 without key, 200 with key, quota enforced</td></tr>
+        <tr><td>M8</td><td>Externalization review, cTMS to QA, runbook</td><td>2 to 3 h</td><td>QA runs the happy path with only Configure changes</td></tr>
+      </tbody>
+    </table>
+
+    <h3>M1: Landscape, mocks and shared objects</h3>
+    <ol class="steps">
+      <li><strong>Start the mocks</strong> In <code>abc-o2w-capstone</code> run <code>docker compose up -d</code>, then <code>docker compose ps</code>. Copy the WireMock mapping files from Chapter 5 (5.9) into <code>wiremock/mappings</code> and the json-server <code>db.json</code> into <code>jsonserver</code>, then <code>docker compose restart wiremock jsonserver</code>.</li>
+      <li><strong>Prepare SFTPGo</strong> Open <code>http://localhost:8080/web/admin</code>, create the admin, then <span class="path">Users → Add</span> user <code>abcwh</code>, password <code>Wh-Lab-2026!</code>. Connect with <code>sftp -P 2022 abcwh@localhost</code> and create <code>inbound/orders</code> and <code>inbound/orders/archive</code> exactly as in Topic 29.</li>
+      <li><strong>Cloud Connector mappings</strong> In Cloud Connector, subaccount <code>abc-dev</code>, <span class="path">Cloud To On-Premise → Access Control → Add</span>: the five rows of the table in Chapter 2 section 4. For the two HTTP rows add a resource path <code>/</code> with "Path and all sub-paths". Tick the reachability check.</li>
+      <li><strong>Security material</strong> <span class="path">Monitor → Integrations and APIs → Security Material</span>: create <code>ABC_WAREHOUSE_SFTP</code> (User Credentials), <code>ABC_WAREHOUSE_APIKEY</code> (Secure Parameter, value <code>wms-lab-key-0001</code>) and, if not present, upload known_hosts for <code>sftp.abc-warehouse.example.com</code> (merge with the existing file, Topic 29).</li>
+      <li><strong>Number range</strong> <span class="path">Monitor → Integrations and APIs → Manage Stores → Number Ranges → Add</span>: Name <code>ABC_NR_O2W_DISPATCH</code>, Description <code>Warehouse dispatch numbers O2W</code>, Minimum 1, Maximum 999999, Field Length 6, Rotate selected. Save.</li>
+      <li><strong>Value mapping rows</strong> Open <code>ABC_VM_Codes</code> in package <code>ABC_Order_Integration</code>, Edit, import or add the rows of 5.8 (Customer group and the new unit rows), Save, <strong>Deploy</strong>.</li>
+      <li><strong>Alert service</strong> Confirm <code>ABC_Common_Alert_Mail</code> (ProcessDirect <code>/abc/common/alert</code>) is Started. It expects headers <code>AlertInterface</code>, <code>AlertObject</code>, <code>AlertText</code>, <code>AlertMplId</code> (Topic 29).</li>
+      <li><strong>Create the package</strong> <span class="path">Design → Integrations and APIs → Create</span>: Name <code>ABC_O2W_Order_to_Warehouse</code>, Short Description <code>Capstone: S/4 sales order to 3PL warehouse (API and SFTP)</code>, Version 1.0.0. Save.</li>
+      <li><strong>Script collection</strong> In the package <span class="path">Artifacts → Add → Script Collection</span>: <code>ABC_O2W_Scripts</code>. Add each Groovy file of Chapter 5 (create or upload), Save, Deploy.</li>
+      <li><strong>Connectivity tests</strong> <span class="path">Monitor → Connectivity Tests</span>: SSH to <code>sftp.abc-warehouse.example.com:22</code> (On-Premise, <code>ABC_PUNE</code>, credential <code>ABC_WAREHOUSE_SFTP</code>); SMTP to <code>mailpit-virtual:25</code>; TLS/HTTP is not needed for on-premise HTTP targets: test those in M6 with a real call.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">Test and acceptance M1</span>Test: run the two connectivity tests, and from your laptop <code>curl -i http://localhost:8081/__admin/mappings</code>. Acceptance: SSH test succeeds with the host key check on and lists <code>/inbound/orders</code>; SMTP test succeeds; WireMock lists the stubs of 5.9; script collection and value mapping show Started.</div>
+
+    <h3>M2: Channel iFlow, core skeleton and XSD validation</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  C["curl or Bruno"] -->|"HTTPS JSON"| N["O2W-01: Groovy NormalizeS4Order"]
+  N -->|"ProcessDirect /abc/o2w/core"| K["O2W-05: XML Validator"]
+  K --> R["Reply JSON"]
+  R --> H["O2W-01: set HTTP code from status"]
+</pre>
+      <div class="diagram-caption">Figure 4: M2 scope. The core replies ACCEPTED without doing more yet.</div>
+    </div>
+    <ol class="steps">
+      <li><strong>Create the core</strong> In the package <span class="path">Artifacts → Add → Integration Flow</span>, Name <code>ABC_CPI_O2W_OrderCore</code>. Open, <strong>Edit</strong>. Sender participant <code>O2W_CHANNELS</code> to Start with adapter <strong>ProcessDirect</strong>, Address <code>{{CORE_ADDRESS}}</code>.</li>
+      <li><strong>Upload resources</strong> In the iFlow <strong>References</strong> tab (Resources view; label may differ by release) add <code>ABC_O2W_SalesOrder.xsd</code> from 5.1.</li>
+      <li><strong>Content Modifier "Set keys"</strong> Message Header: <code>SAP_ApplicationID</code> = XPath <code>/so:SalesOrders/so:SalesOrder/so:OrderID</code>, type <code>java.lang.String</code>. Exchange Property: <code>OrderID</code> same XPath; <code>OrderPayload</code> = Expression <code>${in.body}</code>. In the iFlow <strong>Runtime Configuration</strong> add the namespace mapping <code>xmlns:so=http://abc-manufacturing.example.com/salesorder</code>.</li>
+      <li><strong>XML Validator</strong> <span class="path">Validator → XML Validator</span>, name <code>Validate order</code>, XML Schema <code>ABC_O2W_SalesOrder.xsd</code>, <strong>Prevent Exception on Failure</strong> cleared (we want the exception subprocess to run).</li>
+      <li><strong>Temporary reply</strong> Content Modifier <code>Build ACCEPTED</code>: header <code>Content-Type</code> = <code>application/json</code>; body (Expression) <code>{"status":"ACCEPTED","orderId":"${property.OrderID}","dispatchNo":"${property.DispatchNo}","messageId":"${property.SAP_MessageProcessingLogID}"}</code>. Connect to End.</li>
+      <li><strong>Exception Subprocess</strong> Add <span class="path">Process → Exception Subprocess</span> named <code>Handle Core Error</code>: Error Start, Groovy Script <code>ClassifyCoreError.groovy</code> (5.3), End. The script writes the error JSON as the body and the property <code>HttpCode</code>.</li>
+      <li><strong>Deploy the core</strong> Save, Configure <code>CORE_ADDRESS</code> = <code>/abc/o2w/core</code>, Deploy. Wait for Started.</li>
+      <li><strong>Create the channel</strong> New iFlow <code>ABC_S4_to_CPI_O2W_OrderEventHTTPS</code>. Sender <code>S4_EVENT</code>, adapter <strong>HTTPS</strong>, Address <code>{{O2W_INBOUND_PATH}}</code>, Authorization User Role <code>ESBMessaging.send</code>, CSRF Protected cleared (lab).</li>
+      <li><strong>Normalize</strong> Groovy Script <code>Normalize</code> with <code>NormalizeS4Order.groovy</code> (5.2). It turns sample A into sample B and sets <code>Content-Type</code> <code>application/xml</code>.</li>
+      <li><strong>Call the core</strong> Request Reply <code>Call core</code>, receiver <code>O2W_CORE</code>, adapter <strong>ProcessDirect</strong>, Address <code>{{CORE_ADDRESS}}</code>.</li>
+      <li><strong>HTTP status</strong> Groovy Script <code>Set HTTP code</code> with <code>SetHttpCodeFromReply.groovy</code> (5.3). It reads <code>status</code> and <code>errorCode</code> from the JSON reply and sets <code>CamelHttpResponseCode</code> to 202, 200, 400, 422 or 503. Deriving the code from the reply body means the channel does not depend on which headers or properties travel back over ProcessDirect.</li>
+      <li><strong>Channel exception subprocess</strong> If the ProcessDirect call itself fails (core not deployed), return <code>503</code> with errorCode <code>ABC-TEC-001</code> via a Content Modifier, End.</li>
+      <li><strong>Deploy and test</strong> Save, Configure <code>O2W_INBOUND_PATH</code> = <code>/abc/o2w/orders</code>, Deploy. Send sample A and the invalid order 105 (6.2) with curl from 5.10.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">Test and acceptance M2</span>Order 101 returns <code>HTTP 202</code> with <code>"status":"ACCEPTED"</code> (dispatchNo still empty). Order 105 returns <code>HTTP 400</code>, <code>ABC-VAL-001</code>, and <code>detail</code> mentions Quantity. In Monitor both MPLs are visible with Application ID 4500000101 and 4500000105; the core MPL for 105 shows the validator error in its log.</div>
+    <div class="callout info"><span class="c-title">Optional channels (do them after M6 if time allows)</span><strong>O2W-02 Event Mesh</strong>: AMQP sender, Transport Protocol WebSocket, host <code>{{EM_HOST}}</code>, path <code>/protocols/amqp10ws</code>, Authentication OAuth2 Client Credentials <code>ABC_EM_OAUTH</code>, queue <code>queue:{{EM_QUEUE}}</code>; then the same Normalize and ProcessDirect steps (<a href="35-event-mesh.html">Topic 35</a> shows the exact settings). Publish a test event with the Event Mesh REST API, or with Artemis via Cloud Connector. <strong>O2W-03 OData poll</strong>: Timer every 5 minutes, OData V2 receiver <code>A_SalesOrder</code> with <code>$filter=LastChangeDateTime gt datetimeoffset'${property.Watermark}'</code> and <code>$expand=to_Item</code>, General Splitter per entry, XSLT or Groovy to canonical, ProcessDirect, then Write Variable <code>ABC_O2W_LastPollTime</code> (<a href="32-s4hana-odata-adapter.html">Topic 32</a>). <strong>O2W-04 IDoc</strong>: IDoc sender, Address <code>/abc/o2w/idoc/orders05</code>, XSLT <code>ABC_O2W_ORDERS05_to_SalesOrder.xsl</code> (5.6), ProcessDirect (<a href="33-rfc-idoc-adapters.html">Topic 33</a>).</div>
+
+    <h3>M3: Enrichment, totals and dispatch number</h3>
+    <ol class="steps">
+      <li><strong>Local Integration Process</strong> In the core add <span class="path">Process → Local Integration Process</span>, name <code>Process new order</code>. For now call it with a normal <strong>Process Call</strong> after the validator (it becomes idempotent in M5).</li>
+      <li><strong>Dispatch sequence</strong> First step in the LIP: Content Modifier <code>Get dispatch seq</code>: header <code>DispatchSeq</code>, Source Type <strong>Number Range</strong>, Source Value <code>ABC_NR_O2W_DISPATCH</code>. Property <code>WarehouseID</code> = Constant <code>{{WAREHOUSE_ID}}</code>.</li>
+      <li><strong>Customer key</strong> Content Modifier <code>Customer key</code>: property <code>S4Customer</code> = XPath <code>/so:SalesOrders/so:SalesOrder/so:Customer</code>. Groovy one-step lookup <code>NwCustomerID</code> through <code>ValueMappingApi</code> is in 5.4 (part of ReadCustomer, first half).</li>
+      <li><strong>Lookup request</strong> Request Reply <code>Get customer contact</code>, receiver <code>NORTHWIND</code>, adapter <strong>HTTP</strong>: Address <code>{{NW_BASE_URL}}/Customers('${property.NwCustomerID}')</code>, Proxy Type Internet, Method GET, Authentication None, Timeout 20000. Before it, a Content Modifier sets header <code>CamelHttpQuery</code> = Constant <code>$format=json&amp;$select=CustomerID,ContactName,Phone</code> and removes <code>Content-Type</code>.</li>
+      <li><strong>Read the answer</strong> Groovy <code>ReadCustomer.groovy</code> (5.4): parses the JSON, sets properties <code>ContactName</code> and <code>ContactPhone</code>, restores the order XML from <code>OrderPayload</code>.</li>
+      <li><strong>Totals and number</strong> Groovy <code>CalcTotalsAndDispatchNo.groovy</code> (5.5): BigDecimal sums, total check against <code>NetValue</code>, headers <code>LineCount</code>, <code>TotalQty</code>, <code>DispatchNo</code> = <code>WH-2026-000123</code> style.</li>
+      <li><strong>Pass the dispatch number back</strong> After the Process Call, the main process has the LIP's headers and properties. The ACCEPTED reply already uses <code>${property.DispatchNo}</code>; the script sets both header and property.</li>
+      <li><strong>Deploy and trace</strong> Deploy, set log level <strong>Trace</strong>, send order 101 and order 107 (wrong total).</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">Test and acceptance M3</span>Order 101: reply contains <code>"dispatchNo":"WH-2026-000001"</code> (first number); trace of the LIP shows properties <code>ContactName=Maria Anders</code>, <code>ContactPhone=030-0074321</code>, headers <code>LineCount=2</code>, <code>TotalQty=12</code>. Order 107: <code>HTTP 422</code>, <code>ABC-VAL-002</code>, detail "header 9999.00 vs items 450.00". A gap in the number range after 107 is normal and expected.</div>
+
+    <h3>M4: Mapping with value mapping</h3>
+    <ol class="steps">
+      <li><strong>Create the mapping</strong> <span class="path">Artifacts → Add → Message Mapping</span>, Name <code>ABC_MM_O2W_SalesOrder_to_WarehouseOrder</code>. Source <code>ABC_O2W_SalesOrder.xsd</code> (root SalesOrders), target <code>ABC_O2W_WarehouseOrder.xsd</code> (5.1, root WarehouseOrders).</li>
+      <li><strong>Copy Topic 16 logic</strong> Map nodes and direct fields exactly as in Topic 16 Part D, plus <code>CustomerPO</code> and <code>RequestedDate</code> (now from RequestedDate).</li>
+      <li><strong>Custom functions</strong> In the mapping add a script (Groovy) with <code>getHeader</code> and <code>getProperty</code> from 5.7; map <code>DispatchNo</code>, <code>LineCount</code>, <code>TotalQty</code> (headers), <code>WarehouseID</code>, <code>Contact/Name</code>, <code>Contact/Phone</code> (properties). For <code>Contact</code> node use <code>createIf</code> on "ContactName not empty".</li>
+      <li><strong>Value mapping: country</strong> Select target <code>DestinationCountry</code>, add <strong>Value Mapping</strong> function between <code>Country</code> and the target: Source Agency <code>S4D</code>, Source Identifier <code>Country</code>, Target Agency <code>WMS</code>, Target Identifier <code>CountryISO3</code>, on failure <strong>Throw exception</strong>.</li>
+      <li><strong>Value mapping: unit</strong> Same for <code>Unit</code> to <code>UoM</code> with identifiers <code>Unit</code> and <code>UoM</code>.</li>
+      <li><strong>Simulate</strong> Simulate with sample B. For the header and property values, simulation lets you enter test headers and properties (label may differ by release); otherwise the custom functions return empty.</li>
+      <li><strong>Use it</strong> In the LIP after the totals script add <span class="path">Mapping → Message Mapping</span>, select the mapping. Deploy the mapping and the core.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">Test and acceptance M4</span>Order 101: trace after the mapping equals sample C (prefix names may differ). Order 106 (unit <code>PAL</code>, not in the value mapping): <code>HTTP 422</code>, <code>ABC-MAP-001</code>, detail names the value. Fix: add the row, redeploy <code>ABC_VM_Codes</code>, resend 106: now accepted.</div>
+
+    <h3>M5: Idempotency, JMS decoupling and status store</h3>
+    <ol class="steps">
+      <li><strong>Make the call idempotent</strong> Delete the Process Call. Add <span class="path">Call → Local Call → Idempotent Process Call</span>, name <code>Process once</code>: Idempotent Repository <code>Database</code>, Message ID <code>${property.OrderID}</code>, <strong>Skip Process Call for Duplicates</strong> selected, Local Integration Process <code>Process new order</code> (Topic 26).</li>
+      <li><strong>Duplicate router</strong> After it add a Router <code>Duplicate?</code>: route <code>Duplicate</code> Non-XML condition <code>${header.CamelDuplicateMessage} = 'true'</code>; default route <code>New</code> to <code>Build ACCEPTED</code>.</li>
+      <li><strong>Duplicate reply</strong> On <code>Duplicate</code> a Content Modifier <code>Build DUPLICATE</code> with the body of sample F (200 variant), then End.</li>
+      <li><strong>Status entry</strong> In the LIP after the mapping: Content Modifier <code>Status CORE</code> saves the mapped XML in property <code>WarehouseXml</code> and sets the body to <code>{"stage":"CORE","status":"QUEUED","dispatchNo":"${header.DispatchNo}","at":"${date:now:yyyy-MM-dd'T'HH:mm:ss'Z'}","attempts":1}</code>. Then <span class="path">Persistence → Data Store Operations → Write</span>: Data Store Name <code>ABC_DS_O2W_STATUS</code>, Visibility <strong>Global</strong>, Entry ID <code>${property.OrderID}-CORE</code>, Retention Threshold for Alerting 2 days, Expiration Period 90 days, Encrypt Stored Message on, <strong>Overwrite Existing Message</strong> selected. Then a Content Modifier restores the body <code>${property.WarehouseXml}</code>.</li>
+      <li><strong>Two queue writes</strong> Add Send <code>To WMS queue</code> with receiver <code>Q_WMS</code>, adapter <strong>JMS</strong>, Queue Name <code>{{QUEUE_WMS}}</code>, Expiration Period 30, Encrypt Stored Message on, Transfer Exchange Properties off. Add Send <code>To SFTP queue</code> with receiver <code>Q_SFTP</code>, Queue Name <code>{{QUEUE_SFTP}}</code>, same settings.</li>
+      <li><strong>Headers the dispatchers need</strong> Before the Sends make sure headers <code>SAP_ApplicationID</code>, <code>OrderID</code> (header copy of the property) and <code>DispatchNo</code> exist: JMS keeps headers, properties are not transferred.</li>
+      <li><strong>Transaction</strong> Select the main Integration Process and the LIP, Processing tab: <strong>Transaction Handling</strong> <code>Required for JMS</code> (labels may differ by release). Both queue writes now commit together or not at all.</li>
+      <li><strong>Deploy and test</strong> Deploy the core. The queues are created on deployment of the dispatchers or on first write (check Monitor).</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">Test and acceptance M5</span>Send order 104 twice. First call: 202 ACCEPTED with a dispatch number. Second call: 200 DUPLICATE, <code>ABC-DUP-001</code>, no new dispatch number consumed. <span class="path">Monitor → Manage Stores → Message Queues</span>: <code>ABC_O2W_WMS_OUT</code> and <code>ABC_O2W_SFTP_OUT</code> each hold exactly one message per accepted order (status Waiting, no consumer yet). <span class="path">Manage Stores → Data Stores</span>: <code>ABC_DS_O2W_STATUS</code> holds <code>4500000104-CORE</code>.</div>
+
+    <h3>M6: Dispatchers with retry, dead letter and alert</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  Q["JMS ABC_O2W_WMS_OUT"] --> P["Prepare: MaxRetries, keep payload"]
+  P --> J["Groovy BuildWarehouseJson"]
+  J --> K["Groovy SetApiKey"]
+  K --> H["Request Reply HTTP POST WMS"]
+  H --> S["Data Store write WMS DELIVERED"]
+  H -. "error" .-> X{"SAPJMSRetries at least MaxRetries?"}
+  X -->|"No"| E["Error End: retry later"]
+  X -->|"Yes"| D["Send to ABC_O2W_ERR"]
+  D --> A["ProcessDirect /abc/common/alert"]
+  A --> F["Status WMS FAILED, normal finish"]
+</pre>
+      <div class="diagram-caption">Figure 5: WMS dispatcher O2W-06. The SFTP dispatcher O2W-07 has the same skeleton with CSV, ZIP and SFTP in the middle.</div>
+    </div>
+    <ol class="steps">
+      <li><strong>Create O2W-06</strong> iFlow <code>ABC_JMS_to_WMS_O2W_OrderAPI</code>. Sender <code>Q_WMS</code>, adapter <strong>JMS</strong>: Queue Name <code>{{QUEUE_WMS}}</code>, Number of Concurrent Processes 1, Retry Interval <code>{{RETRY_INTERVAL}}</code>, Exponential Backoff on, Maximum Retry Interval <code>{{MAX_RETRY_INTERVAL}}</code>, Dead-Letter Queue on.</li>
+      <li><strong>Prepare</strong> Content Modifier: property <code>MaxRetries</code> = Constant <code>{{MAX_RETRIES}}</code>, <code>WarehouseXml</code> = <code>${in.body}</code>, <code>OrderID</code> = <code>${header.OrderID}</code>, <code>Stage</code> = <code>WMS</code>, <code>Env</code> = <code>{{ENV}}</code>.</li>
+      <li><strong>Build JSON</strong> Groovy <code>BuildWarehouseJson.groovy</code> (5.5) turns sample C into sample E.</li>
+      <li><strong>API key</strong> Groovy <code>SetApiKey.groovy</code> (5.5) reads Secure Parameter <code>ABC_WAREHOUSE_APIKEY</code> and sets header <code>X-API-Key</code>.</li>
+      <li><strong>Call the WMS</strong> Request Reply <code>Post to WMS</code>, receiver <code>WMS</code>, adapter <strong>HTTP</strong>: Address <code>{{WMS_API_URL}}</code>, Proxy Type <code>{{WMS_PROXY_TYPE}}</code>, Location ID <code>{{LOCATION_ID}}</code>, Method POST, Authentication None (the key is a header), Request Headers <code>X-API-Key|Content-Type|Idempotency-Key</code>, Throw Exception on Failure on, Timeout <code>{{WMS_TIMEOUT_MS}}</code>. Header <code>Idempotency-Key</code> = <code>${header.DispatchNo}</code> is set in Prepare: it lets the WMS ignore a POST it already accepted (see Chapter 9).</li>
+      <li><strong>Success status</strong> Content Modifier body <code>{"stage":"WMS","status":"DELIVERED","dispatchNo":"${header.DispatchNo}","at":"${date:now:yyyy-MM-dd'T'HH:mm:ss'Z'}","detail":"WMS reply ${header.CamelHttpResponseCode}","attempts":"${header.SAPJMSRetries}"}</code>, then Data Store Write <code>ABC_DS_O2W_STATUS</code>, Global, Entry ID <code>${property.OrderID}-WMS</code>, overwrite on. End.</li>
+      <li><strong>Exception Subprocess</strong> <code>Handle Dispatch Error</code>: Groovy <code>HandleDispatchError.groovy</code> (5.5) sets <code>GiveUp</code>, <code>ErrorText</code>, alert headers, attaches the error. Router <code>Give up?</code>: condition <code>${property.GiveUp} = 'true'</code>; default route to <strong>Error End</strong> (rollback, JMS redelivers).</li>
+      <li><strong>Give-up path</strong> Content Modifier body <code>${property.WarehouseXml}</code>, header <code>AbcErrorText</code> = <code>${property.ErrorText}</code>; Send to JMS <code>ABC_O2W_ERR</code> (Expiration 90, Encrypt on); Send (ProcessDirect) <code>/abc/common/alert</code> with the alert headers; Content Modifier and Data Store Write for <code>-WMS</code> with status <code>FAILED</code>; <strong>End</strong>. Ending normally commits: the original leaves the queue because a copy is in <code>ABC_O2W_ERR</code> and support has a mail.</li>
+      <li><strong>Create O2W-07</strong> Save As <code>ABC_JMS_to_SFTP_O2W_OrderFile</code> (or build anew): queue <code>{{QUEUE_SFTP}}</code>, <code>Stage</code> = <code>SFTP</code>. Replace JSON and API key steps by: XSLT Mapping <code>ABC_O2W_WarehouseCsv.xsl</code> (5.6), Groovy <code>ZipCsv.groovy</code> (5.5) which sets header <code>CamelFileName</code> to <code>ABC_WH_&lt;DispatchNo&gt;.zip</code>.</li>
+      <li><strong>SFTP receiver</strong> Replace Request Reply by Send <code>Write file</code>, adapter <strong>SFTP</strong>: Directory <code>{{SFTP_DIRECTORY}}</code>, File Name <code>${header.CamelFileName}</code>, Address <code>{{SFTP_ADDRESS}}</code>, Proxy Type On-Premise, Location ID <code>{{LOCATION_ID}}</code>, Authentication User Name/Password, Credential Name <code>{{SFTP_CREDENTIAL}}</code>, Handling for Existing Files <strong>Fail</strong> (a duplicate file name means something is wrong), Create Directories off.</li>
+      <li><strong>Configure and deploy</strong> Fill all parameters from 3.3 (DEV column), deploy both dispatchers, then watch the two queues empty.</li>
+      <li><strong>Break the WMS</strong> Load the WireMock "down" stub for 4500000108 (5.9) and send 108. Watch three MPLs (1 min, then 2 min apart).</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">Test and acceptance M6</span>Order 101: WireMock request journal (<code>GET http://localhost:8081/__admin/requests</code>) shows a POST with body sample E and header <code>X-API-Key: wms-lab-key-0001</code>; SFTPGo shows <code>/inbound/orders/ABC_WH_WH-2026-0000xx.zip</code> containing the CSV of sample D. Order 108: two Failed MPLs, a third Completed MPL on the give-up path, <code>ABC_O2W_ERR</code> holds 1 message, Mailpit shows "[CPI ALERT] ABC_JMS_to_WMS_O2W_OrderAPI", and the SFTP branch of 108 is DELIVERED (the two receivers are independent).</div>
+
+    <h3>M7: Status API and API Management</h3>
+    <ol class="steps">
+      <li><strong>Create O2W-08</strong> iFlow <code>ABC_APIM_to_CPI_O2W_OrderStatus</code>, HTTPS sender Address <code>{{STATUS_PATH}}</code>, User Role <code>ESBMessaging.send</code>. In <strong>Runtime Configuration</strong>, Allowed Header(s): <code>CamelHttpQuery</code> if the header arrives empty in your release (check SAP Help).</li>
+      <li><strong>Read the order ID</strong> Groovy first half of <code>BuildStatusResponse.groovy</code> (5.5) parses <code>orderId</code> from <code>CamelHttpQuery</code> and validates 10 digits (else 400).</li>
+      <li><strong>Three Gets</strong> Data Store <strong>Get</strong> x3 on <code>ABC_DS_O2W_STATUS</code>, Visibility Global, Entry IDs <code>${property.OrderID}-CORE</code>, <code>-WMS</code>, <code>-SFTP</code>, <strong>Throw Exception on Missing Entry</strong> cleared. After each Get a Content Modifier copies <code>${in.body}</code> into property <code>StCore</code>, <code>StWms</code>, <code>StSftp</code>.</li>
+      <li><strong>Build reply</strong> Groovy <code>BuildStatusResponse.groovy</code> combines them per the rules of 3.6 G and sets 200 or 404.</li>
+      <li><strong>Deploy and test directly</strong> <code>curl "$RT/http/abc/o2w/status?orderId=4500000101" -u "$CLIENT_ID:$CLIENT_SECRET"</code>.</li>
+      <li><strong>API provider</strong> In API Management (<a href="37-api-management.html">Topic 37</a>) create an API provider of type Cloud Integration (or plain Internet URL) for your runtime host, with OAuth client credentials from the <code>abc-iflow-client</code> service key.</li>
+      <li><strong>API proxy</strong> <span class="path">Develop → Create API</span>: Name <code>ABC_O2W_OrderStatus_API</code>, base path <code>/abc/o2w/v1/status</code>, target <code>/http/abc/o2w/status</code> on the provider.</li>
+      <li><strong>Policies</strong> PreFlow of the proxy endpoint: <strong>Verify API Key</strong> reading <code>request.header.APIKey</code>, <strong>Quota</strong> 1000 calls per day per application, <strong>Spike Arrest</strong> 10 per second, <strong>Assign Message</strong> removing the APIKey header before the target (policy XML in 5.11). Save, Deploy.</li>
+      <li><strong>Product and app</strong> Create product <code>ABC_O2W_CustomerService</code> containing the proxy, publish it; in the developer hub create application <code>ABC_O2W_CS_Tool</code> subscribed to it and copy the application key.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">Test and acceptance M7</span>Call the proxy without header: <code>401</code> (policy error from Verify API Key). With <code>APIKey: &lt;app key&gt;</code> for order 101: <code>200</code> with <code>overall DELIVERED</code>. For order 108: <code>overall FAILED</code>. For 4500000199: <code>404 UNKNOWN</code>. The CPI MPL for the proxied call shows the OAuth client of the API provider as the user.</div>
+
+    <h3>M8: Externalization review, transport to QA and runbook</h3>
+    <ol class="steps">
+      <li><strong>Hunt hard-coded values</strong> Open each iFlow, click every adapter and step; any host, path, folder, credential name or limit not in <code>{{...}}</code> is a defect. Compare with table 3.3.</li>
+      <li><strong>Version everything</strong> Save as version <code>1.0.0</code> on every artifact with comment <code>Capstone release 1</code>. Check the package <strong>Artifacts</strong> list: no artifact in Draft.</li>
+      <li><strong>Transport settings</strong> <span class="path">Settings → Transport</span>: Transport Mode <code>Transport Management Service</code> (requires the cTMS and Content Agent or direct destination setup of <a href="38-ctms-transport.html">Topic 38</a>).</li>
+      <li><strong>cTMS route</strong> In cTMS: nodes <code>ABC_DEV</code> (source, "Allow upload") and <code>ABC_QA</code> (target, content type Multi-Target Application, destination to the QA tenant), route <code>ABC_DEV_to_QA</code>.</li>
+      <li><strong>Transport the package</strong> Design, package <code>ABC_O2W_Order_to_Warehouse</code>, <strong>Transport</strong>, description <code>O2W capstone 1.0.0</code>. Then also transport <code>ABC_Order_Integration</code> if <code>ABC_VM_Codes</code> or <code>ABC_Common_Alert_Mail</code> changed.</li>
+      <li><strong>Import in QA</strong> cTMS, node <code>ABC_QA</code>, select the request, <strong>Import</strong>. Check the import log.</li>
+      <li><strong>Non-transported objects in QA</strong> Create in QA by hand (or by script via the OData API): security material of 3.4, known_hosts, number range <code>ABC_NR_O2W_DISPATCH</code> (use minimum 500000 in QA so numbers never collide with DEV), Cloud Connector mapping for the QA subaccount, APIM objects in the QA API Management.</li>
+      <li><strong>Configure in QA</strong> Fill the QA column of 3.3 in each iFlow, deploy in the order: alert service, script collection, value mapping, mapping, core, dispatchers, status API, channels.</li>
+      <li><strong>Smoke test QA</strong> Order 4500000101 through the QA endpoint; verify file, API call, status.</li>
+      <li><strong>Runbook</strong> Write the runbook of Chapter 7 (7.3) into your repository as <code>RUNBOOK.md</code> and the design (Chapter 3) as <code>TDD.md</code>.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">Test and acceptance M8</span>The QA happy path works without opening any iFlow in edit mode in QA. The only differences between DEV and QA are configured parameter values and security material contents. The runbook names an owner and an action for every alert type.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code: Scripts, Schemas, XSLT, Mocks &amp; Test Calls</h2>
+    <p>All scripts are written for the Groovy 4 script runtime; lines marked "Groovy 4" must be deleted on the 2.4 runtime (Topic 22). Test each one locally with the mock Message class of Topic 21 before uploading it to <code>ABC_O2W_Scripts</code>.</p>
+
+    <h3>5.1 Schemas</h3>
+    <div class="code"><div class="code-head"><span>XSD · ABC_O2W_SalesOrder.xsd</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns="http://abc-manufacturing.example.com/salesorder"
+           targetNamespace="http://abc-manufacturing.example.com/salesorder"
+           elementFormDefault="qualified"&gt;
+
+  &lt;xs:element name="SalesOrders"&gt;
+    &lt;xs:complexType&gt;
+      &lt;xs:sequence&gt;
+        &lt;xs:element name="SalesOrder" type="SalesOrderType" maxOccurs="1"/&gt;
+      &lt;/xs:sequence&gt;
+    &lt;/xs:complexType&gt;
+  &lt;/xs:element&gt;
+
+  &lt;xs:complexType name="SalesOrderType"&gt;
+    &lt;xs:sequence&gt;
+      &lt;xs:element name="OrderID"       type="OrderIdType"/&gt;
+      &lt;xs:element name="OrderDate"     type="xs:date"/&gt;
+      &lt;xs:element name="RequestedDate" type="xs:date"/&gt;
+      &lt;xs:element name="Customer"      type="NonEmpty10"/&gt;
+      &lt;xs:element name="CustomerName"  type="xs:string" minOccurs="0"/&gt;
+      &lt;xs:element name="CustomerPO"    type="xs:string" minOccurs="0"/&gt;
+      &lt;xs:element name="Country"       type="CountryType"/&gt;
+      &lt;xs:element name="Currency"      type="CurrencyType"/&gt;
+      &lt;xs:element name="NetValue"      type="AmountType"/&gt;
+      &lt;xs:element name="Source"        type="SourceType"/&gt;
+      &lt;xs:element name="ShipTo"        type="AddressType" minOccurs="0"/&gt;
+      &lt;xs:element name="Item"          type="ItemType" maxOccurs="999"/&gt;
+    &lt;/xs:sequence&gt;
+  &lt;/xs:complexType&gt;
+
+  &lt;xs:complexType name="AddressType"&gt;
+    &lt;xs:sequence&gt;
+      &lt;xs:element name="Name"       type="xs:string"/&gt;
+      &lt;xs:element name="Street"     type="xs:string"/&gt;
+      &lt;xs:element name="City"       type="xs:string"/&gt;
+      &lt;xs:element name="PostalCode" type="xs:string" minOccurs="0"/&gt;
+    &lt;/xs:sequence&gt;
+  &lt;/xs:complexType&gt;
+
+  &lt;xs:complexType name="ItemType"&gt;
+    &lt;xs:sequence&gt;
+      &lt;xs:element name="ItemNo"      type="xs:positiveInteger"/&gt;
+      &lt;xs:element name="Material"    type="NonEmpty40"/&gt;
+      &lt;xs:element name="Description" type="xs:string" minOccurs="0"/&gt;
+      &lt;xs:element name="Quantity"    type="QuantityType"/&gt;
+      &lt;xs:element name="Unit"        type="NonEmpty10"/&gt;
+      &lt;xs:element name="Price"       type="AmountType"/&gt;
+    &lt;/xs:sequence&gt;
+  &lt;/xs:complexType&gt;
+
+  &lt;xs:simpleType name="OrderIdType"&gt;
+    &lt;xs:restriction base="xs:string"&gt;&lt;xs:pattern value="[0-9]{10}"/&gt;&lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+  &lt;xs:simpleType name="CountryType"&gt;
+    &lt;xs:restriction base="xs:string"&gt;&lt;xs:pattern value="[A-Z]{2}"/&gt;&lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+  &lt;xs:simpleType name="CurrencyType"&gt;
+    &lt;xs:restriction base="xs:string"&gt;&lt;xs:pattern value="[A-Z]{3}"/&gt;&lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+  &lt;xs:simpleType name="QuantityType"&gt;
+    &lt;xs:restriction base="xs:decimal"&gt;
+      &lt;xs:minExclusive value="0"/&gt;&lt;xs:fractionDigits value="3"/&gt;
+    &lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+  &lt;xs:simpleType name="AmountType"&gt;
+    &lt;xs:restriction base="xs:decimal"&gt;
+      &lt;xs:minInclusive value="0"/&gt;&lt;xs:fractionDigits value="2"/&gt;
+    &lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+  &lt;xs:simpleType name="NonEmpty10"&gt;
+    &lt;xs:restriction base="xs:string"&gt;&lt;xs:minLength value="1"/&gt;&lt;xs:maxLength value="10"/&gt;&lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+  &lt;xs:simpleType name="NonEmpty40"&gt;
+    &lt;xs:restriction base="xs:string"&gt;&lt;xs:minLength value="1"/&gt;&lt;xs:maxLength value="40"/&gt;&lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+  &lt;xs:simpleType name="SourceType"&gt;
+    &lt;xs:restriction base="xs:string"&gt;
+      &lt;xs:enumeration value="EVENT"/&gt;&lt;xs:enumeration value="ODATA"/&gt;&lt;xs:enumeration value="IDOC"/&gt;
+    &lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+&lt;/xs:schema&gt;</code></pre></div>
+    <p>Key decisions: exactly one <code>SalesOrder</code> per message (the core is single-order by design), quantity strictly positive, amounts with at most 2 decimals, 10-digit order numbers, and a <code>Source</code> enumeration so the MPL shows which channel delivered the order.</p>
+
+    <div class="code"><div class="code-head"><span>XSD · ABC_O2W_WarehouseOrder.xsd (changes to Topic 16's ABC_WarehouseOrder.xsd)</span></div><pre><code>&lt;!-- Same namespace http://abc-manufacturing.example.com/warehouse, same root and Lines/Line.
+     HeaderType becomes: --&gt;
+&lt;xs:complexType name="HeaderType"&gt;
+  &lt;xs:sequence&gt;
+    &lt;xs:element name="WarehouseID"        type="xs:string"/&gt;
+    &lt;xs:element name="DispatchNo"         type="xs:string"/&gt;
+    &lt;xs:element name="ReferenceNo"        type="xs:string"/&gt;
+    &lt;xs:element name="CustomerPO"         type="xs:string" minOccurs="0"/&gt;
+    &lt;xs:element name="OrderType"          type="OrderTypeType"/&gt;
+    &lt;xs:element name="ConsigneeID"        type="xs:string"/&gt;
+    &lt;xs:element name="ConsigneeName"      type="xs:string" minOccurs="0"/&gt;
+    &lt;xs:element name="DestinationCountry" type="xs:string"/&gt;
+    &lt;xs:element name="RequestedDate"      type="xs:date"/&gt;
+    &lt;xs:element name="DeliveryAddress"    type="DeliveryAddressType" minOccurs="0"/&gt;
+    &lt;xs:element name="Contact"            type="ContactType" minOccurs="0"/&gt;
+    &lt;xs:element name="LineCount"          type="xs:positiveInteger"/&gt;
+    &lt;xs:element name="TotalQty"           type="xs:decimal"/&gt;
+  &lt;/xs:sequence&gt;
+&lt;/xs:complexType&gt;
+
+&lt;xs:complexType name="ContactType"&gt;
+  &lt;xs:sequence&gt;
+    &lt;xs:element name="Name"  type="xs:string"/&gt;
+    &lt;xs:element name="Phone" type="xs:string" minOccurs="0"/&gt;
+  &lt;/xs:sequence&gt;
+&lt;/xs:complexType&gt;
+&lt;!-- WarehouseOrders, WarehouseOrderType, DeliveryAddressType, LinesType, LineType,
+     OrderTypeType: unchanged from Topic 16 --&gt;</code></pre></div>
+
+    <h3>5.2 NormalizeS4Order.groovy (channel O2W-01 and O2W-02)</h3>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_O2W_Scripts/NormalizeS4Order.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonSlurper
+import groovy.xml.MarkupBuilder
+
+def Message processData(Message message) {
+    def evt = new JsonSlurper().parseText(message.getBody(String))
+    def d = evt.data ?: evt                       // accept an envelope or a bare order
+    def items = d.to_Item?.results ?: []
+    String source = message.getProperty("O2W_Source") ?: "EVENT"
+
+    def sw = new StringWriter()
+    def xml = new MarkupBuilder(sw)
+    xml.mkp.xmlDeclaration(version: "1.0", encoding: "UTF-8")
+    xml.SalesOrders(xmlns: "http://abc-manufacturing.example.com/salesorder") {
+        SalesOrder {
+            OrderID(d.SalesOrder ?: "")
+            OrderDate(d.SalesOrderDate ?: "")
+            RequestedDate(d.RequestedDeliveryDate ?: d.SalesOrderDate ?: "")
+            Customer(d.SoldToParty ?: "")
+            if (d.CustomerName) { CustomerName(d.CustomerName) }
+            if (d.PurchaseOrderByCustomer) { CustomerPO(d.PurchaseOrderByCustomer) }
+            Country(d.ShipToCountry ?: "")
+            Currency(d.TransactionCurrency ?: "")
+            NetValue(d.TotalNetAmount ?: "")
+            Source(source)
+            if (d.ShipToAddress) {
+                ShipTo {
+                    Name(d.ShipToAddress.Name ?: "")
+                    Street(d.ShipToAddress.Street ?: "")
+                    City(d.ShipToAddress.City ?: "")
+                    if (d.ShipToAddress.PostalCode) { PostalCode(d.ShipToAddress.PostalCode) }
+                }
+            }
+            items.each { i -&gt;
+                Item {
+                    ItemNo(i.SalesOrderItem ?: "")
+                    Material(i.Material ?: "")
+                    if (i.SalesOrderItemText) { Description(i.SalesOrderItemText) }
+                    Quantity(i.RequestedQuantity ?: "")
+                    Unit(i.RequestedQuantityUnit ?: "")
+                    Price(i.NetAmount ?: "")
+                }
+            }
+        }
+    }
+    message.setBody(sw.toString())
+    message.setHeader("Content-Type", "application/xml")
+    message.setHeader("SAP_ApplicationID", String.valueOf(d.SalesOrder ?: "unknown"))
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line(s)</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td>6 to 9</td><td>Parse JSON. <code>evt.data ?: evt</code> accepts both the CloudEvents envelope and a bare order (useful for the OData channel). <code>?.</code> and <code>?:</code> avoid NullPointerExceptions on missing nodes.</td></tr>
+        <tr><td>11 to 13</td><td>MarkupBuilder writes escaped XML (an <code>&amp;</code> in a customer name becomes <code>&amp;amp;</code> automatically). The default namespace attribute puts every element into the salesorder namespace.</td></tr>
+        <tr><td>16 to 24</td><td>Missing mandatory values become empty elements on purpose: the core's XSD then rejects the order with a clear message. The channel never decides validity; the core does.</td></tr>
+        <tr><td>25 to 43</td><td>Element order follows the XSD sequence exactly, otherwise validation fails even with correct data.</td></tr>
+        <tr><td>46 to 48</td><td><code>SAP_ApplicationID</code> makes the order number searchable in Monitor for the channel MPL too.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.3 ClassifyCoreError.groovy and SetHttpCodeFromReply.groovy</h3>
+    <p>Prerequisite: the core sets property <code>CoreStep</code> before each stage: <code>VALIDATE</code> in "Set keys", <code>ENRICH</code> in "Get dispatch seq", <code>MAP</code> at the end of CalcTotalsAndDispatchNo, <code>QUEUE</code> in "Status CORE". Scripts that detect a business error throw an exception whose text starts with the error code.</p>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_O2W_Scripts/ClassifyCoreError.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonOutput
+
+def Message processData(Message message) {
+    def ex = message.getProperty("CamelExceptionCaught")
+    String text = (ex?.getMessage() ?: ex?.getClass()?.getName() ?: "Unknown error")
+    String step = message.getProperty("CoreStep") ?: "VALIDATE"
+
+    String code, status, error
+    if (text.contains("ABC-VAL-002")) {
+        code = "ABC-VAL-002"; status = "REJECTED"; error = "Order total does not match the items"
+    } else if (text.contains("ABC-MAP-001") || step == "MAP") {
+        code = "ABC-MAP-001"; status = "REJECTED"; error = "Unknown code in value mapping"
+    } else if (step == "VALIDATE") {
+        code = "ABC-VAL-001"; status = "REJECTED"; error = "Order does not match the agreed schema"
+    } else if (step == "ENRICH") {
+        code = "ABC-ENR-001"; status = "ERROR"; error = "Customer lookup failed, please resend later"
+    } else {
+        code = "ABC-TEC-001"; status = "ERROR"; error = "Order could not be stored, please resend later"
+    }
+
+    // short, single-line, partner-safe detail (no class names, no stack trace)
+    String detail = text.replaceAll(/[\r\n\t]+/, " ")
+                        .replaceAll(/^[a-zA-Z0-9_.]+(Exception|Error):\s*/, "")
+                        .take(200)
+
+    def reply = [status   : status,
+                 orderId  : message.getProperty("OrderID") ?: "unknown",
+                 errorCode: code,
+                 error    : error,
+                 detail   : detail,
+                 messageId: message.getProperty("SAP_MessageProcessingLogID"),
+                 timestamp: new Date().format("yyyy-MM-dd'T'HH:mm:ss'Z'", TimeZone.getTimeZone("UTC"))]
+    message.setBody(JsonOutput.toJson(reply))
+    message.setHeader("Content-Type", "application/json")
+
+    def log = messageLogFactory.getMessageLog(message)
+    if (log != null) {
+        log.setStringProperty("O2W_ErrorCode", code)
+        if (ex != null) {
+            def sw = new StringWriter(); ex.printStackTrace(new PrintWriter(sw))
+            log.addAttachmentAsString("O2W_CoreError", sw.toString(), "text/plain")
+        }
+    }
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line(s)</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td>5 to 7</td><td><code>CamelExceptionCaught</code> is the caught Throwable (Topic 27). <code>CoreStep</code> tells where it happened, which is more reliable than parsing internal exception class names that change between releases.</td></tr>
+        <tr><td>10 to 20</td><td>Explicit codes from our own scripts win; otherwise the step decides. Only <code>ERROR</code> replies invite a resend.</td></tr>
+        <tr><td>23 to 25</td><td>Removes line breaks and a leading Java class name, trims to 200 characters. Validator messages usually contain the XSD rule (for example a <code>cvc-</code> code) that helps the sender; check the exact text in your tenant.</td></tr>
+        <tr><td>27 to 35</td><td><code>JsonOutput.toJson</code> escapes quotes in the detail text, which hand-built JSON in a Content Modifier would not.</td></tr>
+        <tr><td>38 to 44</td><td>Error code as custom MPL property (searchable) and the stack trace as attachment for support only.</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_O2W_Scripts/SetHttpCodeFromReply.groovy (channel iFlows)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonSlurper
+
+def Message processData(Message message) {
+    def reply = new JsonSlurper().parseText(message.getBody(String))
+    int code
+    switch (reply.status) {
+        case "ACCEPTED":  code = 202; break
+        case "DUPLICATE": code = 200; break
+        case "REJECTED":  code = (reply.errorCode == "ABC-VAL-001") ? 400 : 422; break
+        default:          code = 503
+    }
+    message.setHeader("CamelHttpResponseCode", code)
+    message.setHeader("Content-Type", "application/json")
+    return message
+}</code></pre></div>
+
+    <h3>5.4 ReadCustomer.groovy (two functions in one file)</h3>
+    <p>A Groovy Script step can call a function other than <code>processData</code> through its <strong>Script Function</strong> field (label may differ by release). Step "Customer key" calls <code>resolveCustomer</code>; step "Read contact" calls <code>processData</code>.</p>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_O2W_Scripts/ReadCustomer.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import com.sap.it.api.ITApiFactory
+import com.sap.it.api.mapping.ValueMappingApi
+import groovy.json.JsonSlurper
+
+// Step "Customer key": S/4 customer -&gt; Northwind CustomerID via ABC_VM_Codes
+def Message resolveCustomer(Message message) {
+    String s4 = message.getProperty("S4Customer")
+    def vm = ITApiFactory.getApi(ValueMappingApi.class, null)
+    String nw = vm.getMappedValue("S4D", "Customer", s4, "NW", "CustomerID")
+    if (!nw) {
+        throw new IllegalStateException("ABC-MAP-001: no customer master mapping for " + s4)
+    }
+    message.setProperty("NwCustomerID", nw)
+    return message
+}
+
+// Step "Read contact": parse the OData V2 JSON reply, then restore the order
+def Message processData(Message message) {
+    def json = new JsonSlurper().parseText(message.getBody(String))
+    def c = json.d ?: json                       // OData V2 JSON wraps the entity in "d"
+    message.setProperty("ContactName", c.ContactName ?: "")
+    message.setProperty("ContactPhone", c.Phone ?: "")
+    message.setBody(message.getProperty("OrderPayload"))
+    message.setHeader("Content-Type", "application/xml")
+    return message
+}</code></pre></div>
+    <p>Northwind reply for <code>Customers('ALFKI')?$format=json&amp;$select=CustomerID,ContactName,Phone</code>: <code>{"d":{"__metadata":{...},"CustomerID":"ALFKI","ContactName":"Maria Anders","Phone":"030-0074321"}}</code>.</p>
+
+    <h3>5.5 Scripts of the core, the dispatchers and the status API</h3>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_O2W_Scripts/CalcTotalsAndDispatchNo.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.xml.XmlSlurper              // Groovy 4; delete on the 2.4 runtime
+import java.math.RoundingMode
+
+def Message processData(Message message) {
+    def order = new XmlSlurper().parseText(message.getBody(String)).SalesOrder[0]
+    BigDecimal sum = 0.0, qty = 0.0
+    int lines = 0
+    order.Item.each { i -&gt;
+        sum += new BigDecimal(i.Price.text())
+        qty += new BigDecimal(i.Quantity.text())
+        lines++
+    }
+    BigDecimal header = new BigDecimal(order.NetValue.text())
+    if (sum.setScale(2, RoundingMode.HALF_UP).compareTo(header.setScale(2, RoundingMode.HALF_UP)) != 0) {
+        throw new IllegalArgumentException("ABC-VAL-002: header ${header} vs items ${sum}")
+    }
+    String seq  = message.getHeader("DispatchSeq", String)          // e.g. 000123 from the number range
+    String year = new Date().format("yyyy", TimeZone.getTimeZone("Asia/Kolkata"))
+    String dispatchNo = "WH-${year}-${seq}".toString()
+
+    message.setHeader("DispatchNo", dispatchNo)
+    message.setProperty("DispatchNo", dispatchNo)
+    message.setHeader("OrderID", order.OrderID.text())
+    message.setHeader("LineCount", String.valueOf(lines))
+    message.setHeader("TotalQty", qty.stripTrailingZeros().toPlainString())
+    message.setProperty("NetValue", header.toPlainString())
+    message.setProperty("CoreStep", "MAP")
+    return message
+}</code></pre></div>
+    <p>Why BigDecimal: <code>0.1 + 0.2</code> in double is <code>0.30000000000000004</code>; finance will reject such totals (Topic 22). <code>compareTo</code> ignores scale differences (<code>450.0</code> equals <code>450.00</code>), unlike <code>equals</code>. The year uses India time so an order at 00:30 IST on 1 January gets the new year.</p>
+
+    <div class="code"><div class="code-head"><span>Groovy · ABC_O2W_Scripts/BuildWarehouseJson.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.xml.XmlSlurper              // Groovy 4; delete on the 2.4 runtime
+import groovy.json.JsonOutput
+
+def Message processData(Message message) {
+    def wo = new XmlSlurper().parseText(message.getBody(String)).WarehouseOrder[0]
+    def h = wo.Header
+    def opt = { node -&gt; node.size() &gt; 0 &amp;&amp; node.text() ? node.text() : null }
+
+    def json = [
+        dispatchNo   : h.DispatchNo.text(),
+        orderRef     : h.ReferenceNo.text(),
+        customerPo   : opt(h.CustomerPO),
+        warehouseId  : h.WarehouseID.text(),
+        orderType    : h.OrderType.text(),
+        requestedDate: h.RequestedDate.text(),
+        consignee    : [
+            id     : h.ConsigneeID.text(),
+            name   : opt(h.ConsigneeName),
+            address: h.DeliveryAddress.size() == 0 ? null : [
+                name: h.DeliveryAddress.Name.text(), street: h.DeliveryAddress.Street.text(),
+                city: h.DeliveryAddress.City.text(), zip: opt(h.DeliveryAddress.Zip),
+                country: h.DestinationCountry.text()],
+            contact: h.Contact.size() == 0 ? null : [
+                name: h.Contact.Name.text(), phone: opt(h.Contact.Phone)]
+        ],
+        totals       : [lineCount: h.LineCount.text() as Integer,
+                        totalQty : new BigDecimal(h.TotalQty.text())],
+        lines        : wo.Lines.Line.collect { l -&gt;
+            [lineNo: l.LineNo.text() as Integer, sku: l.SKU.text(), text: opt(l.Text),
+             qty: new BigDecimal(l.Qty.text()), uom: l.UoM.text()]
+        }
+    ]
+    message.setBody(JsonOutput.prettyPrint(JsonOutput.toJson(json)))
+    message.setHeader("Content-Type", "application/json")
+    return message
+}</code></pre></div>
+    <p>Why Groovy instead of the XML to JSON converter: the converter cannot produce numbers (it writes <code>"2"</code> as a string unless configured per element, depending on release), cannot rename to camelCase and wraps single-line orders differently from multi-line orders (Topic 10). Optional values become JSON <code>null</code>; if the WMS rejects nulls, filter them with <code>findAll { k, v -&gt; v != null }</code>.</p>
+
+    <div class="code"><div class="code-head"><span>Groovy · ABC_O2W_Scripts/SetApiKey.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import com.sap.it.api.ITApiFactory
+import com.sap.it.api.securestore.SecureStoreService
+
+def Message processData(Message message) {
+    def store = ITApiFactory.getService(SecureStoreService.class, null)
+    def cred = store.getUserCredential("ABC_WAREHOUSE_APIKEY")     // Secure Parameter name
+    if (cred == null) {
+        throw new IllegalStateException("Secure parameter ABC_WAREHOUSE_APIKEY not deployed")
+    }
+    message.setHeader("X-API-Key", new String(cred.getPassword()))
+    message.setHeader("Idempotency-Key", message.getHeader("DispatchNo", String))
+    return message
+}</code></pre></div>
+    <p>Never log this header: trace stores headers, so switch trace off again after testing and never add the key to an MPL attachment (Topic 30).</p>
+
+    <div class="code"><div class="code-head"><span>Groovy · ABC_O2W_Scripts/ZipCsv.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+def Message processData(Message message) {
+    String csv = message.getBody(String)
+    String dn  = message.getHeader("DispatchNo", String)
+    def bos = new ByteArrayOutputStream()
+    def zos = new ZipOutputStream(bos)
+    try {
+        zos.putNextEntry(new ZipEntry("ABC_WH_" + dn + ".csv"))
+        zos.write(csv.getBytes("UTF-8"))
+        zos.closeEntry()
+    } finally {
+        zos.close()
+    }
+    message.setBody(bos.toByteArray())
+    message.setHeader("CamelFileName", "ABC_WH_" + dn + ".zip")
+    message.setHeader("Content-Type", "application/zip")
+    return message
+}</code></pre></div>
+    <p>The standard <strong>ZIP Compression</strong> step also works, but the entry name inside the archive is then chosen by the platform; the 3PL's import tool requires <code>ABC_WH_&lt;DispatchNo&gt;.csv</code>, so the script controls it (Topic 29, 5.2).</p>
+
+    <div class="code"><div class="code-head"><span>Groovy · ABC_O2W_Scripts/HandleDispatchError.groovy (both dispatchers)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    def raw = message.getHeader("SAPJMSRetries", String)
+    int retries = (raw != null &amp;&amp; raw.isInteger()) ? raw.toInteger() : 0
+    int max = String.valueOf(message.getProperty("MaxRetries") ?: "2").toInteger()
+    boolean giveUp = retries &gt;= max
+
+    def ex = message.getProperty("CamelExceptionCaught")
+    String text = (ex?.getMessage() ?: "Unknown error").replaceAll(/[\r\n\t]+/, " ").take(300)
+    String stage = message.getProperty("Stage") ?: "WMS"
+    String code  = stage == "WMS" ? "ABC-WMS-001" : "ABC-SFTP-001"
+    String iflow = stage == "WMS" ? "ABC_JMS_to_WMS_O2W_OrderAPI" : "ABC_JMS_to_SFTP_O2W_OrderFile"
+
+    message.setProperty("GiveUp", String.valueOf(giveUp))
+    message.setProperty("RetryCount", retries)
+    message.setProperty("ErrorText", code + ": " + text)
+
+    // headers expected by ABC_Common_Alert_Mail (/abc/common/alert)
+    message.setHeader("AlertInterface", iflow)
+    message.setHeader("AlertObject", "[" + (message.getProperty("Env") ?: "DEV") + "] Order "
+        + message.getProperty("OrderID") + " / " + message.getHeader("DispatchNo", String))
+    message.setHeader("AlertText", code + " after " + (retries + 1) + " deliveries, parked in ABC_O2W_ERR: " + text)
+    message.setHeader("AlertMplId", message.getProperty("SAP_MessageProcessingLogID"))
+
+    def log = messageLogFactory.getMessageLog(message)
+    if (log != null) {
+        log.setStringProperty("O2W_Retries", String.valueOf(retries))
+        if (ex != null) {
+            def sw = new StringWriter(); ex.printStackTrace(new PrintWriter(sw))
+            log.addAttachmentAsString("O2W_DispatchError_" + retries, sw.toString(), "text/plain")
+        }
+    }
+    return message
+}</code></pre></div>
+    <p>With <code>MAX_RETRIES</code> = 2 the message is delivered three times (original plus two retries). If <code>SAPJMSRetries</code> behaves differently in your tenant (for example starts at 1), adjust the parameter, not the code (Topic 27).</p>
+
+    <div class="code"><div class="code-head"><span>Groovy · ABC_O2W_Scripts/BuildStatusResponse.groovy (O2W-08)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
+// Step "Read order ID" (Script Function: readOrderId); a Router sends BadRequest=true to a 400 reply
+def Message readOrderId(Message message) {
+    String q = message.getHeader("CamelHttpQuery", String) ?: ""
+    def m = (q =~ /(?:^|&amp;)orderId=([0-9]{10})(?:&amp;|$)/)
+    boolean ok = m.find()
+    message.setProperty("BadRequest", String.valueOf(!ok))
+    message.setProperty("OrderID", ok ? m.group(1) : "invalid")
+    return message
+}
+
+// Step "Build reply": combine the three Data Store entries
+def Message processData(Message message) {
+    def parse = { Object s -&gt;
+        String t = s == null ? "" : s.toString().trim()
+        t.startsWith("{") ? new JsonSlurper().parseText(t) : null
+    }
+    def core = parse(message.getProperty("StCore"))
+    def wms  = parse(message.getProperty("StWms"))
+    def sftp = parse(message.getProperty("StSftp"))
+    def stages = [core, wms, sftp].findAll { it != null }
+
+    String overall
+    if (core == null)                                                  overall = "UNKNOWN"
+    else if (stages.any { it.status == "FAILED" })                    overall = "FAILED"
+    else if (wms?.status == "DELIVERED" &amp;&amp; sftp?.status == "DELIVERED") overall = "DELIVERED"
+    else                                                               overall = "IN_PROGRESS"
+
+    def reply = [orderId: message.getProperty("OrderID"), overall: overall,
+                 dispatchNo: core?.dispatchNo,
+                 stages: stages.collect { [stage: it.stage, status: it.status, at: it.at, detail: it.detail] }]
+    message.setBody(JsonOutput.prettyPrint(JsonOutput.toJson(reply)))
+    message.setHeader("Content-Type", "application/json")
+    message.setHeader("CamelHttpResponseCode", overall == "UNKNOWN" ? 404 : 200)
+    return message
+}</code></pre></div>
+
+    <h3>5.6 XSLT: CSV for the 3PL and IDoc normalization</h3>
+    <div class="code"><div class="code-head"><span>XSLT 2.0 · ABC_O2W_WarehouseCsv.xsl</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="2.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:w="http://abc-manufacturing.example.com/warehouse"
+    exclude-result-prefixes="xs w"&gt;
+  &lt;xsl:output method="text" encoding="UTF-8"/&gt;
+
+  &lt;!-- quote a value and double any embedded quote (RFC 4180 style) --&gt;
+  &lt;xsl:function name="w:q" as="xs:string"&gt;
+    &lt;xsl:param name="v"/&gt;
+    &lt;xsl:sequence select="concat('&amp;quot;', replace(string($v), '&amp;quot;', '&amp;quot;&amp;quot;'), '&amp;quot;')"/&gt;
+  &lt;/xsl:function&gt;
+
+  &lt;xsl:template match="/"&gt;
+    &lt;xsl:text&gt;"DispatchNo","OrderRef","WarehouseID","LineNo","SKU","Description","Qty","UoM","ConsigneeID","ConsigneeName","Street","City","Zip","Country","RequestedDate","ContactName","ContactPhone"&amp;#10;&lt;/xsl:text&gt;
+    &lt;xsl:for-each select="//w:WarehouseOrder"&gt;
+      &lt;xsl:variable name="h" select="w:Header"/&gt;
+      &lt;xsl:for-each select="w:Lines/w:Line"&gt;
+        &lt;xsl:value-of select="string-join((
+            w:q($h/w:DispatchNo), w:q($h/w:ReferenceNo), w:q($h/w:WarehouseID),
+            w:q(w:LineNo), w:q(w:SKU), w:q(w:Text), w:q(w:Qty), w:q(w:UoM),
+            w:q($h/w:ConsigneeID), w:q($h/w:ConsigneeName),
+            w:q($h/w:DeliveryAddress/w:Street), w:q($h/w:DeliveryAddress/w:City),
+            w:q($h/w:DeliveryAddress/w:Zip), w:q($h/w:DestinationCountry),
+            w:q($h/w:RequestedDate), w:q($h/w:Contact/w:Name), w:q($h/w:Contact/w:Phone)), ',')"/&gt;
+        &lt;xsl:text&gt;&amp;#10;&lt;/xsl:text&gt;
+      &lt;/xsl:for-each&gt;
+    &lt;/xsl:for-each&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <p>Test locally: <code>java -jar saxon-he-12.5.jar -s:warehouse-4500000101.xml -xsl:ABC_O2W_WarehouseCsv.xsl -o:out.csv</code> (use the jar name you downloaded) and compare with sample D. The address column <code>Plot 12, MIDC Bhosari</code> contains a comma: quoting every field is what keeps the CSV valid.</p>
+
+    <div class="code"><div class="code-head"><span>XSLT 2.0 · ABC_O2W_ORDERS05_to_SalesOrder.xsl (channel O2W-04)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns="http://abc-manufacturing.example.com/salesorder"&gt;
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+  &lt;xsl:function name="so:d" xmlns:so="http://abc-manufacturing.example.com/salesorder"&gt;
+    &lt;xsl:param name="yyyymmdd"/&gt;   &lt;!-- 20261204 to 2026-12-04 --&gt;
+    &lt;xsl:sequence select="concat(substring($yyyymmdd,1,4),'-',substring($yyyymmdd,5,2),'-',substring($yyyymmdd,7,2))"/&gt;
+  &lt;/xsl:function&gt;
+  &lt;xsl:template match="/" xmlns:so="http://abc-manufacturing.example.com/salesorder"&gt;
+    &lt;xsl:variable name="k" select="/ORDERS05/IDOC"/&gt;
+    &lt;xsl:variable name="we" select="$k/E1EDKA1[PARVW='WE']"/&gt;
+    &lt;SalesOrders&gt;&lt;SalesOrder&gt;
+      &lt;OrderID&gt;&lt;xsl:value-of select="$k/E1EDK01/BELNR"/&gt;&lt;/OrderID&gt;
+      &lt;OrderDate&gt;&lt;xsl:value-of select="so:d($k/E1EDK03[IDDAT='012']/DATUM)"/&gt;&lt;/OrderDate&gt;
+      &lt;RequestedDate&gt;&lt;xsl:value-of select="so:d($k/E1EDK03[IDDAT='002']/DATUM)"/&gt;&lt;/RequestedDate&gt;
+      &lt;Customer&gt;&lt;xsl:value-of select="$k/E1EDKA1[PARVW='AG']/PARTN"/&gt;&lt;/Customer&gt;
+      &lt;CustomerName&gt;&lt;xsl:value-of select="$k/E1EDKA1[PARVW='AG']/NAME1"/&gt;&lt;/CustomerName&gt;
+      &lt;CustomerPO&gt;&lt;xsl:value-of select="$k/E1EDK02[QUALF='001']/BELNR"/&gt;&lt;/CustomerPO&gt;
+      &lt;Country&gt;&lt;xsl:value-of select="$we/LAND1"/&gt;&lt;/Country&gt;
+      &lt;Currency&gt;&lt;xsl:value-of select="$k/E1EDK01/CURCY"/&gt;&lt;/Currency&gt;
+      &lt;NetValue&gt;&lt;xsl:value-of select="normalize-space($k/E1EDS01[SUMID='002']/SUMME)"/&gt;&lt;/NetValue&gt;
+      &lt;Source&gt;IDOC&lt;/Source&gt;
+      &lt;ShipTo&gt;
+        &lt;Name&gt;&lt;xsl:value-of select="$we/NAME1"/&gt;&lt;/Name&gt;&lt;Street&gt;&lt;xsl:value-of select="$we/STRAS"/&gt;&lt;/Street&gt;
+        &lt;City&gt;&lt;xsl:value-of select="$we/ORT01"/&gt;&lt;/City&gt;&lt;PostalCode&gt;&lt;xsl:value-of select="$we/PSTLZ"/&gt;&lt;/PostalCode&gt;
+      &lt;/ShipTo&gt;
+      &lt;xsl:for-each select="$k/E1EDP01"&gt;
+        &lt;Item&gt;
+          &lt;ItemNo&gt;&lt;xsl:value-of select="number(POSEX)"/&gt;&lt;/ItemNo&gt;
+          &lt;Material&gt;&lt;xsl:value-of select="E1EDP19[QUALF='002']/IDTNR"/&gt;&lt;/Material&gt;
+          &lt;Description&gt;&lt;xsl:value-of select="E1EDP19[QUALF='002']/KTEXT"/&gt;&lt;/Description&gt;
+          &lt;Quantity&gt;&lt;xsl:value-of select="normalize-space(MENGE)"/&gt;&lt;/Quantity&gt;
+          &lt;Unit&gt;&lt;xsl:value-of select="MENEE"/&gt;&lt;/Unit&gt;
+          &lt;Price&gt;&lt;xsl:value-of select="normalize-space(NETWR)"/&gt;&lt;/Price&gt;
+        &lt;/Item&gt;
+      &lt;/xsl:for-each&gt;
+    &lt;/SalesOrder&gt;&lt;/SalesOrders&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <p>Which qualifiers carry which value (IDDAT 002 and 012, QUALF 001 and 002, SUMID 002) depends on the S/4 output and partner profile configuration; confirm with a real IDoc from WE02 or check SAP's segment documentation (<a href="33-rfc-idoc-adapters.html">Topic 33</a>). <code>MENEE</code> often carries ISO units (PCE, KGM): add value mapping rows with source identifier <code>UnitISO</code> if so.</p>
+
+    <h3>5.7 Mapping custom functions (inside the message mapping)</h3>
+    <div class="code"><div class="code-head"><span>Groovy · mapping script O2W_MappingContext.groovy</span></div><pre><code>import com.sap.it.api.mapping.*
+
+def String getHeader(String name, MappingContext context) {
+    def v = context.getHeader(name)
+    return v == null ? "" : v.toString()
+}
+
+def String getProperty(String name, MappingContext context) {
+    def v = context.getProperty(name)
+    return v == null ? "" : v.toString()
+}</code></pre></div>
+    <p>In the mapping, feed a <strong>Constant</strong> with the header or property name (for example <code>DispatchNo</code>) into the function. An empty string for a mandatory target means the script ran before the header was set: check the step order.</p>
+
+    <h3>5.8 Value mapping rows added to ABC_VM_Codes</h3>
+    <div class="code"><div class="code-head"><span>CSV · abc_vm_codes_o2w.csv (import file; export once first to confirm your release's column layout)</span></div><pre><code>Source Agency,Source Identifier,Source Value,Target Agency,Target Identifier,Target Value
+S4D,Country,IN,WMS,CountryISO3,IND
+S4D,Country,NZ,WMS,CountryISO3,NZL
+S4D,Country,US,WMS,CountryISO3,USA
+S4D,Country,DE,WMS,CountryISO3,DEU
+S4D,Unit,ST,WMS,UoM,EA
+S4D,Unit,KG,WMS,UoM,KGM
+S4D,Unit,KAR,WMS,UoM,CT
+S4D,Unit,M,WMS,UoM,MTR
+S4D,Unit,EA,WMS,UoM,EA
+S4D,Customer,500000,NW,CustomerID,ALFKI
+S4D,Customer,500001,NW,CustomerID,BONAP
+S4D,Customer,500002,NW,CustomerID,GREAL</code></pre></div>
+    <p>The first eight rows already exist from Topic 17. Unit <code>PAL</code> (pallet) is deliberately missing: order 4500000106 uses it to prove the <code>ABC-MAP-001</code> path.</p>
+
+    <h3>5.9 WireMock stubs for the WMS API</h3>
+    <div class="code"><div class="code-head"><span>JSON · wiremock/mappings/wms.json</span></div><pre><code>{
+  "mappings": [
+    {
+      "id": "8a1f0c2e-0108-4d00-9000-000000000108",
+      "priority": 1,
+      "request": { "method": "POST", "urlPath": "/wms/api/v1/orders",
+        "bodyPatterns": [ { "matchesJsonPath": "$[?(@.orderRef == '4500000108')]" } ] },
+      "response": { "status": 503, "headers": { "Retry-After": "300" },
+        "jsonBody": { "error": "WMS maintenance window" } }
+    },
+    {
+      "scenarioName": "wms-109", "requiredScenarioState": "Started", "newScenarioState": "second",
+      "priority": 1,
+      "request": { "method": "POST", "urlPath": "/wms/api/v1/orders",
+        "bodyPatterns": [ { "matchesJsonPath": "$[?(@.orderRef == '4500000109')]" } ] },
+      "response": { "status": 503, "jsonBody": { "error": "WMS busy" } }
+    },
+    {
+      "scenarioName": "wms-109", "requiredScenarioState": "second", "newScenarioState": "recovered",
+      "priority": 1,
+      "request": { "method": "POST", "urlPath": "/wms/api/v1/orders",
+        "bodyPatterns": [ { "matchesJsonPath": "$[?(@.orderRef == '4500000109')]" } ] },
+      "response": { "status": 504, "fixedDelayMilliseconds": 35000 }
+    },
+    {
+      "priority": 5,
+      "request": { "method": "POST", "urlPath": "/wms/api/v1/orders",
+        "headers": { "X-API-Key": { "equalTo": "wms-lab-key-0001" } } },
+      "response": { "status": 201, "headers": { "Content-Type": "application/json" },
+        "body": "{\"accepted\": true, \"wmsOrderId\": \"WMS-{{jsonPath request.body '$.orderRef'}}\", \"dispatchNo\": \"{{jsonPath request.body '$.dispatchNo'}}\"}" }
+    },
+    {
+      "priority": 10,
+      "request": { "method": "POST", "urlPath": "/wms/api/v1/orders" },
+      "response": { "status": 401, "jsonBody": { "error": "missing or wrong API key" } }
+    }
+  ]
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Stub</th><th>Simulates</th><th>Used by order</th></tr></thead>
+      <tbody>
+        <tr><td>Priority 1, id ...0108</td><td>WMS down for this order (maintenance)</td><td>4500000108, until you delete the stub</td></tr>
+        <tr><td>Scenario wms-109</td><td>503, then a timeout longer than the 30 s adapter timeout, then (state recovered) the normal 201 stub matches</td><td>4500000109</td></tr>
+        <tr><td>Priority 5</td><td>Normal acceptance, echoes IDs with response templating</td><td>all others</td></tr>
+        <tr><td>Priority 10</td><td>Wrong or missing key</td><td>Negative test T12</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.10 Test calls: curl and Bruno</h3>
+    <div class="code"><div class="code-head"><span>Bash · tests.sh (Git Bash, Linux or macOS)</span></div><pre><code>RT='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com'   # from Manage Integration Content
+CLIENT_ID='&lt;clientid of abc-iflow-client&gt;'; CLIENT_SECRET='&lt;clientsecret&gt;'
+APIM='https://&lt;apim-host&gt;'; APPKEY='&lt;application key of ABC_O2W_CS_Tool&gt;'
+
+post() {  # post one order event file
+  curl -s -i -X POST "$RT/http/abc/o2w/orders" -u "$CLIENT_ID:$CLIENT_SECRET" \
+       -H "Content-Type: application/json" --data-binary @"$1"
+}
+post s4-event-4500000101.json          # expect 202 ACCEPTED
+post s4-event-4500000104.json          # expect 202
+post s4-event-4500000104.json          # expect 200 DUPLICATE
+post s4-event-4500000105.json          # expect 400 ABC-VAL-001
+
+# status directly and through API Management
+curl -s "$RT/http/abc/o2w/status?orderId=4500000101" -u "$CLIENT_ID:$CLIENT_SECRET"
+curl -s -i "$APIM/abc/o2w/v1/status?orderId=4500000101"                       # expect 401
+curl -s -i "$APIM/abc/o2w/v1/status?orderId=4500000101" -H "APIKey: $APPKEY"  # expect 200
+
+# WireMock helpers (laptop)
+curl -s http://localhost:8081/__admin/requests | head -c 2000                 # request journal
+curl -s -X POST http://localhost:8081/__admin/scenarios/reset                  # restart wms-109
+curl -s -X DELETE http://localhost:8081/__admin/mappings/8a1f0c2e-0108-4d00-9000-000000000108   # "repair" 108</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bruno · abc-o2w/Post order 101.bru</span></div><pre><code>meta {
+  name: Post order 101
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{rt}}/http/abc/o2w/orders
+  body: json
+  auth: basic
+}
+
+auth:basic {
+  username: {{clientId}}
+  password: {{clientSecret}}
+}
+
+body:json {
+  { "data": { "SalesOrder": "4500000101", "...": "paste sample A here" } }
+}
+
+tests {
+  test("accepted", function() { expect(res.getStatus()).to.equal(202); });
+}</code></pre></div>
+    <p>Keep <code>rt</code>, <code>clientId</code> and <code>clientSecret</code> in a Bruno environment file that is listed in <code>.gitignore</code>; never commit secrets.</p>
+
+    <h3>5.11 API Management policies (proxy endpoint PreFlow)</h3>
+    <div class="code"><div class="code-head"><span>XML · policies of ABC_O2W_OrderStatus_API (templates generated by the editor may differ slightly by release)</span></div><pre><code>&lt;!-- Verify-API-Key --&gt;
+&lt;VerifyAPIKey async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+  &lt;APIKey ref="request.header.APIKey"/&gt;
+&lt;/VerifyAPIKey&gt;
+
+&lt;!-- Quota-per-app: 1000 calls per day per application --&gt;
+&lt;Quota async="false" continueOnError="false" enabled="true" type="calendar" xmlns="http://www.sap.com/apimgmt"&gt;
+  &lt;Identifier ref="verifyapikey.Verify-API-Key.client_id"/&gt;
+  &lt;Allow count="1000"/&gt;
+  &lt;Interval&gt;1&lt;/Interval&gt;
+  &lt;TimeUnit&gt;day&lt;/TimeUnit&gt;
+  &lt;StartTime&gt;2026-01-01 00:00:00&lt;/StartTime&gt;
+  &lt;Distributed&gt;true&lt;/Distributed&gt;
+  &lt;Synchronous&gt;true&lt;/Synchronous&gt;
+&lt;/Quota&gt;
+
+&lt;!-- Spike-Arrest --&gt;
+&lt;SpikeArrest async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+  &lt;Rate&gt;10ps&lt;/Rate&gt;
+&lt;/SpikeArrest&gt;
+
+&lt;!-- Remove-Key: the back end never sees the consumer's key --&gt;
+&lt;AssignMessage async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+  &lt;Remove&gt;&lt;Headers&gt;&lt;Header name="APIKey"/&gt;&lt;/Headers&gt;&lt;/Remove&gt;
+  &lt;IgnoreUnresolvedVariables&gt;false&lt;/IgnoreUnresolvedVariables&gt;
+  &lt;AssignTo createNew="false" type="request"/&gt;
+&lt;/AssignMessage&gt;</code></pre></div>
+    <p>The variable prefix in <code>Identifier ref</code> uses the Verify API Key policy's name; if you name the policy differently, change it. Fallback without API Management: a Groovy check comparing header <code>APIKey</code> with Secure Parameter <code>ABC_O2W_STATUS_APIKEY</code> in O2W-08, returning 401 on mismatch (lab only).</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Run the End-to-End Scenario (Orders 4500000101 to 4500000110)</h2>
+    <p>Run this as a rehearsed demo: same order, same expected result every time. Create the ten event files from sample A by changing only the fields named in the table. Reset first: number range current value back to 0 (lab only), WireMock scenarios reset, SFTPGo folder emptied, Mailpit inbox cleared.</p>
+    <table>
+      <thead><tr><th>Order</th><th>Case</th><th>Change to sample A</th><th>Expected reply</th><th>Expected downstream result</th></tr></thead>
+      <tbody>
+        <tr><td>4500000101</td><td>Happy path, IN</td><td>none</td><td>202 ACCEPTED, WH-2026-000001</td><td>WMS 201, ZIP on SFTP, status DELIVERED</td></tr>
+        <tr><td>4500000102</td><td>Happy path, NZ, KG</td><td>Country NZ, one item RAW001 150 KG, net 12750.00</td><td>202</td><td>Country NZL, UoM KGM in JSON and CSV</td></tr>
+        <tr><td>4500000103</td><td>Happy path, US, 3 lines, customer 500001</td><td>three items, SoldToParty 500001</td><td>202</td><td>LineCount 3, contact from Northwind BONAP</td></tr>
+        <tr><td>4500000104</td><td>Duplicate</td><td>send the same file twice</td><td>1st 202, 2nd 200 DUPLICATE ABC-DUP-001</td><td>One JSON at WMS, one ZIP, number range advanced once</td></tr>
+        <tr><td>4500000105</td><td>Invalid schema</td><td>item 10 RequestedQuantity "0", unit removed</td><td>400 ABC-VAL-001</td><td>Nothing queued, no number consumed, idempotency ID not stored</td></tr>
+        <tr><td>4500000106</td><td>Unknown unit</td><td>unit PAL</td><td>422 ABC-MAP-001</td><td>Nothing queued; after adding the PAL row and redeploying ABC_VM_Codes a resend gives 202</td></tr>
+        <tr><td>4500000107</td><td>Wrong total</td><td>TotalNetAmount 9999.00, one item 450.00</td><td>422 ABC-VAL-002</td><td>Nothing queued; gap in the number range (normal)</td></tr>
+        <tr><td>4500000108</td><td>WMS down</td><td>none (WireMock 503 stub)</td><td>202</td><td>3 WMS deliveries, then ABC_O2W_ERR plus alert mail; SFTP branch DELIVERED; status FAILED</td></tr>
+        <tr><td>4500000109</td><td>Transient outage, self-healing</td><td>none (scenario wms-109)</td><td>202</td><td>Delivery 1: 503, delivery 2: timeout, delivery 3: 201; no alert; status DELIVERED with attempts 2</td></tr>
+        <tr><td>4500000110</td><td>SFTP down, then recovery</td><td>stop SFTPGo before sending: <code>docker compose stop sftpgo</code></td><td>202</td><td>WMS DELIVERED, SFTP retrying; start SFTPGo within the retry window: file arrives, status DELIVERED</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Recovery of order 4500000108 (dead letter replay)</h3>
+    <ol class="steps">
+      <li><strong>Read the alert</strong> Mailpit shows interface, order, dispatch number and MPL ID. Open the MPL in Monitor, read attachment <code>O2W_DispatchError_2</code>: HTTP 503 "WMS maintenance window".</li>
+      <li><strong>Fix the cause</strong> Here: delete the 503 stub (last curl in 5.10). In real life: confirm with the 3PL that the WMS is back.</li>
+      <li><strong>Move the message back</strong> <span class="path">Monitor → Manage Stores → Message Queues</span>, select <code>ABC_O2W_ERR</code>, select the message, use the move function to queue <code>ABC_O2W_WMS_OUT</code> (available actions and labels may differ by release; check SAP Help "Managing Message Queues"). If your release cannot move single messages, deploy a small replay iFlow (JMS sender on <code>ABC_O2W_ERR</code>, JMS receiver to <code>ABC_O2W_WMS_OUT</code>) for the duration of the replay only.</li>
+      <li><strong>Verify</strong> A new Completed MPL of O2W-06 with Application ID 4500000108; WireMock journal shows the POST with <code>Idempotency-Key: WH-2026-0000xx</code> (same number as before: replay never creates a new dispatch number); status API overall <code>DELIVERED</code>.</li>
+    </ol>
+    <div class="callout warn"><span class="c-title">Why a replay never goes back through the core</span>Resending 4500000108 from S/4 would be answered DUPLICATE by the idempotency check, and nothing would reach the WMS. Recovery after the core has accepted an order is always a replay of the queued warehouse message, which carries the original dispatch number. Teach this to support: "resend from S/4" is the wrong reflex here.</div>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant D as WMS dispatcher
+  participant W as WMS API
+  participant E as ABC_O2W_ERR
+  participant A as Alert service
+  participant S as Support
+  D->>W: Delivery 1 POST order 108
+  W-->>D: 503
+  D->>W: Delivery 2 after about 1 min
+  W-->>D: 503
+  D->>W: Delivery 3 after about 2 min
+  W-->>D: 503
+  D->>E: Park original warehouse XML
+  D->>A: AlertInterface, AlertObject, AlertText, AlertMplId
+  A->>S: Mail CPI ALERT
+  S->>E: Move message to ABC_O2W_WMS_OUT after the fix
+  E->>D: Redelivered, POST succeeds with same Idempotency-Key
+</pre>
+      <div class="diagram-caption">Figure 6: Timeline of order 4500000108 from failure to recovery.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Test Plan, Monitoring &amp; Runbook</h2>
+    <h3>7.1 Test plan matrix</h3>
+    <table>
+      <thead><tr><th>ID</th><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>T01</td><td>Happy path end to end</td><td>101</td><td>202; JSON at WMS; ZIP on SFTP</td><td>curl reply, WireMock journal, WinSCP, status API</td></tr>
+        <tr><td>T02</td><td>Code conversion</td><td>102</td><td>NZL, KGM</td><td>Trace after mapping, CSV columns</td></tr>
+        <tr><td>T03</td><td>Multi-line and other customer</td><td>103</td><td>LineCount 3, BONAP contact</td><td>JSON totals</td></tr>
+        <tr><td>T04</td><td>Duplicate</td><td>104 twice</td><td>200 DUPLICATE; queues +1 only once</td><td>Message Queues counts, WireMock journal count</td></tr>
+        <tr><td>T05</td><td>Schema error</td><td>105</td><td>400 ABC-VAL-001</td><td>Reply, MPL custom property O2W_ErrorCode</td></tr>
+        <tr><td>T06</td><td>Value mapping gap and fix</td><td>106 before and after the PAL row</td><td>422 then 202</td><td>Reply; proves failed LIP does not store the ID</td></tr>
+        <tr><td>T07</td><td>Total mismatch</td><td>107</td><td>422 ABC-VAL-002</td><td>Reply detail</td></tr>
+        <tr><td>T08</td><td>Permanent WMS outage</td><td>108</td><td>Dead letter, one alert</td><td>ABC_O2W_ERR count, Mailpit</td></tr>
+        <tr><td>T09</td><td>Transient outage</td><td>109</td><td>Delivered on 3rd delivery, no alert</td><td>Three MPLs, last Completed</td></tr>
+        <tr><td>T10</td><td>SFTP outage and recovery</td><td>110</td><td>Independent branches</td><td>Status shows WMS DELIVERED, SFTP pending, then DELIVERED</td></tr>
+        <tr><td>T11</td><td>Replay from dead letter</td><td>108 after the fix</td><td>Delivered with original dispatch number</td><td>WireMock journal header Idempotency-Key</td></tr>
+        <tr><td>T12</td><td>Wrong API key</td><td>Change ABC_WAREHOUSE_APIKEY to a wrong value</td><td>401 from WMS, retried, then dead letter</td><td>Shows a permanent error being retried: see Chapter 9 improvement</td></tr>
+        <tr><td>T13</td><td>Status API security</td><td>No key, wrong key, valid key</td><td>401, 401, 200</td><td>curl through APIM</td></tr>
+        <tr><td>T14</td><td>Unknown order status</td><td>4500000199</td><td>404 UNKNOWN</td><td>curl</td></tr>
+        <tr><td>T15</td><td>Core not deployed</td><td>Undeploy core, send 101</td><td>503 ABC-TEC-001 from the channel</td><td>Reply; redeploy afterwards</td></tr>
+        <tr><td>T16</td><td>QA smoke test after transport</td><td>101 in QA</td><td>Same as T01</td><td>M8 acceptance</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.2 Monitoring: what to watch and where</h3>
+    <table>
+      <thead><tr><th>Signal</th><th>Where</th><th>Normal</th><th>Act when</th></tr></thead>
+      <tbody>
+        <tr><td>Failed MPLs per O2W iFlow</td><td>Monitor Message Processing, filter by package artifacts, last 24 h</td><td>Dispatcher retries only during WMS windows</td><td>Any Failed core MPL; dispatcher failures outside Sunday window</td></tr>
+        <tr><td>Queue depth</td><td>Manage Stores, Message Queues</td><td>WMS_OUT and SFTP_OUT near 0</td><td>Above 50 or oldest message older than 30 min</td></tr>
+        <tr><td>Dead letter</td><td><code>ABC_O2W_ERR</code></td><td>0</td><td>Any entry: follow runbook R2</td></tr>
+        <tr><td>JMS storage use</td><td>Message Queues overview</td><td>Well below the limit</td><td>Above 70 percent: tenant-wide risk (Topic 27)</td></tr>
+        <tr><td>Certificates, keys, passwords</td><td>Security Material, Keystore expiry</td><td>More than 30 days left</td><td>30 days before expiry</td></tr>
+        <tr><td>Business KPI</td><td>Status store or MPL count of ACCEPTED vs S/4 order count</td><td>Equal per day</td><td>Difference: orders lost before CPI (check S/4 output, Event Mesh queue)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.3 Runbook (copy into RUNBOOK.md)</h3>
+    <table>
+      <thead><tr><th>ID</th><th>Situation</th><th>Diagnosis</th><th>Action</th><th>Escalate to</th></tr></thead>
+      <tbody>
+        <tr><td>R1</td><td>Daily check (09:00 IST)</td><td>Failed MPLs, queue depth, ERR queue, alerts of the night</td><td>Record in the ops log; nothing open older than 1 business day</td><td>Integration lead</td></tr>
+        <tr><td>R2</td><td>Alert ABC-WMS-001</td><td>MPL attachment: HTTP code. 5xx or timeout: WMS side. 401/403: key. 400: payload</td><td>5xx: confirm WMS up, move from ERR to WMS_OUT. 401: check key with 3PL, update Secure Parameter, then move. 400: open defect, do not replay blindly</td><td>3PL IT hotline</td></tr>
+        <tr><td>R3</td><td>Alert ABC-SFTP-001</td><td>Connectivity test SSH to the 3PL host</td><td>Host key changed: update known_hosts after verifying the new key with the 3PL out of band; password expired: update credential; then move from ERR to SFTP_OUT</td><td>3PL IT, Basis (Cloud Connector)</td></tr>
+        <tr><td>R4</td><td>Customer service: "order not at warehouse"</td><td>Status API for the order</td><td>UNKNOWN: check S/4 output and channel MPLs; REJECTED: tell the business owner the error code; FAILED: R2/R3</td><td>Business owner order management</td></tr>
+        <tr><td>R5</td><td>Many 422 ABC-MAP-001</td><td>New unit or customer in S/4</td><td>Master data team adds value mapping rows via change request; deploy; ask S/4 to resend</td><td>Master data team</td></tr>
+        <tr><td>R6</td><td>Queues growing, no errors</td><td>Dispatcher stopped or undeployed</td><td>Manage Integration Content: status Started? Redeploy</td><td>Integration lead</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Troubleshooting</h2>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody>
+        <tr><td>Every order 400 ABC-VAL-001 although the data looks right</td><td>Reply detail, core MPL</td><td>Element order in NormalizeS4Order differs from the XSD sequence, or namespace missing</td><td>Validate the channel output locally with <code>xmllint --noout --schema ABC_O2W_SalesOrder.xsd</code></td><td>Unit test the script with sample A in Git</td></tr>
+        <tr><td>Every order 503 ABC-ENR-001</td><td>Reply, core MPL error in "Get customer contact"</td><td>Northwind unreachable, <code>CamelHttpQuery</code> missing, or Content-Type of the order sent with the GET</td><td>Test the URL in a browser; check the Content Modifier before the call</td><td>json-server variation as offline fallback</td></tr>
+        <tr><td>DispatchNo or Contact empty in the warehouse XML</td><td>Trace after mapping</td><td>Custom function reads a header that is set later, or a property name typo (case-sensitive)</td><td>Fix the step order or the constant name in the mapping</td><td>Map simulation with test headers and properties</td></tr>
+        <tr><td>Second send of an order is processed again</td><td>Two JSONs at WMS</td><td>Message ID expression of the Idempotent Process Call empty or wrong (for example a header that does not exist)</td><td>Use <code>${property.OrderID}</code>; check trace before the call</td><td>Test T04 in every regression</td></tr>
+        <tr><td>Queues fill but dispatcher never runs</td><td>Message Queues, no MPLs</td><td>Queue name differs by case or a space between core receiver and dispatcher sender; or dispatcher not deployed</td><td>Compare configured values of <code>QUEUE_WMS</code> in both iFlows</td><td>Externalize queue names with the same parameter key</td></tr>
+        <tr><td>SFTP: host key verification failed</td><td>Dispatcher MPL, SSH connectivity test</td><td>known_hosts entry missing or for another host name than the virtual host</td><td>Rebuild known_hosts with the virtual host name, upload merged file</td><td>Document the 3PL key fingerprints</td></tr>
+        <tr><td>WMS 401 on every call</td><td>WireMock journal: no X-API-Key</td><td>Header not in the HTTP receiver's Request Headers allow list, or secure parameter not deployed</td><td>Add <code>X-API-Key</code> to Request Headers; deploy the parameter</td><td>Header allow list in the design review checklist</td></tr>
+        <tr><td>Status API always UNKNOWN</td><td>404 reply</td><td>Data Store visibility differs (Integration Flow vs Global) between write and get</td><td>Use Global everywhere</td><td>Name and visibility in the spec (3.2)</td></tr>
+      </tbody>
+    </table>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Order not at warehouse"] --> B{"Status API result?"}
+  B -->|"UNKNOWN"| C["Check channel MPLs and S/4 output"]
+  B -->|"REJECTED"| D["Read errorCode, fix data or master data"]
+  B -->|"IN_PROGRESS"| E{"Queue depth growing?"}
+  E -->|"Yes"| F["Dispatcher deployed and Started?"]
+  E -->|"No"| G["Retries running: check MPL attachment"]
+  B -->|"FAILED"| H["Message in ABC_O2W_ERR: runbook R2 or R3"]
+</pre>
+      <div class="diagram-caption">Figure 7: Troubleshooting decision tree, starting from the customer's question.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>Hardening It for Production: The 5-Year View</h2>
+    <h3>9.1 Non-functional requirements and sizing</h3>
+    <table>
+      <thead><tr><th>NFR</th><th>Target</th><th>How the design meets it / what to add</th></tr></thead>
+      <tbody>
+        <tr><td>Volume</td><td>2,000 orders per day, peak 400 per hour at month end</td><td>About 3 messages per order (channel, core, 2 dispatchers plus status): roughly 10,000 MPLs per day. Check this against the tenant's message entitlement and keep log level Info.</td></tr>
+        <tr><td>Latency</td><td>95 percent at WMS within 5 minutes</td><td>JMS consumers 1 to 2; measure core duration (target under 3 s with Northwind replaced by the S/4 business partner API)</td></tr>
+        <tr><td>Ordering</td><td>Not required between orders</td><td>If changes to the same order follow (stretch goal), use one consumer or a sequence check by order</td></tr>
+        <tr><td>Availability</td><td>Survive a 24 h WMS outage</td><td>Queue expiration 30 days, ERR 90 days; at 400 orders per hour and about 5 KB each, 24 h is about 50 MB: well inside JMS storage</td></tr>
+        <tr><td>Data protection</td><td>Personal data of consignee contacts</td><td>Encrypt stored messages, trace only on request, Data Store retention 90 days, no payload in alert mails</td></tr>
+        <tr><td>Auditability</td><td>Prove what was sent</td><td>Status store, MPL custom properties, optionally a Persist step of the final JSON with short retention (Topic 25)</td></tr>
+      </tbody>
+    </table>
+    <h3>9.2 Improvements a senior would make</h3>
+    <ul>
+      <li><strong>Classify dispatch errors</strong>: 4xx from the WMS (except 408 and 429) are permanent. Retrying them three times only delays the alert (test T12). Give up immediately on permanent errors by checking the status code in HandleDispatchError.</li>
+      <li><strong>Thin events, rich lookups</strong>: with SAP standard notification events, the channel reads the full order through OData (<code>A_SalesOrder('...')?$expand=to_Item</code>), which also guarantees the latest version of the order.</li>
+      <li><strong>End-to-end idempotency</strong>: the Idempotent Process Call protects CPI, the <code>Idempotency-Key</code> header protects the WMS, and <strong>Fail</strong> on existing files protects SFTP. Agree all three with the receivers in the interface contract.</li>
+      <li><strong>Order changes and cancellations</strong>: the current key (OrderID) blocks a changed order. Use OrderID plus a change counter for updates, and a separate cancellation message type.</li>
+      <li><strong>Security review</strong>: SSH key authentication instead of passwords, client certificates or OAuth towards the WMS, separate service keys per caller, APIM as the only public entry, least-privilege role collections, no secrets in externalized parameters (only names of security material).</li>
+      <li><strong>Documentation and handover</strong>: TDD (Chapter 3), interface catalogue, test evidence (Chapter 7 with screenshots), runbook, contact matrix, a recorded 30-minute walkthrough for support, and a hypercare period of two weeks with daily checks.</li>
+    </ul>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Keep channel iFlows thin and put rules in one core</td><td>Copy validation and mapping into every channel</td></tr>
+        <tr><td>Validate before the idempotency check</td><td>Store IDs of messages that were never valid</td></tr>
+        <tr><td>Use one queue per receiver</td><td>Send to both receivers in one dispatcher where one outage blocks both</td></tr>
+        <tr><td>End the give-up path with End after parking and alerting</td><td>End with End after only a log line (silent loss)</td></tr>
+        <tr><td>Externalize names of security material, not secrets</td><td>Put passwords or keys into parameters or Content Modifiers</td></tr>
+        <tr><td>Replay from the dead-letter queue</td><td>Ask S/4 to resend an order the core already accepted</td></tr>
+        <tr><td>Give each tenant its own number range interval</td><td>Let DEV and QA produce the same dispatch numbers to the same 3PL test system</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">War story: the Sunday flood</span>A retailer's WMS was down for six hours. All dispatchers retried every minute without backoff and with 5 concurrent consumers; when the WMS came back, 9,000 queued messages hit it within minutes and it went down again. The fix: exponential backoff with a maximum interval, 1 to 2 consumers, and a 429 contract with <code>Retry-After</code>. Design the recovery, not only the failure.</div>
+    <div class="callout warn"><span class="c-title">War story: the duplicate that was not</span>A project used the S/4 delivery number as idempotency key. When a delivery was changed (quantity corrected) the change was silently swallowed as a duplicate for three weeks. Lesson: the idempotency key must identify a version of the business event, not only the business object.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Presenting the Capstone in an Interview</h2>
+    <p>Prepare a 5-minute walkthrough: business problem (one sentence), architecture diagram (Figure 1), one live order in Monitor, the failure demo (108), and what you would change for production (9.2). Then use STAR stories: Situation, Task, Action, Result.</p>
+    <div class="card-grid">
+      <div class="card"><h4>STAR 1: Decoupling</h4><p><strong>S</strong> WMS weekly maintenance lost orders. <strong>T</strong> No order lost, no manual resend. <strong>A</strong> Two JMS queues, backoff, give-up after N, dead letter plus alert. <strong>R</strong> Outage test with 108 and 109: zero loss, one alert, replay in 2 minutes.</p></div>
+      <div class="card"><h4>STAR 2: Duplicates</h4><p><strong>S</strong> Events can arrive twice. <strong>T</strong> Ship once. <strong>A</strong> Idempotent Process Call on OrderID after validation, Idempotency-Key to the WMS, Fail on existing file. <strong>R</strong> T04 shows one delivery, one number.</p></div>
+      <div class="card"><h4>STAR 3: Data quality</h4><p><strong>S</strong> 3 percent typing errors. <strong>T</strong> Reject bad data at the door. <strong>A</strong> XSD, total check in BigDecimal, value mapping with throw-on-failure, error codes. <strong>R</strong> Every rejection has a code and an owner.</p></div>
+      <div class="card"><h4>STAR 4: Transport</h4><p><strong>S</strong> Manual edits in QA broke a previous project. <strong>T</strong> Identical artifacts across tenants. <strong>A</strong> Full externalization, cTMS route, list of non-transported objects. <strong>R</strong> QA smoke test passed with configuration only.</p></div>
+    </div>
+    <details class="qa"><summary>Q1. Why did you split channel, core and dispatcher iFlows instead of one iFlow?</summary><div class="answer"><p>Each has a different reason to change and a different failure mode. Channels change with the trigger technology, the core with business rules, dispatchers with receivers. Splitting gives one place per rule, independent deployment, and independent retry per receiver. The cost is more artifacts and ProcessDirect hops, which is acceptable at this volume.</p></div></details>
+    <details class="qa"><summary>Q2. What exactly does the Idempotent Process Call protect, and what not?</summary><div class="answer"><p>Only the Local Integration Process it calls: numbering, enrichment, mapping and enqueueing. It records the ID after the LIP succeeds, so a failed attempt can be repeated. It does not protect the WMS from a second POST of the same queued message (JMS is at-least-once); that is why the dispatcher sends an Idempotency-Key and SFTP fails on an existing file name.</p></div></details>
+    <details class="qa"><summary>Q3. How do you stop retrying, given JMS would retry until expiry?</summary><div class="answer"><p>The exception subprocess reads <code>SAPJMSRetries</code>, compares it with an externalized maximum, and on give-up parks the payload in an error queue, calls the alert service and ends with End, which commits and removes the message. Below the maximum it ends with Error End, which rolls back and triggers redelivery with backoff.</p></div></details>
+    <details class="qa"><summary>Q4. A customer says the order never arrived. Walk me through your investigation.</summary><div class="answer"><p>Status API first. UNKNOWN: the order never reached the core, check channel MPLs by Application ID, then S/4 output or the Event Mesh queue. REJECTED: the error code says what to fix. IN_PROGRESS: check queue depth and dispatcher MPL attachments. FAILED: the message is in ABC_O2W_ERR, follow the runbook, replay after the fix.</p></div></details>
+    <details class="qa"><summary>Q5. What is not transported with the package and how did you handle it?</summary><div class="answer"><p>Security material, known_hosts, number ranges, data store contents, JMS queue contents, Cloud Connector configuration, API Management objects (separate transport) and the configured values of externalized parameters. I keep a checklist (M8 step 7) and create or configure these per tenant; number ranges get tenant-specific intervals.</p></div></details>
+    <details class="qa"><summary>Q6. Why Groovy for the JSON instead of the XML to JSON converter?</summary><div class="answer"><p>The WMS contract needs numeric types, camelCase names and arrays even with one line. The converter's type and array handling is limited and release-dependent. A short, unit-tested script gives an exact contract; I keep the converter for simple, schema-less cases.</p></div></details>
+    <details class="qa"><summary>Q7. What would you change for 50,000 orders per day?</summary><div class="answer"><p>Measure first. Then: increase JMS consumers carefully, replace the per-order customer lookup with a cached master data replication or a Data Store lookup refreshed nightly, keep log level Info, review MPL and JMS entitlements, and consider moving events to Advanced Event Mesh with direct consumption. Batch the SFTP file per hour if the 3PL accepts it, using the Aggregator (Topic 26).</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">N-V-I-E-N-M-Q-D-S</div>
+      <p><strong>Memory trick:</strong> "<strong>N</strong>ew <strong>V</strong>alid <strong>I</strong>tems <strong>E</strong>nter, <strong>N</strong>umbered, <strong>M</strong>apped, <strong>Q</strong>ueued, <strong>D</strong>elivered, <strong>S</strong>tatused": Normalize, Validate, Idempotent, Enrich, Number, Map, Queue, Deliver, Status.</p>
+      <p><strong>One-line trick:</strong> validate before you remember, remember before you send, retry before you park, park before you alert.</p>
+      <p><strong>Real-life analogy:</strong> the restaurant pass from Chapter 1: check the ticket, stamp it once, put it on the rail, cook, and if the grill fails, the manager's tray and phone.</p>
+      <div class="flow-line"><span>Channel</span><i>→</i><span>XSD</span><i>→</i><span>Idempotent</span><i>→</i><span>Enrich</span><i>→</i><span>Map</span><i>→</i><span>JMS</span><i>→</i><span>WMS / SFTP</span><i>→</i><span>ERR + Alert</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Remember</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Core address</td><td><code>/abc/o2w/core</code>; alert <code>/abc/common/alert</code></td></tr>
+        <tr><td>Queues</td><td><code>ABC_O2W_WMS_OUT</code>, <code>ABC_O2W_SFTP_OUT</code>, <code>ABC_O2W_ERR</code></td></tr>
+        <tr><td>Idempotency key</td><td><code>${property.OrderID}</code>, header <code>CamelDuplicateMessage</code></td></tr>
+        <tr><td>Retry counter</td><td><code>SAPJMSRetries</code> vs <code>{{MAX_RETRIES}}</code></td></tr>
+        <tr><td>Status entries</td><td><code>&lt;OrderID&gt;-CORE / -WMS / -SFTP</code> in <code>ABC_DS_O2W_STATUS</code> (Global)</td></tr>
+        <tr><td>HTTP codes</td><td>202 accepted, 200 duplicate, 400 schema, 422 business, 503 technical</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Order-to-Warehouse capstone: 3-minute revision</span><span>Topic 40</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Channel iFlows normalize, one core owns rules, one dispatcher per receiver behind JMS, a shared alert service, a status API behind API Management.</td></tr>
+          <tr><td>Why it exists</td><td>Manual order mails caused delays, typing errors, duplicates and no tracking.</td></tr>
+          <tr><td>Key settings</td><td>XML Validator with exception; Idempotent Process Call with skip; JMS retry with backoff and give-up by SAPJMSRetries; Data Store Global; SFTP Fail on existing file.</td></tr>
+          <tr><td>Code to remember</td><td>BigDecimal totals with compareTo; JsonOutput for error JSON; ValueMappingApi.getMappedValue; SecureStoreService.getUserCredential; ZipOutputStream for a named entry.</td></tr>
+          <tr><td>Typical errors</td><td>XSD sequence order, empty idempotency key, queue name mismatch, Data Store visibility mismatch, header not in Request Headers allow list.</td></tr>
+          <tr><td>Performance tip</td><td>One order per message, log level Info, 1 to 2 consumers, cache master data lookups at volume.</td></tr>
+          <tr><td>Security tip</td><td>Secrets only in security material; APIM key at the edge, removed before the back end; SSH keys in production.</td></tr>
+          <tr><td>Interview one-liner</td><td>"Validate, de-duplicate, decouple, retry with a limit, park, alert, and replay with the same business key."</td></tr>
+          <tr><td>Memory trick</td><td>N-V-I-E-N-M-Q-D-S.</td></tr>
+          <tr><td>Senior tip</td><td>Design recovery and transport on day one: the non-transported objects list and the replay procedure are what separate a demo from production.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Stretch Project</h2>
+    <details class="qa"><summary>Q1. Order 4500000106 was rejected for an unknown unit, then the row was added. Why is the resend accepted and not answered DUPLICATE?</summary><div class="answer"><p>The mapping failed inside the Local Integration Process, so the Idempotent Process Call never recorded the ID. Only successful runs are recorded.</p></div></details>
+    <details class="qa"><summary>Q2. Why are there two queues instead of one queue read by a dispatcher that calls both receivers?</summary><div class="answer"><p>With one queue, a failing SFTP would roll back and redeliver the message, calling the WMS again. Separate queues give independent retries and no repeated delivery to the healthy receiver.</p></div></details>
+    <details class="qa"><summary>Q3. Which End event does the give-up path use and why?</summary><div class="answer"><p>End: the message has been parked in ABC_O2W_ERR and support alerted, so committing and removing it from the source queue is correct. Error End would cause endless redelivery.</p></div></details>
+    <details class="qa"><summary>Q4. What must you create by hand in QA after the cTMS import?</summary><div class="answer"><p>Security material and known_hosts, the number range with a QA interval, Cloud Connector mappings, API Management objects, and the QA values of all externalized parameters.</p></div></details>
+    <details class="qa"><summary>Q5. Why does the status store use three entries per order?</summary><div class="answer"><p>The two dispatchers run in parallel. One shared entry with overwrite would lose one stage's update; separate entries are written by one writer each and combined on read.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Stretch-goal mini-project: order changes and cancellations</span>
+      <p><strong>Goal:</strong> extend the capstone so that a changed sales order (event type <code>abc.s4.salesorder.changed.v1</code>) updates the warehouse order, and a cancelled order (<code>abc.s4.salesorder.cancelled.v1</code>) sends a cancellation, without breaking duplicate protection.</p>
+      <p><strong>Input file:</strong> <code>s4-event-4500000101-change1.json</code>: sample A with <code>"ChangeCounter": "1"</code> in <code>data</code> and FG100 quantity 3 (net 45450.00).</p>
+      <p><strong>Requirements:</strong></p>
+      <ol>
+        <li>Canonical XSD gets <code>Action</code> (CREATE, CHANGE, CANCEL) and <code>ChangeCounter</code>.</li>
+        <li>Idempotency key becomes <code>OrderID-ChangeCounter</code>; the dispatch number of the original order is reused for changes (look it up in <code>ABC_DS_O2W_STATUS</code>).</li>
+        <li>WMS: CHANGE uses <code>PUT /wms/api/v1/orders/{dispatchNo}</code>, CANCEL uses <code>DELETE</code>; add WireMock stubs.</li>
+        <li>SFTP: file name <code>ABC_WH_&lt;DispatchNo&gt;_C&lt;counter&gt;.zip</code> and a new CSV column <code>Action</code>.</li>
+        <li>A change arriving before the create (out of order) is rejected with a new code <code>ABC-SEQ-001</code> and retried by the sender.</li>
+      </ol>
+      <p><strong>Acceptance criteria:</strong> create, change 1, change 1 again (DUPLICATE), cancel: WireMock journal shows POST, PUT, DELETE in that order; SFTP has three files; status API shows the latest action.</p>
+      <p><strong>Stretch goal:</strong> keep strict ordering per order with one JMS consumer, and measure the throughput impact against two consumers.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Normalize: map the event type to <code>Action</code>; default <code>ChangeCounter</code> 0 for creates.</li>
+          <li>Core: property <code>IdemKey</code> = <code>${property.OrderID}-${property.ChangeCounter}</code> as Message ID. Before the LIP, for CHANGE and CANCEL, Data Store Get <code>-CORE</code>; if missing, throw <code>ABC-SEQ-001</code> (classified as 409 in ClassifyCoreError); otherwise reuse its <code>dispatchNo</code> and skip the number range.</li>
+          <li>Mapping: map <code>Action</code> to a new header field; CSV XSLT adds the column.</li>
+          <li>WMS dispatcher: Router on <code>Action</code> to three Request Reply steps (or set <code>CamelHttpMethod</code> dynamically and build the URL with <code>${header.DispatchNo}</code>).</li>
+          <li>SFTP: ZipCsv uses the counter in the file name; Fail on existing file still protects against duplicates.</li>
+          <li>Tests: extend Chapter 7 with T17 to T20 and rerun T01 to T16 as regression.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

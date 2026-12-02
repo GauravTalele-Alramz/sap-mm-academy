@@ -1,0 +1,1331 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RFC &amp; IDoc Adapters · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="33-rfc-idoc-adapters.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 33 · Phase 3 · Mastery &amp; Architecture</div>
+    <h1>RFC &amp; IDoc Adapters</h1>
+    <p>Integrate the classic SAP interfaces: call BAPIs and remote-enabled function modules synchronously through an RFC destination and Cloud Connector, and exchange IDocs with S/4HANA on-premise using ALE (logical systems, ports, partner profiles, distribution model), the IDoc sender and receiver adapters, acknowledgements and certificates.</p>
+    <div class="hero-chips"><span>RFC receiver</span><span>BAPI_MATERIAL_GET_DETAIL</span><span>jco.client.ashost</span><span>IDoc sender</span><span>ORDERS05</span><span>EDI_DC40</span><span>WE20 / BD64</span><span>SM59 type G</span><span>ALEAUD</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>Long before OData and REST existed, SAP systems talked to the outside world in two ways that are still everywhere in S/4HANA and ECC landscapes:</p>
+    <ul>
+      <li><strong>RFC (Remote Function Call)</strong>: one program calls a function module in another SAP system and waits for the answer. A <strong>BAPI</strong> (Business Application Programming Interface) is simply a released, documented, remote-enabled function module such as <code>BAPI_MATERIAL_GET_DETAIL</code> or <code>BAPI_SALESORDER_GETLIST</code>. RFC is <em>synchronous</em>: question in, answer out.</li>
+      <li><strong>IDoc (Intermediate Document)</strong>: a standard, structured business document (an order, a material master, a delivery) that SAP creates, stores in its database, sends asynchronously and tracks with status records. The framework that decides who receives which IDoc is <strong>ALE</strong> (Application Link Enabling). IDoc is <em>asynchronous</em>: fire, store, track.</li>
+    </ul>
+    <p>Cloud Integration offers an <strong>RFC receiver adapter</strong> (CPI calls a BAPI in S/4HANA) and an <strong>IDoc sender and receiver adapter</strong> (S/4HANA pushes IDocs to CPI as XML over HTTPS, and CPI pushes IDocs into S/4HANA through the SOAP IDoc inbound service). Both reach an on-premise system through <a href="31-cloud-connector.html">Cloud Connector</a>.</p>
+
+    <h3>Why these adapters still matter</h3>
+    <table>
+      <thead><tr><th>Business problem</th><th>Why RFC or IDoc solves it</th><th>Modern alternative (and why it is not always used)</th></tr></thead>
+      <tbody>
+        <tr><td>Thousands of existing ALE interfaces (orders, deliveries, invoices, master data)</td><td>Standard IDoc types and output configuration already exist; no ABAP development; every message is stored and reprocessable in S/4HANA</td><td>S/4HANA business events and OData APIs: not every object or field is covered, and migration of a running interface costs money</td></tr>
+        <tr><td>Quick synchronous lookup of data that has no OData service in your release</td><td>Hundreds of BAPIs and RFC function modules are released and documented in transaction <span class="tcode">BAPI</span></td><td>OData via <a href="32-s4hana-odata-adapter.html">Topic 32</a>: preferred when a released API exists</td></tr>
+        <tr><td>Migrating SAP PI/PO interfaces to Cloud Integration</td><td>PI/PO used IDoc and RFC adapters heavily; CPI keeps the same message formats so mappings can often be reused</td><td>Rewriting to APIs during migration doubles the risk</td></tr>
+        <tr><td>Guaranteed, auditable delivery of business documents</td><td>IDocs have a number, status history and reprocessing tools (<span class="tcode">BD87</span>)</td><td>Event Mesh plus JMS gives reliability on the CPI side, but not the S/4HANA-side audit trail</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout info"><span class="c-title">In simple words</span><strong>RFC</strong> is a phone call to a specific desk in the S/4HANA office: "What is the description of material FG100?" You wait on the line until the clerk answers. <strong>An IDoc</strong> is a registered letter on a standard printed form: the envelope (control record) says who sends it to whom and which form it is, the pages (data records) carry the content, and the tracking slip (status records) shows every stamp it received: created, handed to the post, delivered, posted. ALE is the post office's rule book of who gets which kind of letter.</div>
+
+    <h3>Where RFC and IDoc sit in the landscape</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  subgraph ONP["ABC on-premise network"]
+    S4["S/4HANA S4D client 100"]
+    CC["Cloud Connector location ABC_PUNE"]
+  end
+  subgraph BTP["SAP BTP subaccount abc-dev"]
+    DEST["Destination service: ABC_S4D_RFC"]
+    CPI["Cloud Integration tenant"]
+  end
+  WH["Warehouse partner REST or SFTP"]
+  S4 -->|"IDoc XML over HTTPS: SM59 type G to /cxf path"| CPI
+  CPI -->|"RFC receiver: BAPI call"| DEST
+  DEST -.->|"lookup"| CPI
+  CPI -->|"RFC and HTTPS via secure tunnel"| CC
+  CC -->|"RFC to gateway, HTTPS to ICM"| S4
+  CPI -->|"JSON order"| WH
+</pre>
+      <div class="diagram-caption">Figure: Outbound IDocs travel directly from S/4HANA to the public CPI endpoint. Calls from CPI into S/4HANA (RFC and inbound IDoc) always go through Cloud Connector.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>RFC</td><td>Remote Function Call: SAP's protocol to call a function module in another system. Runs over the SAP gateway (port <code>33NN</code>, NN = instance number).</td></tr>
+        <tr><td>Remote-enabled function module (RFM)</td><td>A function module whose attributes say "Remote-Enabled Module", so it can be called from outside. Displayed in <span class="tcode">SE37</span>.</td></tr>
+        <tr><td>BAPI</td><td>A released, documented RFM belonging to a business object (for example <code>BAPI_MATERIAL_GET_DETAIL</code>). Browse them with <span class="tcode">BAPI</span>.</td></tr>
+        <tr><td>Importing / Exporting / Tables / Changing parameters</td><td>The four parameter kinds of a function module: inputs, outputs, internal tables (in and out), and in-out values.</td></tr>
+        <tr><td>Structure</td><td>A group of fields passed as one parameter (for example <code>MATERIAL_GENERAL_DATA</code>).</td></tr>
+        <tr><td>RETURN parameter</td><td>BAPI convention: a structure or table with <code>TYPE</code> (S, I, W, E, A) and <code>MESSAGE</code>. BAPIs report errors here instead of raising exceptions.</td></tr>
+        <tr><td>LUW</td><td>Logical Unit of Work: database changes that are committed together. BAPIs that change data do not commit themselves.</td></tr>
+        <tr><td><code>BAPI_TRANSACTION_COMMIT</code></td><td>The RFM that commits the changes of preceding BAPI calls in the same session.</td></tr>
+        <tr><td>JCo</td><td>SAP Java Connector: the Java library CPI uses internally to speak RFC. Its configuration properties start with <code>jco.</code>.</td></tr>
+        <tr><td>RFC destination (BTP)</td><td>An entry of type RFC in the BTP Destination service holding host, system number, client, user and Location ID.</td></tr>
+        <tr><td>Location ID</td><td>Name that picks one Cloud Connector when several are connected to the subaccount; ABC uses <code>ABC_PUNE</code>.</td></tr>
+        <tr><td>IDoc</td><td>Intermediate Document: one business document in SAP's standard container format, with a 16-digit number.</td></tr>
+        <tr><td>Control record (EDIDC, XML EDI_DC40)</td><td>The envelope: IDoc number, basic type, message type, sender and receiver port, partner type and partner number, direction.</td></tr>
+        <tr><td>Data records (EDIDD) and segments</td><td>The content, organised in segments such as <code>E1EDK01</code> (order header) and <code>E1EDP01</code> (order item).</td></tr>
+        <tr><td>Status records (EDIDS)</td><td>The tracking history: status 30, 03, 12 (outbound) or 64, 53, 51 (inbound) with timestamps and messages.</td></tr>
+        <tr><td>Message type</td><td>The business meaning: <code>ORDERS</code> (purchase or sales order), <code>DESADV</code> (delivery notification), <code>MATMAS</code> (material master), <code>DEBMAS</code> (customer master), <code>ALEAUD</code> (audit acknowledgement).</td></tr>
+        <tr><td>Basic type (IDoc type)</td><td>The technical structure version: <code>ORDERS05</code>, <code>DELVRY07</code>, <code>MATMAS05</code>. One message type can use several basic types.</td></tr>
+        <tr><td>Extension (CIMTYP)</td><td>Customer segments added to a basic type (for example <code>ZORDERS05</code>).</td></tr>
+        <tr><td>ALE</td><td>Application Link Enabling: SAP's framework for distributing IDocs between logical systems.</td></tr>
+        <tr><td>Logical system</td><td>A name for a system and client in ALE, for example <code>S4DCLNT100</code> for S/4HANA and <code>ABCCPI</code> for the CPI tenant.</td></tr>
+        <tr><td>Port</td><td>How IDocs leave SAP: tRFC, file, or <strong>XML HTTP</strong> (used for CPI). Defined in <span class="tcode">WE21</span>.</td></tr>
+        <tr><td>Partner profile</td><td>Per partner (logical system, customer, vendor) and message type: which port, basic type, output mode or inbound process code. Defined in <span class="tcode">WE20</span>.</td></tr>
+        <tr><td>Distribution model</td><td>Which message types flow from which logical system to which (<span class="tcode">BD64</span>). Needed for ALE master data such as MATMAS.</td></tr>
+        <tr><td>Process code</td><td>Inbound: the function that posts an IDoc into the application (for example <code>MATM</code> for MATMAS).</td></tr>
+        <tr><td>SM59 type G</td><td>An RFC destination of type "HTTP Connection to External Server": host, port, path prefix and logon data for an HTTPS call.</td></tr>
+        <tr><td>STRUST</td><td>Trust Manager: the PSEs (key stores) of the ABAP system, where server and client certificates are trusted.</td></tr>
+        <tr><td>SOAP IDoc inbound (<code>/sap/bc/srt/idoc</code>)</td><td>The ABAP web service endpoint that accepts IDoc XML; activated with <span class="tcode">SRTIDOC</span>.</td></tr>
+        <tr><td>ALEAUD</td><td>Audit message type that reports back to the sender which status the IDoc reached at the receiver.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC runs S/4HANA <code>S4D</code> client 100 in Pune. Three interfaces land on your desk: (1) the web shop needs the description and base unit of a material in real time, which you solve with an RFC call to <code>BAPI_MATERIAL_GET_DETAIL</code>; (2) every order document <code>45000001xx</code> must reach the warehouse partner as JSON, which S/4HANA already produces as an <code>ORDERS05</code> IDoc; (3) the product team maintains new finished goods in a PLM tool and CPI must create them in S/4HANA as <code>MATMAS05</code> IDocs.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">RFC iFlow</div><div class="v">ABC_CPI_to_S4_MaterialDetail_RFC</div></div>
+      <div class="data-card"><div class="k">IDoc outbound iFlow</div><div class="v">ABC_S4_to_Warehouse_OrderIDoc</div></div>
+      <div class="data-card"><div class="k">IDoc inbound iFlow</div><div class="v">ABC_PLM_to_S4_MaterialIDoc</div></div>
+      <div class="data-card"><div class="k">BTP RFC destination</div><div class="v">ABC_S4D_RFC</div></div>
+      <div class="data-card"><div class="k">Logical systems</div><div class="v">S4DCLNT100, ABCCPI</div></div>
+      <div class="data-card"><div class="k">SM59 / WE21</div><div class="v">ZCPI_IDOC_ORDERS / ZCPI_ORD</div></div>
+      <div class="data-card"><div class="k">IDoc sender address</div><div class="v">/abc/idoc/orders</div></div>
+      <div class="data-card"><div class="k">Cloud Connector</div><div class="v">ABC_PUNE, s4d-virtual</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Tenant, Destination service, IDoc sender endpoint</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite via booster (<a href="05-integration-suite-setup.html">Topic 5</a>)</td></tr>
+        <tr><td>SAP Cloud Connector</td><td>Every call from CPI into S/4HANA (RFC and IDoc receiver)</td><td><a href="https://tools.hana.ondemand.com/#cloud" target="_blank" rel="noopener">tools.hana.ondemand.com</a></td><td>Free download (SAP software)</td><td>None; JDK: <a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a> (open source)</td><td>Installed and connected in <a href="31-cloud-connector.html">Topic 31</a></td></tr>
+        <tr><td>S/4HANA or ECC system with SAP GUI access</td><td>ALE configuration, BAPI test (SE37), IDoc monitoring</td><td>Your employer's sandbox, or <a href="https://cal.sap.com" target="_blank" rel="noopener">SAP Cloud Appliance Library</a></td><td>Paid (licence or hyperscaler cost)</td><td>None. Without S/4HANA use the curl simulation in Chapter 4 Part D</td><td>Ask Basis for a sandbox client and a user with ALE authorizations</td></tr>
+        <tr><td>SAP GUI for Windows</td><td>Transactions SM59, WE20, BD64, WE19, WE02, SE37</td><td><a href="https://me.sap.com" target="_blank" rel="noopener">SAP for Me</a> (S-user needed)</td><td>Licensed with SAP</td><td>None; SAP GUI for HTML (Web GUI) runs in a browser if your system has it activated</td><td>Many companies distribute SAP GUI through software centre</td></tr>
+        <tr><td>curl</td><td>Post sample IDocs to the IDoc sender and call the RFC iFlow</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td><code>curl.exe</code> in PowerShell; Git Bash includes curl</td></tr>
+        <tr><td>Postman</td><td>Same calls with a GUI</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a></td><td>Reuse the Topic 7 environment</td></tr>
+        <tr><td>VS Code</td><td>Edit IDoc XML, XSLT, Groovy</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">code.visualstudio.com</a></td><td>Free</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>XML extension recommended</td></tr>
+        <tr><td>Saxon-HE</td><td>Test the RFC response XSLT locally</td><td><a href="https://www.saxonica.com/download/java.xml" target="_blank" rel="noopener">saxonica.com</a></td><td>Open source (MPL 2.0)</td><td>Itself open source</td><td>Run with Java (SapMachine)</td></tr>
+        <tr><td>Apache Groovy</td><td>Test the IDoc-to-JSON logic locally</td><td><a href="https://groovy-lang.org/download.html" target="_blank" rel="noopener">groovy-lang.org</a></td><td>Open source</td><td>Itself open source</td><td>See <a href="21-groovy-basics.html">Topic 21</a> for the local Message mock</td></tr>
+        <tr><td>xmllint (libxml2)</td><td>Check sample IDoc XML is well formed, validate against an XSD</td><td><a href="https://gitlab.gnome.org/GNOME/libxml2" target="_blank" rel="noopener">libxml2</a></td><td>Open source</td><td>Itself open source</td><td>Included in most Linux distributions and Git for Windows builds vary</td></tr>
+        <tr><td>OpenSSL and KeyStore Explorer</td><td>Download the CPI server certificate chain for STRUST</td><td><a href="https://www.openssl.org" target="_blank" rel="noopener">openssl.org</a>, <a href="https://keystore-explorer.org" target="_blank" rel="noopener">keystore-explorer.org</a></td><td>Open source</td><td>Itself open source</td><td>See <a href="30-security-essentials.html">Topic 30</a></td></tr>
+        <tr><td>WireMock</td><td>Mock the warehouse REST endpoint the IDoc iFlow calls</td><td><a href="https://wiremock.org" target="_blank" rel="noopener">wiremock.org</a></td><td>Open source (Apache 2.0)</td><td>json-server</td><td>Optional; the lab can also just return the JSON</td></tr>
+        <tr><td>SAP Help Portal</td><td>Reference for RFC and IDoc adapters</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Configure the RFC Receiver Adapter", "IDoc Adapter"</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles, authorizations and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Where</th><th>Activity</th><th>Role / authorization (typical)</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>BTP cockpit</td><td>Create RFC destination</td><td>Destination Administrator (or Subaccount Administrator)</td><td>Connectivity → Destinations</td></tr>
+        <tr><td>CPI</td><td>Build and deploy iFlows</td><td><code>PI_Integration_Developer</code></td><td>Role collection names may differ with the booster setup</td></tr>
+        <tr><td>BTP cockpit</td><td>Service key for S/4HANA to call the IDoc sender</td><td>Space Developer</td><td>Process Integration Runtime, plan <code>integration-flow</code>, role <code>ESBMessaging.send</code></td></tr>
+        <tr><td>S/4HANA</td><td>RFC user called by CPI</td><td>System user (type B) with <code>S_RFC</code> for the function groups of the BAPIs plus the business authorizations (for example material display)</td><td>Never <code>SAP_ALL</code>; ask security for a dedicated role</td></tr>
+        <tr><td>S/4HANA</td><td>ALE configuration</td><td>Basis/ALE role with SM59, WE20, WE21, BD54, BD64, STRUST</td><td>Usually Basis owns SM59 and STRUST</td></tr>
+        <tr><td>S/4HANA</td><td>Inbound IDoc user (CPI posts MATMAS)</td><td>System user with IDoc inbound authorizations (<code>S_IDOCCTRL</code>, <code>B_ALE_RECV</code> are commonly needed) plus material create authorizations</td><td>Exact objects depend on release; check with security trace <span class="tcode">STAUTHTRACE</span></td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Honest note about the trial</span>The BTP trial gives you everything on the CPI side. It does not give you an S/4HANA system. If you have no S/4HANA access, you can still do 70 percent of this topic: build all iFlows, post the sample IDocs with curl to your IDoc sender endpoint (Part D), and mock the BAPI response with a small iFlow (Chapter 5, Variation 5). The ALE steps are written so you can follow them later on any real system.</div>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="07-first-iflow.html">Topic 7</a>: deploy and call an iFlow; <a href="08-monitoring-debugging.html">Topic 8</a>: trace and MPL attachments.</li>
+      <li><a href="15-request-reply-enrichers.html">Topic 15</a>: Request Reply; <a href="20-xslt-advanced.html">Topic 20</a>: XSLT with parameters; <a href="22-groovy-advanced.html">Topic 22</a>: XML and JSON in Groovy.</li>
+      <li><a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>: idempotency (duplicate IDocs); <a href="27-exception-handling-jms-retry.html">Topic 27</a>: JMS decoupling.</li>
+      <li><a href="30-security-essentials.html">Topic 30</a>: service keys and certificates; <a href="31-cloud-connector.html">Topic 31</a>: Cloud Connector, location ID and virtual hosts.</li>
+    </ul>
+
+    <h3>4. Sample files used on this page</h3>
+    <table>
+      <thead><tr><th>File</th><th>Content</th><th>Shown in</th></tr></thead>
+      <tbody>
+        <tr><td><code>rfc_material_request.xml</code></td><td>RFC XML request for <code>BAPI_MATERIAL_GET_DETAIL</code></td><td>Chapter 3.5, 4</td></tr>
+        <tr><td><code>rfc_material_response.xml</code></td><td>Typical response</td><td>Chapter 4</td></tr>
+        <tr><td><code>orders05_4500000101.xml</code></td><td>Complete ORDERS05 IDoc</td><td>Chapter 4 Part C</td></tr>
+        <tr><td><code>orders05_soap.xml</code></td><td>Same IDoc in a SOAP envelope for curl</td><td>Chapter 4 Part D</td></tr>
+        <tr><td><code>warehouse_order.json</code></td><td>Expected output</td><td>Chapter 4 Part C</td></tr>
+        <tr><td><code>plm_material.json</code> and <code>matmas05_FG200.xml</code></td><td>Inbound material input and generated IDoc</td><td>Chapter 4 Part E</td></tr>
+        <tr><td><code>aleaud01.xml</code></td><td>Acknowledgement IDoc</td><td>Chapter 5</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5. Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Needed for</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Running tenant and a service key with <code>ESBMessaging.send</code></td><td>All labs</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>curl or Bruno</td><td>Testing</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Cloud Connector connected with location ID <code>ABC_PUNE</code></td><td>RFC and IDoc receiver</td><td><span class="badge mandatory">Mandatory</span> for Parts A and E</td></tr>
+        <tr><td>S/4HANA sandbox client with SAP GUI</td><td>ALE steps, real BAPI calls</td><td><span class="badge optional">Optional</span> (curl simulation otherwise)</td></tr>
+        <tr><td>Basis help for SM59 and STRUST</td><td>Outbound IDoc to CPI</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Saxon-HE, Groovy CLI</td><td>Local testing</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 RFC at runtime</h3>
+    <p>When the message reaches an RFC receiver channel, the adapter reads the <strong>destination name</strong>, asks the BTP Destination service for the RFC destination with that name, and opens a JCo connection. Because the destination has proxy type on-premise and a Location ID, the connection goes through the Connectivity service into the Cloud Connector tunnel, and Cloud Connector opens a real RFC connection to the S/4HANA gateway. Before the first call of a function module, JCo reads its <strong>metadata</strong> (the parameter list and data types) from the S/4HANA data dictionary and caches it. The adapter then converts the XML body into JCo parameters, executes the function, and converts all exporting, changing and tables parameters back into XML, which becomes the new message body.</p>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant IF as iFlow Request Reply
+  participant AD as RFC adapter with JCo
+  participant DS as Destination service
+  participant CC as Cloud Connector ABC_PUNE
+  participant S4 as S4D gateway
+  IF->>AD: XML body BAPI_MATERIAL_GET_DETAIL
+  AD->>DS: read destination ABC_S4D_RFC
+  DS-->>AD: host, sysnr, client, user, location ID
+  AD->>CC: RFC via secure tunnel to virtual host
+  CC->>S4: RFC to real host, check function is exposed
+  S4-->>CC: metadata, then result parameters
+  CC-->>AD: result
+  AD-->>IF: XML body BAPI_MATERIAL_GET_DETAIL.Response
+</pre>
+      <div class="diagram-caption">Figure: An RFC call from CPI. The adapter never sees the real host; it uses the virtual host configured in Cloud Connector.</div>
+    </div>
+    <ul>
+      <li>The call is <strong>synchronous</strong>: the Request Reply step blocks until S/4HANA answers. Long-running BAPIs hold a connection and a worker thread.</li>
+      <li>The whole request and response are held in memory as XML. Reading thousands of table rows (for example <code>BAPI_SALESORDER_GETLIST</code> without a date filter) can produce tens of megabytes.</li>
+      <li>BAPIs signal business errors in <code>RETURN</code>, not as an exception. The adapter treats the call as successful; your iFlow must inspect <code>RETURN/TYPE</code>. ABAP exceptions of non-BAPI function modules, logon errors and communication errors do raise an exception in the iFlow.</li>
+    </ul>
+
+    <h3>3.2 The RFC destination in the BTP Destination service</h3>
+    <p><span class="path">BTP cockpit → subaccount abc-dev → Connectivity → Destinations → Create Destination</span> (label may differ by release: "New Destination"). Choose <strong>Type: RFC</strong>. The cockpit shows some fields directly and the rest as "Additional Properties", which are JCo property names.</p>
+    <table>
+      <thead><tr><th>Field / property</th><th>Example</th><th>What it does</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Name</td><td><code>ABC_S4D_RFC</code></td><td>Name you enter in the RFC receiver channel</td><td>Case sensitive; keep the same name in DEV, QA and PROD subaccounts so the iFlow does not change</td></tr>
+        <tr><td>Type</td><td><code>RFC</code></td><td>Destination kind</td><td>An HTTP destination with the same name does not work for the RFC adapter</td></tr>
+        <tr><td>Proxy Type</td><td><code>OnPremise</code></td><td>Route through Cloud Connector</td><td>Shown for RFC destinations in current cockpits; label and availability may differ by release</td></tr>
+        <tr><td>Location ID</td><td><code>ABC_PUNE</code></td><td>Selects the Cloud Connector</td><td>Must match the Cloud Connector exactly; empty means the connector without location ID</td></tr>
+        <tr><td>User / Password</td><td><code>CPI_RFC</code> / ***</td><td>Technical user in S/4HANA client 100 (stored as <code>jco.client.user</code> and <code>jco.client.passwd</code>)</td><td>Use a system user so the password does not expire</td></tr>
+        <tr><td><code>jco.client.ashost</code></td><td><code>s4d-virtual</code></td><td>Application server host for a direct connection</td><td>Use the <strong>virtual</strong> host from Cloud Connector, not the real host</td></tr>
+        <tr><td><code>jco.client.sysnr</code></td><td><code>00</code></td><td>System (instance) number; gateway port becomes 3300</td><td>Must equal the virtual instance number in Cloud Connector</td></tr>
+        <tr><td><code>jco.client.client</code></td><td><code>100</code></td><td>Logon client</td><td>Three digits</td></tr>
+        <tr><td><code>jco.client.lang</code></td><td><code>EN</code></td><td>Logon language; affects texts in RETURN and descriptions</td><td>Two-letter ISO code accepted; the description you read depends on it</td></tr>
+        <tr><td><code>jco.client.mshost</code>, <code>jco.client.r3name</code>, <code>jco.client.group</code></td><td><code>s4d-ms-virtual</code>, <code>S4D</code>, <code>PUBLIC</code></td><td>Load-balanced logon through the message server instead of <code>ashost</code></td><td>Cloud Connector needs a mapping of type "with load balancing" for this</td></tr>
+        <tr><td><code>jco.destination.pool_capacity</code></td><td><code>5</code></td><td>Idle connections kept open in the pool</td><td>Too high blocks dialog work processes on S/4HANA</td></tr>
+        <tr><td><code>jco.destination.peak_limit</code></td><td><code>10</code></td><td>Maximum simultaneous connections</td><td>When reached, further calls wait; size it with Basis</td></tr>
+        <tr><td><code>jco.client.trace</code> (optional)</td><td><code>0</code></td><td>JCo trace level</td><td>Only for short troubleshooting; check SAP Help for whether traces are retrievable in your setup</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Check connection</span>The cockpit's <strong>Check Connection</strong> button is reliable for HTTP destinations; for RFC destinations its behaviour depends on release. The CPI <strong>Connectivity Test</strong> (<span class="path">Monitor → Integrations and APIs → Connectivity Tests → Cloud Connector</span>) proves the tunnel and location ID. The real proof is a call to <code>RFC_PING</code> or <code>RFC_SYSTEM_INFO</code> from a test iFlow (expose them in Cloud Connector first).</div>
+
+    <h3>3.3 Cloud Connector: RFC system mapping and resources</h3>
+    <p>Details are in <a href="31-cloud-connector.html">Topic 31</a>; for RFC you need:</p>
+    <table>
+      <thead><tr><th>Setting</th><th>Value for ABC</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td>Back-end Type</td><td>ABAP System</td><td>RFC is offered for ABAP systems</td></tr>
+        <tr><td>Protocol</td><td>RFC (or RFC SNC when the gateway requires encryption)</td><td>SNC needs certificates on both sides; agree with Basis</td></tr>
+        <tr><td>Connection type</td><td>Without load balancing: application server host + instance number</td><td>Matches <code>jco.client.ashost</code> / <code>sysnr</code></td></tr>
+        <tr><td>Internal host / instance</td><td>real host <code>s4dapp01.abc.local</code>, <code>00</code></td><td>Where Cloud Connector really connects</td></tr>
+        <tr><td>Virtual host / instance</td><td><code>s4d-virtual</code>, <code>00</code></td><td>What the destination uses</td></tr>
+        <tr><td>Principal type</td><td>None (technical user)</td><td>Principal propagation is possible but needs extra setup</td></tr>
+        <tr><td>Resources: function names</td><td><code>BAPI_MATERIAL_GET_DETAIL</code> (exact), <code>BAPI_TRANSACTION_</code> (prefix), <code>RFC_PING</code> (exact)</td><td>Cloud Connector blocks every function module that is not listed</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Do not expose the prefix "BAPI" or "RFC"</span>A prefix rule <code>BAPI</code> exposes thousands of function modules, including ones that change data. Add exact names, or narrow prefixes such as <code>BAPI_TRANSACTION_</code>. If metadata lookup fails although your BAPI is exposed, look at the Cloud Connector audit log: it names the function module that was denied.</div>
+
+    <h3>3.4 RFC receiver channel: configuration reference</h3>
+    <p>The RFC receiver has very few fields: almost everything lives in the destination. Labels below follow current releases; they may differ by release, so check SAP Help ("Configure the RFC Receiver Adapter").</p>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td>Name</td><td>Free text</td><td>Channel name shown in the model</td><td><code>S4D_RFC</code></td><td>Purely descriptive</td></tr>
+        <tr><td>Connection</td><td>RFC Destination (Destination Name)</td><td>Name of a BTP RFC destination, or an expression such as <code>${header.rfcDest}</code></td><td>Selects the target system</td><td><code>ABC_S4D_RFC</code></td><td>Externalize it (<a href="39-architecture-operations.html">Topic 39</a>) only if names differ per landscape</td></tr>
+        <tr><td>Connection</td><td>Send Confirm Transaction</td><td>Checkbox</td><td>After the function call, the adapter calls <code>BAPI_TRANSACTION_COMMIT</code> in the same session so changes are committed</td><td>Checked for create/change BAPIs</td><td>It commits regardless of what <code>RETURN</code> says; see 3.6. Expose <code>BAPI_TRANSACTION_COMMIT</code> in Cloud Connector</td></tr>
+        <tr><td>Connection</td><td>New Connection (create a new connection per call)</td><td>Checkbox</td><td>Opens a fresh RFC session instead of reusing a pooled one</td><td>Unchecked</td><td>Use only when the function relies on a clean session (global memory); costs a logon per message. Label may differ by release</td></tr>
+        <tr><td>Connection</td><td>Further options in newer versions</td><td>Release dependent</td><td>Newer adapter versions may add options (for example around error handling or metadata)</td><td>-</td><td>Read the field help in your tenant; do not rely on blog screenshots</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 The RFC XML format</h3>
+    <p>The adapter expects and returns XML built by fixed rules from the function signature. Learn the rules once and you can write any request by looking at <span class="tcode">SE37</span>.</p>
+    <table>
+      <thead><tr><th>Rule</th><th>Request example</th></tr></thead>
+      <tbody>
+        <tr><td>Root element = function name in namespace <code>urn:sap-com:document:sap:rfc:functions</code></td><td><code>&lt;ns0:BAPI_MATERIAL_GET_DETAIL xmlns:ns0="urn:sap-com:document:sap:rfc:functions"&gt;</code></td></tr>
+        <tr><td>Response root = function name + <code>.Response</code>, same namespace</td><td><code>&lt;ns0:BAPI_MATERIAL_GET_DETAIL.Response ...&gt;</code></td></tr>
+        <tr><td>Scalar importing parameter = element without namespace</td><td><code>&lt;MATERIAL&gt;FG100&lt;/MATERIAL&gt;</code></td></tr>
+        <tr><td>Structure = element with one child per field</td><td><code>&lt;MATERIAL_GENERAL_DATA&gt;&lt;MATL_DESC&gt;...&lt;/MATL_DESC&gt;&lt;/MATERIAL_GENERAL_DATA&gt;</code></td></tr>
+        <tr><td>Table = element with repeating <code>item</code> children</td><td><code>&lt;RETURN&gt;&lt;item&gt;&lt;TYPE&gt;E&lt;/TYPE&gt;...&lt;/item&gt;&lt;/RETURN&gt;</code></td></tr>
+        <tr><td>Omitted optional parameters take their ABAP default</td><td>Send only what you need</td></tr>
+        <tr><td>Dates <code>YYYY-MM-DD</code>, times <code>HH:MM:SS</code>, decimals with a dot</td><td><code>&lt;DOCUMENT_DATE&gt;2026-11-01&lt;/DOCUMENT_DATE&gt;</code></td></tr>
+        <tr><td>No automatic ALPHA conversion: numeric keys need leading zeros as stored in the database</td><td><code>&lt;CUSTOMER_NUMBER&gt;0000500000&lt;/CUSTOMER_NUMBER&gt;</code></td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>XML · rfc_material_request.xml</span></div><pre><code>&lt;ns0:BAPI_MATERIAL_GET_DETAIL xmlns:ns0="urn:sap-com:document:sap:rfc:functions"&gt;
+  &lt;MATERIAL&gt;FG100&lt;/MATERIAL&gt;
+  &lt;PLANT&gt;1000&lt;/PLANT&gt;
+&lt;/ns0:BAPI_MATERIAL_GET_DETAIL&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · BAPI_SALESORDER_GETLIST request (orders of customer 500000 in November)</span></div><pre><code>&lt;ns0:BAPI_SALESORDER_GETLIST xmlns:ns0="urn:sap-com:document:sap:rfc:functions"&gt;
+  &lt;CUSTOMER_NUMBER&gt;0000500000&lt;/CUSTOMER_NUMBER&gt;
+  &lt;SALES_ORGANIZATION&gt;1000&lt;/SALES_ORGANIZATION&gt;
+  &lt;DOCUMENT_DATE&gt;2026-11-01&lt;/DOCUMENT_DATE&gt;
+  &lt;DOCUMENT_DATE_TO&gt;2026-11-30&lt;/DOCUMENT_DATE_TO&gt;
+&lt;/ns0:BAPI_SALESORDER_GETLIST&gt;</code></pre></div>
+    <p>The response contains the table <code>SALES_ORDERS</code> with one <code>item</code> per order item (fields such as <code>SD_DOC</code>, <code>ITM_NUMBER</code>, <code>MATERIAL</code>, <code>REQ_QTY</code>, <code>NET_PRICE</code>, <code>CURRENCY</code>) and the structure <code>RETURN</code>. Always confirm field names in SE37 for your release: S/4HANA added fields to many BAPI structures (for example 40-character material number fields with names ending in <code>_LONG</code>).</p>
+
+    <h3>3.6 How to get the XSD for mapping</h3>
+    <table>
+      <thead><tr><th>Option</th><th>How</th><th>When to use</th><th>Caveat</th></tr></thead>
+      <tbody>
+        <tr><td>Import from ES Repository</td><td>In a Message Mapping, add a source or target and choose import from the Enterprise Services Repository of a connected SAP PI/PO system (the connection is configured in tenant settings)</td><td>PI/PO migration projects where the RFC metadata already exists in ESR</td><td>Needs a reachable PI/PO system; menu labels differ by release</td></tr>
+        <tr><td>WSDL from the ABAP system</td><td>The classic SOAP-RFC service generates a WSDL: <code>https://&lt;s4host&gt;:44300/sap/bc/soap/wsdl11?services=BAPI_MATERIAL_GET_DETAIL&amp;sap-client=100</code></td><td>Any ABAP system where the ICF service is active</td><td>The ICF node must be active in <span class="tcode">SICF</span>; many companies disable it. Ask Basis. Extract the request and response element types into an XSD or upload the WSDL to the mapping</td></tr>
+        <tr><td>SAP Business Accelerator Hub</td><td>Search <a href="https://api.sap.com" target="_blank" rel="noopener">api.sap.com</a> for the BAPI in the S/4HANA content</td><td>Documentation of released BAPIs</td><td>Which BAPIs are listed and which specification files are downloadable varies; treat it as documentation, check against SE37</td></tr>
+        <tr><td>Write it from SE37</td><td>Read the parameters and the dictionary types, write a sample XML, then generate an XSD with an open-source tool such as Trang (<a href="https://github.com/relaxng/jing-trang" target="_blank" rel="noopener">jing-trang</a>) and adjust lengths and optionality</td><td>Small BAPIs, no PI/PO, no SICF</td><td>Generated XSDs are too strict (every element required); relax <code>minOccurs</code></td></tr>
+        <tr><td>Skip the XSD</td><td>Build the request with Groovy or XSLT and read the response with XPath or XSLT</td><td>Simple lookups</td><td>Most real projects do exactly this for 1 to 5 fields</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.7 Commit handling</h3>
+    <p>Read-only BAPIs (<code>GET_DETAIL</code>, <code>GETLIST</code>) need nothing. Create and change BAPIs (for example <code>BAPI_SALESORDER_CREATEFROMDAT2</code>, <code>BAPI_PO_CHANGE</code>) only prepare the update; nothing is written until <code>BAPI_TRANSACTION_COMMIT</code> runs <em>in the same RFC session</em>. Two calls from two separate iFlow steps may use two different pooled sessions, which is why the adapter offers the commit option.</p>
+    <table>
+      <thead><tr><th>Approach</th><th>How</th><th>Pro</th><th>Con</th></tr></thead>
+      <tbody>
+        <tr><td>Adapter commit option</td><td>Check "Send Confirm Transaction"</td><td>No ABAP needed</td><td>Commits even when RETURN contains type E; usually harmless because the BAPI did not prepare anything, but partial preparation is possible with some BAPIs</td></tr>
+        <tr><td>Z wrapper function module (recommended for writes)</td><td>ABAP RFM calls the BAPI, checks RETURN, calls <code>BAPI_TRANSACTION_COMMIT</code> with <code>WAIT = 'X'</code> or <code>BAPI_TRANSACTION_ROLLBACK</code></td><td>One clean transaction with business-level error handling</td><td>Small ABAP development and transport</td></tr>
+        <tr><td>IDoc instead of BAPI for posting</td><td>Use an inbound IDoc type that calls the same BAPI internally</td><td>Asynchronous, reprocessable in BD87</td><td>No synchronous answer</td></tr>
+      </tbody>
+    </table>
+    <div class="callout interview"><span class="c-title">Interview point</span>"A BAPI call returned success but the sales order does not exist." Answer: the BAPI was not committed. Either the commit option was not set, or the commit ran in a different session. Check RETURN first, then the commit handling.</div>
+
+    <h3>3.8 IDoc structure</h3>
+    <p>An IDoc in XML form looks the same whether it comes from S/4HANA or goes to it: root element = basic type (or extension), one <code>IDOC</code> element per IDoc with attribute <code>BEGIN="1"</code>, first child <code>EDI_DC40</code> (control record), then the segments, each with attribute <code>SEGMENT="1"</code>. Status records are not part of the XML; they stay in S/4HANA.</p>
+    <table>
+      <thead><tr><th>Control record field (EDI_DC40)</th><th>Meaning</th><th>Outbound example (S/4 to CPI)</th><th>Inbound example (CPI to S/4)</th></tr></thead>
+      <tbody>
+        <tr><td><code>TABNAM</code></td><td>Always <code>EDI_DC40</code></td><td>EDI_DC40</td><td>EDI_DC40</td></tr>
+        <tr><td><code>MANDT</code></td><td>Client</td><td>100</td><td>may be left empty; the receiving client is defined by the URL</td></tr>
+        <tr><td><code>DOCNUM</code></td><td>IDoc number (16 digits)</td><td>0000000000123456</td><td>empty: S/4HANA assigns its own number</td></tr>
+        <tr><td><code>DIRECT</code></td><td>1 = outbound, 2 = inbound (from the SAP system's view)</td><td>1</td><td>2</td></tr>
+        <tr><td><code>IDOCTYP</code> / <code>CIMTYP</code></td><td>Basic type / extension</td><td>ORDERS05 / empty</td><td>MATMAS05 / empty</td></tr>
+        <tr><td><code>MESTYP</code></td><td>Message type</td><td>ORDERS</td><td>MATMAS</td></tr>
+        <tr><td><code>SNDPOR</code>, <code>SNDPRT</code>, <code>SNDPRN</code></td><td>Sender port, partner type, partner number</td><td>SAPS4D, LS, S4DCLNT100</td><td>port agreed with Basis, LS, ABCCPI</td></tr>
+        <tr><td><code>RCVPOR</code>, <code>RCVPRT</code>, <code>RCVPRN</code></td><td>Receiver port, partner type, partner number</td><td>ZCPI_ORD, LS, ABCCPI</td><td>SAPS4D, LS, S4DCLNT100</td></tr>
+        <tr><td><code>CREDAT</code>, <code>CRETIM</code></td><td>Creation date and time</td><td>20261202, 101500</td><td>current date and time</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Status</th><th>Direction</th><th>Meaning</th><th>Where you act</th></tr></thead>
+      <tbody>
+        <tr><td>01</td><td>Out</td><td>IDoc generated</td><td>-</td></tr>
+        <tr><td>30</td><td>Out</td><td>IDoc ready for dispatch (collected or waiting)</td><td>Send with <span class="tcode">BD87</span> or report <code>RSEOUT00</code> (<span class="tcode">WE14</span>)</td></tr>
+        <tr><td>03</td><td>Out</td><td>Data passed to port OK (for XML HTTP: CPI answered HTTP 200)</td><td>Done on S/4 side</td></tr>
+        <tr><td>02</td><td>Out</td><td>Error passing data to port (HTTP error, SSL error, CPI 500)</td><td>Fix, then reprocess in BD87</td></tr>
+        <tr><td>29</td><td>Out</td><td>Error in ALE service (for example partner profile or distribution model problem)</td><td>WE20 / BD64</td></tr>
+        <tr><td>39, 40, 41</td><td>Out</td><td>Set by ALEAUD from the receiver: in target system, application document not created, application document created</td><td>Only if ALEAUD is returned</td></tr>
+        <tr><td>64</td><td>In</td><td>Ready to be passed to application</td><td>Triggered by background job if partner profile says so</td></tr>
+        <tr><td>53</td><td>In</td><td>Application document posted</td><td>Success</td></tr>
+        <tr><td>51</td><td>In</td><td>Application document not posted (business error)</td><td>Read the status text in WE02, fix data, BD87</td></tr>
+        <tr><td>56</td><td>In</td><td>IDoc with errors added (often partner profile not found)</td><td>WE20</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.9 IDoc outbound from S/4HANA to CPI at runtime</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant APP as S4 application or output
+  participant ALE as ALE layer
+  participant PORT as XML HTTP port ZCPI_ORD
+  participant CPI as CPI IDoc sender /cxf/abc/idoc/orders
+  participant IF as iFlow
+  APP->>ALE: create ORDERS05 for partner ABCCPI
+  ALE->>ALE: read partner profile WE20, status 30
+  ALE->>PORT: pass IDoc
+  PORT->>CPI: HTTPS POST via SM59 ZCPI_IDOC_ORDERS
+  CPI->>IF: body is IDoc XML
+  IF-->>CPI: iFlow finished or failed
+  CPI-->>PORT: HTTP 200 or HTTP 500
+  PORT->>ALE: status 03 or 02
+</pre>
+      <div class="diagram-caption">Figure: The HTTP call stays open until the iFlow finishes (or until JMS persistence, if you decouple). A failure in the iFlow becomes status 02 in S/4HANA.</div>
+    </div>
+    <p>Key consequence: without decoupling, the S/4HANA work process waits while your iFlow calls the warehouse. If the warehouse is down, the IDoc goes to status 02 and S/4HANA operations must reprocess it. With a JMS receiver right after the IDoc sender (<a href="27-exception-handling-jms-retry.html">Topic 27</a>), CPI answers 200 as soon as the IDoc is safely queued and retries on its own.</p>
+
+    <h3>3.10 IDoc sender channel: configuration reference</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td>Name</td><td>Free text</td><td>Channel name</td><td><code>S4D_IDOC_IN</code></td><td>-</td></tr>
+        <tr><td>Connection</td><td>Address</td><td>Relative path starting with <code>/</code></td><td>Endpoint becomes <code>https://&lt;runtime-host&gt;/cxf&lt;Address&gt;</code></td><td><code>/abc/idoc/orders</code></td><td>Unique per tenant; deployment fails or conflicts if another iFlow uses it. One address per message type keeps routing simple</td></tr>
+        <tr><td>Connection</td><td>Authorization</td><td>User Role, Client Certificate</td><td>How the caller is authorized</td><td>User Role</td><td>Client Certificate needs the certificate mapped or a certificate-type service key (<a href="30-security-essentials.html">Topic 30</a>)</td></tr>
+        <tr><td>Connection</td><td>User Role</td><td>A role name, default <code>ESBMessaging.send</code></td><td>Role the calling client must have</td><td><code>ESBMessaging.send</code></td><td>The S/4HANA SM59 user is the <code>clientid</code> of a service key, the password its <code>clientsecret</code></td></tr>
+        <tr><td>Connection</td><td>Further options (release dependent)</td><td>-</td><td>Newer versions can offer options such as handling of the IDoc number or maximum message size</td><td>-</td><td>Read the field help in your tenant; label may differ by release; check SAP Help</td></tr>
+      </tbody>
+    </table>
+    <p>Headers the IDoc adapter is documented to set (verify the list under "Headers and Exchange Properties Provided by the Integration Framework" in SAP Help for your release):</p>
+    <table>
+      <thead><tr><th>Header</th><th>Content</th><th>Typical use</th></tr></thead>
+      <tbody>
+        <tr><td><code>SapIDocType</code></td><td>Basic type, for example ORDERS05</td><td>Route different IDoc types arriving on one address</td></tr>
+        <tr><td><code>SapIDocTransferId</code></td><td>Transfer ID of the HTTP call</td><td>Correlation in logs</td></tr>
+        <tr><td><code>SapIDocDbId</code></td><td>IDoc number (sender: from S/4; receiver: number returned by S/4)</td><td>Application ID in Monitor, duplicate checks</td></tr>
+      </tbody>
+    </table>
+    <p>If a header is not available in your release, read the number with XPath <code>/*/IDOC/EDI_DC40/DOCNUM</code> in a Content Modifier. That always works.</p>
+
+    <h3>3.11 IDoc receiver channel: configuration reference</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Connection</td><td>Address</td><td>URL</td><td>SOAP IDoc inbound endpoint of the ABAP system</td><td><code>https://s4d-virtual:44300/sap/bc/srt/idoc?sap-client=100</code></td><td>Use the Cloud Connector virtual host and port; the service must be activated with SRTIDOC (see Part E)</td></tr>
+        <tr><td>Connection</td><td>Proxy Type</td><td>Internet, On-Premise</td><td>On-Premise routes through Cloud Connector</td><td>On-Premise</td><td>Internet only for systems reachable publicly (rare)</td></tr>
+        <tr><td>Connection</td><td>Location ID</td><td>Text or expression</td><td>Selects the Cloud Connector</td><td><code>ABC_PUNE</code></td><td>Must match exactly</td></tr>
+        <tr><td>Connection</td><td>Content Type</td><td>Application/x-sap.idoc, Text/XML (labels may differ by release)</td><td>Format of the posted IDoc</td><td>Application/x-sap.idoc</td><td>Must be accepted by the endpoint; SAP Help explains which one to use with SRTIDOC</td></tr>
+        <tr><td>Connection</td><td>Authentication</td><td>Basic, Client Certificate, Principal Propagation (options depend on proxy type)</td><td>Logon to S/4HANA</td><td>Basic</td><td>Basic needs a User Credentials artifact</td></tr>
+        <tr><td>Connection</td><td>Credential Name</td><td>Name of a User Credentials artifact</td><td>User and password</td><td><code>ABC_S4_USER</code></td><td>Deployed in Security Material</td></tr>
+        <tr><td>Connection</td><td>Private Key Alias</td><td>Keystore alias</td><td>For Client Certificate</td><td><code>abc_cpi_client</code></td><td>S/4 must map the certificate to a user</td></tr>
+        <tr><td>Connection</td><td>Timeout (in ms)</td><td>Number</td><td>Maximum wait for the response</td><td><code>60000</code></td><td>Large IDocs posted synchronously in S/4 need more</td></tr>
+        <tr><td>Connection</td><td>Compress Message, Allow Chunking, other options</td><td>Checkboxes (release dependent)</td><td>Transport options</td><td>Defaults</td><td>Label may differ by release; check SAP Help</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.12 Certificates in one picture</h3>
+    <table>
+      <thead><tr><th>Direction</th><th>Who must trust whom</th><th>Where</th></tr></thead>
+      <tbody>
+        <tr><td>S/4HANA calls CPI (IDoc outbound)</td><td>S/4HANA must trust the CPI runtime server certificate: import its <strong>root CA</strong> into the SSL client PSE used by the SM59 destination</td><td><span class="tcode">STRUST</span>: "SSL client Anonymous" or "SSL client Standard"</td></tr>
+        <tr><td>S/4HANA calls CPI with client certificate</td><td>CPI must accept the S/4HANA client certificate</td><td>S/4: own certificate in the SSL client PSE; BTP: certificate-type service key or certificate mapping</td></tr>
+        <tr><td>CPI calls S/4HANA (RFC, IDoc receiver)</td><td>Encrypted tunnel CPI to Cloud Connector is handled by SAP; Cloud Connector to S/4HANA HTTPS needs Cloud Connector to trust the S/4 server certificate if trust checking is enabled there</td><td>Cloud Connector administration (trust configuration)</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">ECC vs S/4HANA, Neo vs Cloud Foundry</span>ECC and S/4HANA on-premise use the same ALE transactions and IDoc mechanics. S/4HANA extends some segments for 40-character material numbers and may favour new output management (BRF+) over classic message control (NAST) for documents such as purchase orders; how an ORDERS IDoc is triggered therefore depends on configuration. SAP S/4HANA Cloud public edition does not offer classic ALE configuration; use its released APIs and communication arrangements instead. On Neo (legacy) the IDoc endpoint path and authentication differed; build new interfaces on Cloud Foundry.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>Five parts. Do A if you have Cloud Connector and an S/4HANA system; B and C are the classic outbound IDoc lab; D is the same lab without S/4HANA; E is inbound MATMAS. Every part ends with something you can verify.</p>
+
+    <h3>Part A: RFC lookup of a material (25 minutes)</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  C["curl JSON material and plant"] --> S(["Start HTTPS /abc/rfc/material"])
+  S --> G["Groovy: validate and build RFC XML"]
+  G --> RR["Request Reply"]
+  RR -->|"RFC ABC_S4D_RFC"| S4["S4D BAPI_MATERIAL_GET_DETAIL"]
+  RR --> X["XSLT: response to MaterialDetail"]
+  X --> R["Router: RETURN TYPE is E"]
+  R --> J["XML to JSON Converter"]
+  J --> E1(["End: JSON reply"])
+</pre>
+      <div class="diagram-caption">Figure: iFlow ABC_CPI_to_S4_MaterialDetail_RFC.</div>
+    </div>
+    <ol class="steps">
+      <li><strong>Test the BAPI in S/4HANA first</strong> SAP GUI → <span class="tcode">SE37</span>, Function Module <code>BAPI_MATERIAL_GET_DETAIL</code>, Test/Execute (F8). Enter MATERIAL <code>FG100</code>, PLANT <code>1000</code>, Execute.
+        <div class="callout tip"><span class="c-title">What you should see</span>Export parameter <code>MATERIAL_GENERAL_DATA</code> filled with description "Steel Cabinet" and base unit; RETURN empty or type S. If RETURN says the material does not exist, use a material that exists in your system.</div>
+      </li>
+      <li><strong>Expose the functions in Cloud Connector</strong> Cloud Connector admin UI → your subaccount → <span class="path">Cloud To On-Premise → Access Control</span>. Add a system mapping: Back-end Type ABAP System, Protocol RFC, without load balancing, Application Server <code>s4dapp01.abc.local</code>, Instance Number <code>00</code>, Virtual Application Server <code>s4d-virtual</code>, Virtual Instance <code>00</code>, Principal Type None. Then on the mapping, Resources → Add: <code>BAPI_MATERIAL_GET_DETAIL</code> (exact name), <code>RFC_PING</code> (exact name).
+        <div class="callout tip"><span class="c-title">What you should see</span>The mapping row with status reachable (green). Resources listed with an "exact name" icon.</div>
+      </li>
+      <li><strong>Create the RFC destination</strong> BTP cockpit → <span class="path">abc-dev → Connectivity → Destinations → Create Destination</span>. Name <code>ABC_S4D_RFC</code>, Type <code>RFC</code>, Proxy Type <code>OnPremise</code>, Location ID <code>ABC_PUNE</code>, User <code>CPI_RFC</code>, Password (from Basis). Add Additional Properties: <code>jco.client.ashost</code> = <code>s4d-virtual</code>, <code>jco.client.sysnr</code> = <code>00</code>, <code>jco.client.client</code> = <code>100</code>, <code>jco.client.lang</code> = <code>EN</code>. Save.</li>
+      <li><strong>Create the iFlow</strong> <span class="path">Integration Suite → Design → Integrations and APIs → ABC_Order_Integration → Edit → Add → Integration Flow</span>. Name <code>ABC_CPI_to_S4_MaterialDetail_RFC</code>. OK, then open it and click Edit.</li>
+      <li><strong>HTTPS sender</strong> Connect Sender to Start, adapter HTTPS. Address <code>/abc/rfc/material</code>, CSRF Protected unchecked, User Role <code>ESBMessaging.send</code>.</li>
+      <li><strong>Groovy script "Build RFC request"</strong> Add <span class="path">Message Transformers → Script → Groovy Script</span> after Start, create script <code>BuildMaterialRfcRequest.groovy</code> with the code from Chapter 5.1. It validates the input and stores <code>material</code> and <code>plant</code> as exchange properties.</li>
+      <li><strong>Request Reply and RFC receiver</strong> Add <span class="path">Call → External Call → Request Reply</span>. Add a Receiver participant <code>S4D</code> and connect Request Reply to it. Choose adapter <strong>RFC</strong>. Connection tab: RFC Destination <code>ABC_S4D_RFC</code>; leave Send Confirm Transaction unchecked (read-only BAPI).</li>
+      <li><strong>XSLT mapping</strong> Add <span class="path">Mapping → XSLT Mapping</span> after Request Reply, create <code>MaterialResponse.xsl</code> from Chapter 5.2.</li>
+      <li><strong>Router</strong> Add a Router. Route "Not found" with XML condition <code>/MaterialDetail/Status = 'E'</code>, route "Found" as default. On "Not found" add a Content Modifier setting header <code>CamelHttpResponseCode</code> = <code>404</code>.</li>
+      <li><strong>XML to JSON</strong> After the Router merge (or on both routes), add <span class="path">Converter → XML to JSON Converter</span>; leave "Use Namespace Mapping" unchecked, Suppress JSON Root Element unchecked (<a href="10-converters.html">Topic 10</a>). Set header <code>Content-Type</code> = <code>application/json</code>.</li>
+      <li><strong>Save, Deploy</strong> and copy the endpoint from <span class="path">Monitor → Manage Integration Content</span> (status Started).</li>
+      <li><strong>Call it</strong>
+        <div class="code"><div class="code-head"><span>Bash · call the RFC iFlow</span></div><pre><code>export CPI='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com'
+curl -s -u "$CLIENT_ID:$CLIENT_SECRET" -X POST "$CPI/http/abc/rfc/material" \
+  -H "Content-Type: application/json" \
+  -d '{"material":"FG100","plant":"1000"}'</code></pre></div>
+        <div class="code"><div class="code-head"><span>XML · rfc_material_response.xml (as returned by the adapter, abbreviated)</span></div><pre><code>&lt;ns0:BAPI_MATERIAL_GET_DETAIL.Response xmlns:ns0="urn:sap-com:document:sap:rfc:functions"&gt;
+  &lt;MATERIAL_GENERAL_DATA&gt;
+    &lt;MATL_DESC&gt;Steel Cabinet&lt;/MATL_DESC&gt;
+    &lt;MATL_TYPE&gt;FERT&lt;/MATL_TYPE&gt;
+    &lt;IND_SECTOR&gt;M&lt;/IND_SECTOR&gt;
+    &lt;MATL_GROUP&gt;FG-CAB&lt;/MATL_GROUP&gt;
+    &lt;BASE_UOM&gt;EA&lt;/BASE_UOM&gt;
+  &lt;/MATERIAL_GENERAL_DATA&gt;
+  &lt;RETURN&gt;
+    &lt;TYPE/&gt;
+    &lt;CODE/&gt;
+    &lt;MESSAGE/&gt;
+  &lt;/RETURN&gt;
+&lt;/ns0:BAPI_MATERIAL_GET_DETAIL.Response&gt;</code></pre></div>
+        <div class="code"><div class="code-head"><span>JSON · expected reply</span></div><pre><code>{
+  "MaterialDetail": {
+    "Material": "FG100",
+    "Plant": "1000",
+    "Description": "Steel Cabinet",
+    "MaterialType": "FERT",
+    "MaterialGroup": "FG-CAB",
+    "BaseUnit": "EA",
+    "Status": "S",
+    "Message": ""
+  }
+}</code></pre></div>
+        <div class="callout tip"><span class="c-title">What you should see</span>HTTP 200 with the JSON above. In Monitor, the MPL shows the RFC call step; with log level Trace you can open the request and response payloads. Material <code>NOPE99</code> returns HTTP 404 with Status <code>E</code>.</div>
+      </li>
+    </ol>
+
+    <h3>Part B: ALE configuration in S/4HANA for ORDERS to CPI (40 minutes, with Basis)</h3>
+    <p>Prepare the CPI side values first: runtime host <code>&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com</code>, address <code>/abc/idoc/orders</code>, and a service key (instance plan <code>integration-flow</code>, role <code>ESBMessaging.send</code>) named <code>abc-s4d-idoc-key</code> with its <code>clientid</code> and <code>clientsecret</code>.</p>
+    <ol class="steps">
+      <li><strong>Get the CPI root certificate</strong> On your laptop:
+        <div class="code"><div class="code-head"><span>Bash · show the certificate chain of the runtime host</span></div><pre><code>openssl s_client -connect &lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com:443 \
+  -servername &lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com -showcerts &lt;/dev/null
+# The last certificate in the chain is issued by the root CA. Save the root CA
+# certificate (download it from the CA's official site or export it with KeyStore Explorer)
+# as cpi_root_ca.cer</code></pre></div>
+      </li>
+      <li><strong>Trust it in STRUST</strong> <span class="tcode">STRUST</span> → switch to change mode → double-click <strong>SSL client SSL Client (Standard)</strong> (or Anonymous, whichever your SM59 will use) → <strong>Import certificate</strong> (button below the certificate area) → choose <code>cpi_root_ca.cer</code> → <strong>Add to Certificate List</strong> → Save.
+        <div class="callout tip"><span class="c-title">What you should see</span>The root CA appears in the certificate list of that PSE. Some systems need an ICM restart to pick up changes; Basis knows (<span class="tcode">SMICM</span>).</div>
+      </li>
+      <li><strong>Logical systems</strong> <span class="tcode">BD54</span> (or <span class="tcode">SALE</span> → Basic Settings → Logical Systems) → New Entries: <code>S4DCLNT100</code> "S/4HANA S4D client 100" (usually exists already) and <code>ABCCPI</code> "ABC Cloud Integration tenant". Save (a cross-client transport request may be required).</li>
+      <li><strong>Assign the own logical system to the client</strong> <span class="tcode">SCC4</span> → client 100 → Logical system <code>S4DCLNT100</code>. Only if empty; changing it in a running system breaks existing ALE.</li>
+      <li><strong>HTTP destination</strong> <span class="tcode">SM59</span> → Create → Connection Type <strong>G</strong> (HTTP Connection to External Server), name <code>ZCPI_IDOC_ORDERS</code>. Technical Settings: Target Host = runtime host, Service No. <code>443</code>, Path Prefix <code>/cxf/abc/idoc/orders</code>. Logon &amp; Security: Basic Authentication, User = <code>clientid</code>, Password = <code>clientsecret</code>; Security Options: SSL <strong>Active</strong>, SSL Certificate = the PSE from step 2. Save.</li>
+      <li><strong>Connection Test</strong> In SM59 click <strong>Connection Test</strong>.
+        <div class="callout tip"><span class="c-title">What you should see</span>Before the iFlow is deployed: HTTP 404 or 500 (the path does not exist yet), which already proves TLS and network. After deployment: a response from the IDoc endpoint (a GET is not a valid IDoc, so an error status is fine). An SSL error means step 2 is wrong; 401 means the credentials are wrong.</div>
+      </li>
+      <li><strong>XML HTTP port</strong> <span class="tcode">WE21</span> → XML HTTP → Create. Port <code>ZCPI_ORD</code>, Description "CPI orders", RFC destination <code>ZCPI_IDOC_ORDERS</code>, Content Type <code>Application/x-sap.idoc</code>, <strong>SOAP Protocol</strong> checked. Save.</li>
+      <li><strong>Partner profile</strong> <span class="tcode">WE20</span> → Partner Type LS → Create, Partner No. <code>ABCCPI</code>, Post Processing agent type <code>US</code> with your user (or an organisational unit). Save. In Outbound parameters click Add: Message Type <code>ORDERS</code>, Receiver port <code>ZCPI_ORD</code>, Output Mode <strong>Transfer IDoc Immediately</strong>, Basic type <code>ORDERS05</code>. Save.</li>
+      <li><strong>Check the message type assignment</strong> <span class="tcode">WE82</span>: ORDERS is assigned to ORDERS05 for your release (standard). <span class="tcode">WE81</span> lists message types. You only create entries here for custom message types.</li>
+      <li><strong>How real orders trigger the IDoc</strong> For purchase orders with classic output, the vendor (partner type LI) gets an output type such as NEU with medium EDI and its own WE20 entry with message control; with new output management the channel is configured in BRF+. For this lab you do not need either: WE19 creates the IDoc directly (Part C step 9).</li>
+    </ol>
+
+    <h3>Part C: the CPI iFlow for ORDERS05 to warehouse JSON (30 minutes)</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  S4["S4D: XML HTTP port ZCPI_ORD"] -->|"IDoc sender /abc/idoc/orders"| ST(["Start"])
+  ST --> CM["Content Modifier: IDoc number and order ID"]
+  CM --> G["Groovy: ORDERS05 to warehouse JSON"]
+  G --> RR["Request Reply"]
+  RR -->|"HTTP POST JSON"| WH["Warehouse API or mock"]
+  RR --> E1(["End"])
+</pre>
+      <div class="diagram-caption">Figure: iFlow ABC_S4_to_Warehouse_OrderIDoc. In production a JMS queue sits between the IDoc sender and the warehouse call (Chapter 6).</div>
+    </div>
+    <ol class="steps">
+      <li><strong>Create the iFlow</strong> In package <code>ABC_Order_Integration</code>: Add → Integration Flow, name <code>ABC_S4_to_Warehouse_OrderIDoc</code>.</li>
+      <li><strong>IDoc sender</strong> Rename Sender to <code>S4D</code>, connect it to Start, adapter <strong>IDoc</strong>, message protocol IDoc SOAP (only option in most releases). Connection tab: Address <code>/abc/idoc/orders</code>, Authorization User Role, User Role <code>ESBMessaging.send</code>.</li>
+      <li><strong>Content Modifier "Read control record"</strong> Exchange Property tab, Add: <code>IDocNumber</code>, Source Type XPath, Source Value <code>/*/IDOC[1]/EDI_DC40/DOCNUM</code>, Data Type <code>java.lang.String</code>; <code>OrderID</code>, XPath <code>/*/IDOC[1]/E1EDK01/BELNR</code>. Message Header tab: <code>SAP_ApplicationID</code>, Expression <code>${property.OrderID}</code> (this value is shown as Application ID in the message monitor and is searchable).</li>
+      <li><strong>Groovy "IDoc to JSON"</strong> Script → Groovy Script, name <code>Orders05ToWarehouseJson.groovy</code>, code from Chapter 5.3.</li>
+      <li><strong>Receiver call</strong> If you have a warehouse mock (Topic 30 mock iFlow or WireMock through Cloud Connector), add Request Reply and an HTTP receiver: Address <code>https://&lt;runtime-host&gt;/http/abc/mock/warehouse/orders</code>, Method POST, Authentication matching the mock. Without a mock, connect the script directly to End: the JSON will be visible in trace and as an MPL attachment (the script attaches it).</li>
+      <li><strong>Save and Deploy</strong> Wait for Started. In <span class="path">Monitor → Manage Integration Content</span> the Endpoints tab shows <code>https://&lt;runtime-host&gt;/cxf/abc/idoc/orders</code>.</li>
+      <li><strong>Set log level Trace</strong> on the artifact (it expires automatically), so you can see payloads per step (<a href="08-monitoring-debugging.html">Topic 8</a>).</li>
+      <li><strong>Prepare a test IDoc</strong> In S/4HANA you need an existing ORDERS05 IDoc as template, or you build one in WE19 from the basic type: <span class="tcode">WE19</span> → Basic type <code>ORDERS05</code> → Create. Fill the control record (double-click it): Receiver Port <code>ZCPI_ORD</code>, partner type LS, partner <code>ABCCPI</code>, message type <code>ORDERS</code>; sender partner LS <code>S4DCLNT100</code>. Add segments E1EDK01, E1EDKA1 (two), E1EDK02, E1EDK03, E1EDP01 with E1EDP19 and fill them with the values from the sample below.</li>
+      <li><strong>Send it</strong> In WE19 click <strong>Standard Outbound Processing</strong>. Confirm the popup.
+        <div class="callout tip"><span class="c-title">What you should see</span>A message "IDoc 0000000000123456 created" (your number). In <span class="tcode">WE02</span> the IDoc shows status 30 then 03. In CPI Monitor a Completed message with Application ID <code>4500000101</code>.</div>
+      </li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · orders05_4500000101.xml (what CPI receives in the body)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;ORDERS05&gt;
+  &lt;IDOC BEGIN="1"&gt;
+    &lt;EDI_DC40 SEGMENT="1"&gt;
+      &lt;TABNAM&gt;EDI_DC40&lt;/TABNAM&gt;
+      &lt;MANDT&gt;100&lt;/MANDT&gt;
+      &lt;DOCNUM&gt;0000000000123456&lt;/DOCNUM&gt;
+      &lt;DOCREL&gt;757&lt;/DOCREL&gt;
+      &lt;STATUS&gt;30&lt;/STATUS&gt;
+      &lt;DIRECT&gt;1&lt;/DIRECT&gt;
+      &lt;OUTMOD&gt;2&lt;/OUTMOD&gt;
+      &lt;IDOCTYP&gt;ORDERS05&lt;/IDOCTYP&gt;
+      &lt;MESTYP&gt;ORDERS&lt;/MESTYP&gt;
+      &lt;SNDPOR&gt;SAPS4D&lt;/SNDPOR&gt;
+      &lt;SNDPRT&gt;LS&lt;/SNDPRT&gt;
+      &lt;SNDPRN&gt;S4DCLNT100&lt;/SNDPRN&gt;
+      &lt;RCVPOR&gt;ZCPI_ORD&lt;/RCVPOR&gt;
+      &lt;RCVPRT&gt;LS&lt;/RCVPRT&gt;
+      &lt;RCVPRN&gt;ABCCPI&lt;/RCVPRN&gt;
+      &lt;CREDAT&gt;20261202&lt;/CREDAT&gt;
+      &lt;CRETIM&gt;101500&lt;/CRETIM&gt;
+    &lt;/EDI_DC40&gt;
+    &lt;E1EDK01 SEGMENT="1"&gt;
+      &lt;CURCY&gt;INR&lt;/CURCY&gt;
+      &lt;BSART&gt;NB&lt;/BSART&gt;
+      &lt;BELNR&gt;4500000101&lt;/BELNR&gt;
+    &lt;/E1EDK01&gt;
+    &lt;E1EDKA1 SEGMENT="1"&gt;
+      &lt;PARVW&gt;AG&lt;/PARVW&gt;
+      &lt;PARTN&gt;500000&lt;/PARTN&gt;
+      &lt;NAME1&gt;XYZ Retail Ltd.&lt;/NAME1&gt;
+    &lt;/E1EDKA1&gt;
+    &lt;E1EDKA1 SEGMENT="1"&gt;
+      &lt;PARVW&gt;WE&lt;/PARVW&gt;
+      &lt;PARTN&gt;500000&lt;/PARTN&gt;
+      &lt;NAME1&gt;XYZ Retail Ltd. Warehouse&lt;/NAME1&gt;
+      &lt;STRAS&gt;Plot 12, MIDC Bhosari&lt;/STRAS&gt;
+      &lt;ORT01&gt;Pune&lt;/ORT01&gt;
+      &lt;PSTLZ&gt;411026&lt;/PSTLZ&gt;
+      &lt;LAND1&gt;IN&lt;/LAND1&gt;
+    &lt;/E1EDKA1&gt;
+    &lt;E1EDK02 SEGMENT="1"&gt;
+      &lt;QUALF&gt;001&lt;/QUALF&gt;
+      &lt;BELNR&gt;4500000101&lt;/BELNR&gt;
+      &lt;DATUM&gt;20261202&lt;/DATUM&gt;
+    &lt;/E1EDK02&gt;
+    &lt;E1EDK03 SEGMENT="1"&gt;
+      &lt;IDDAT&gt;002&lt;/IDDAT&gt;
+      &lt;DATUM&gt;20261205&lt;/DATUM&gt;
+    &lt;/E1EDK03&gt;
+    &lt;E1EDK03 SEGMENT="1"&gt;
+      &lt;IDDAT&gt;012&lt;/IDDAT&gt;
+      &lt;DATUM&gt;20261202&lt;/DATUM&gt;
+    &lt;/E1EDK03&gt;
+    &lt;E1EDP01 SEGMENT="1"&gt;
+      &lt;POSEX&gt;00010&lt;/POSEX&gt;
+      &lt;MENGE&gt;2.000&lt;/MENGE&gt;
+      &lt;MENEE&gt;EA&lt;/MENEE&gt;
+      &lt;VPREI&gt;15000.00&lt;/VPREI&gt;
+      &lt;NETWR&gt;30000.00&lt;/NETWR&gt;
+      &lt;E1EDP19 SEGMENT="1"&gt;
+        &lt;QUALF&gt;001&lt;/QUALF&gt;
+        &lt;IDTNR&gt;FG100&lt;/IDTNR&gt;
+        &lt;KTEXT&gt;Steel Cabinet&lt;/KTEXT&gt;
+      &lt;/E1EDP19&gt;
+    &lt;/E1EDP01&gt;
+    &lt;E1EDP01 SEGMENT="1"&gt;
+      &lt;POSEX&gt;00020&lt;/POSEX&gt;
+      &lt;MENGE&gt;500.000&lt;/MENGE&gt;
+      &lt;MENEE&gt;EA&lt;/MENEE&gt;
+      &lt;VPREI&gt;35.00&lt;/VPREI&gt;
+      &lt;NETWR&gt;17500.00&lt;/NETWR&gt;
+      &lt;E1EDP19 SEGMENT="1"&gt;
+        &lt;QUALF&gt;001&lt;/QUALF&gt;
+        &lt;IDTNR&gt;PACK01&lt;/IDTNR&gt;
+        &lt;KTEXT&gt;Carton Box&lt;/KTEXT&gt;
+      &lt;/E1EDP19&gt;
+    &lt;/E1EDP01&gt;
+  &lt;/IDOC&gt;
+&lt;/ORDERS05&gt;</code></pre></div>
+    <p><code>DOCREL</code> is the SAP release of the sender and differs per system; segment selection here is the minimum the lab needs (a real ORDERS05 has more segments such as E1EDK14, E1EDP20, E1EDS01).</p>
+    <div class="code"><div class="code-head"><span>JSON · warehouse_order.json (expected output)</span></div><pre><code>{
+    "source": "S4D",
+    "orders": [
+        {
+            "idocNumber": "0000000000123456",
+            "orderId": "4500000101",
+            "orderType": "NB",
+            "orderDate": "2026-12-02",
+            "requestedDelivery": "2026-12-05",
+            "currency": "INR",
+            "soldTo": "500000",
+            "shipTo": {
+                "partner": "500000",
+                "name": "XYZ Retail Ltd. Warehouse",
+                "street": "Plot 12, MIDC Bhosari",
+                "city": "Pune",
+                "postalCode": "411026",
+                "country": "IN"
+            },
+            "items": [
+                {
+                    "line": "00010",
+                    "material": "FG100",
+                    "description": "Steel Cabinet",
+                    "quantity": 2,
+                    "unit": "EA",
+                    "price": 15000,
+                    "netValue": 30000
+                },
+                {
+                    "line": "00020",
+                    "material": "PACK01",
+                    "description": "Carton Box",
+                    "quantity": 500,
+                    "unit": "EA",
+                    "price": 35,
+                    "netValue": 17500
+                }
+            ]
+        }
+    ]
+}</code></pre></div>
+
+    <h3>Part D: no S/4HANA? Post the IDoc with curl (10 minutes)</h3>
+    <p>The IDoc sender is a SOAP endpoint. S/4HANA (with "SOAP Protocol" checked in WE21) wraps the IDoc in a SOAP envelope; you do the same. The adapter removes the envelope, so the iFlow body is identical to Part C.</p>
+    <ol class="steps">
+      <li><strong>Create the envelope file</strong> Save the following as <code>orders05_soap.xml</code>, pasting the complete <code>&lt;ORDERS05&gt;</code> element from Part C (without the <code>&lt;?xml ...?&gt;</code> line) inside the Body.
+        <div class="code"><div class="code-head"><span>XML · orders05_soap.xml</span></div><pre><code>&lt;soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"&gt;
+  &lt;soapenv:Header/&gt;
+  &lt;soapenv:Body&gt;
+    &lt;ORDERS05&gt;
+      &lt;IDOC BEGIN="1"&gt;
+        &lt;!-- paste EDI_DC40 and all segments from Part C here --&gt;
+      &lt;/IDOC&gt;
+    &lt;/ORDERS05&gt;
+  &lt;/soapenv:Body&gt;
+&lt;/soapenv:Envelope&gt;</code></pre></div>
+      </li>
+      <li><strong>Check it is well formed</strong> <code>xmllint --noout orders05_soap.xml</code> prints nothing when the file is fine.</li>
+      <li><strong>Post it</strong>
+        <div class="code"><div class="code-head"><span>Bash · simulate S/4HANA</span></div><pre><code>curl -i -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -X POST "$CPI/cxf/abc/idoc/orders" \
+  -H "Content-Type: text/xml; charset=UTF-8" \
+  -H 'SOAPAction: ""' \
+  --data-binary @orders05_soap.xml</code></pre></div>
+        <div class="callout tip"><span class="c-title">What you should see</span>HTTP 200 and a short SOAP response. In Monitor a Completed MPL with Application ID 4500000101 and the attachment <code>WarehouseOrder.json</code>. Content types and the exact SOAP response may differ by release; if your tenant rejects <code>text/xml</code>, try <code>application/x-sap.idoc</code>, and whether the endpoint also accepts a bare IDoc without envelope depends on the release, so the envelope is the safe choice.</div>
+      </li>
+      <li><strong>Negative test</strong> Post the same file with a wrong secret: HTTP 401 and no MPL. Post a file with a broken tag: HTTP 500 and a Failed MPL.</li>
+    </ol>
+
+    <h3>Part E: CPI to S/4HANA, MATMAS inbound (35 minutes)</h3>
+    <p>The product team's PLM tool posts JSON for a new finished good; CPI turns it into a <code>MATMAS05</code> IDoc and posts it into S/4HANA through Cloud Connector.</p>
+    <ol class="steps">
+      <li><strong>Activate the SOAP IDoc inbound in S/4HANA</strong> (Basis) Make sure the web service runtime is configured (<span class="tcode">SRT_ADMIN</span>, technical setup; often already done), then run <span class="tcode">SRTIDOC</span> and register the service with defaults. Check in <span class="tcode">SICF</span> that <code>/sap/bc/srt/idoc</code> is active. The exact screens differ by release; follow SAP Help "IDoc over SOAP" for your version.</li>
+      <li><strong>Partner profile for inbound</strong> <span class="tcode">WE20</span> → LS <code>ABCCPI</code> → Inbound parameters → Add: Message Type <code>MATMAS</code>, Process Code <code>MATM</code>, Trigger Immediately (or by background program in production). Save.</li>
+      <li><strong>Cloud Connector HTTP mapping</strong> Access Control → Add: Back-end Type ABAP System, Protocol HTTPS, Internal Host <code>s4dapp01.abc.local:44300</code>, Virtual Host <code>s4d-virtual:44300</code>. Resource: URL path <code>/sap/bc/srt/idoc</code>, Access Policy "Path only" (no sub-paths needed).</li>
+      <li><strong>Security Material</strong> <span class="path">Monitor → Security Material → Create → User Credentials</span>: Name <code>ABC_S4_USER</code>, user <code>CPI_IDOC</code> with inbound IDoc authorizations, Deploy.</li>
+      <li><strong>Create the iFlow</strong> <code>ABC_PLM_to_S4_MaterialIDoc</code>: HTTPS sender <code>/abc/plm/material</code> → Groovy <code>BuildMatmas05.groovy</code> (Chapter 5.4) → End, with an IDoc receiver channel from End to Receiver <code>S4D</code>.</li>
+      <li><strong>IDoc receiver</strong> Address <code>https://s4d-virtual:44300/sap/bc/srt/idoc?sap-client=100</code>, Proxy Type On-Premise, Location ID <code>ABC_PUNE</code>, Content Type <code>Application/x-sap.idoc</code>, Authentication Basic, Credential Name <code>ABC_S4_USER</code>. Save and Deploy.</li>
+      <li><strong>Call it</strong>
+        <div class="code"><div class="code-head"><span>Bash · post plm_material.json</span></div><pre><code>cat &gt; plm_material.json &lt;&lt;'EOF'
+{
+  "material": "FG200",
+  "type": "FERT",
+  "industry": "M",
+  "baseUnit": "EA",
+  "group": "FG-CAB",
+  "descriptions": [ { "lang": "E", "langIso": "EN", "text": "Steel Cabinet Large" } ],
+  "plants": [ "1000" ]
+}
+EOF
+curl -i -u "$CLIENT_ID:$CLIENT_SECRET" -X POST "$CPI/http/abc/plm/material" \
+  -H "Content-Type: application/json" --data-binary @plm_material.json</code></pre></div>
+        <div class="callout tip"><span class="c-title">What you should see</span>HTTP 200 from CPI. In S/4HANA <span class="tcode">WE02</span> (inbound, message type MATMAS) a new IDoc with status 64 then 53 "Application document posted", or 51 with a message such as a missing mandatory field for the plant view. Status 51 is a business-data issue, not an integration issue: the integration worked.</div>
+      </li>
+      <li><strong>Reprocess after a fix</strong> Correct the data (or the customizing), then <span class="tcode">BD87</span> → select the IDoc → <strong>Process</strong>. Never resend from CPI an IDoc that already exists in status 51, or you create a duplicate.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · matmas05_FG200.xml (generated by the script)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;MATMAS05&gt;
+  &lt;IDOC BEGIN="1"&gt;
+    &lt;EDI_DC40 SEGMENT="1"&gt;
+      &lt;TABNAM&gt;EDI_DC40&lt;/TABNAM&gt;
+      &lt;DIRECT&gt;2&lt;/DIRECT&gt;
+      &lt;IDOCTYP&gt;MATMAS05&lt;/IDOCTYP&gt;
+      &lt;MESTYP&gt;MATMAS&lt;/MESTYP&gt;
+      &lt;SNDPOR&gt;ABCCPI&lt;/SNDPOR&gt;
+      &lt;SNDPRT&gt;LS&lt;/SNDPRT&gt;
+      &lt;SNDPRN&gt;ABCCPI&lt;/SNDPRN&gt;
+      &lt;RCVPOR&gt;SAPS4D&lt;/RCVPOR&gt;
+      &lt;RCVPRT&gt;LS&lt;/RCVPRT&gt;
+      &lt;RCVPRN&gt;S4DCLNT100&lt;/RCVPRN&gt;
+    &lt;/EDI_DC40&gt;
+    &lt;E1MARAM SEGMENT="1"&gt;
+      &lt;MSGFN&gt;005&lt;/MSGFN&gt;
+      &lt;MATNR&gt;FG200&lt;/MATNR&gt;
+      &lt;MTART&gt;FERT&lt;/MTART&gt;
+      &lt;MBRSH&gt;M&lt;/MBRSH&gt;
+      &lt;MATKL&gt;FG-CAB&lt;/MATKL&gt;
+      &lt;MEINS&gt;EA&lt;/MEINS&gt;
+      &lt;E1MAKTM SEGMENT="1"&gt;
+        &lt;MSGFN&gt;005&lt;/MSGFN&gt;
+        &lt;SPRAS&gt;E&lt;/SPRAS&gt;
+        &lt;MAKTX&gt;Steel Cabinet Large&lt;/MAKTX&gt;
+        &lt;SPRAS_ISO&gt;EN&lt;/SPRAS_ISO&gt;
+      &lt;/E1MAKTM&gt;
+      &lt;E1MARCM SEGMENT="1"&gt;
+        &lt;MSGFN&gt;005&lt;/MSGFN&gt;
+        &lt;WERKS&gt;1000&lt;/WERKS&gt;
+      &lt;/E1MARCM&gt;
+    &lt;/E1MARAM&gt;
+  &lt;/IDOC&gt;
+&lt;/MATMAS05&gt;</code></pre></div>
+    <div class="callout warn"><span class="c-title">Sender port in inbound IDocs</span>Which value S/4HANA expects in <code>SNDPOR</code> for SOAP inbound IDocs depends on its configuration: some systems require a port that exists in WE21, others accept a free value. If the IDoc fails with a port-related status (56 or a control record error in WE02), agree the port name with Basis and set it in the script. The values above follow the lab naming.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 Groovy: validate input and build the RFC request</h3>
+    <div class="code"><div class="code-head"><span>Groovy · BuildMaterialRfcRequest.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonSlurper
+import groovy.xml.MarkupBuilder
+
+def Message processData(Message message) {
+    def input = new JsonSlurper().parse(message.getBody(java.io.Reader))
+    def material = (input.material ?: '').toString().trim().toUpperCase()
+    def plant    = (input.plant ?: '').toString().trim()
+
+    // Whitelist validation: only characters a material number can contain
+    if (!(material ==~ /[A-Z0-9_\-]{1,40}/)) {
+        throw new IllegalArgumentException("Invalid material: " + material)
+    }
+    if (plant &amp;&amp; !(plant ==~ /[A-Z0-9]{4}/)) {
+        throw new IllegalArgumentException("Invalid plant: " + plant)
+    }
+
+    def sw  = new StringWriter()
+    def xml = new MarkupBuilder(sw)
+    xml.'ns0:BAPI_MATERIAL_GET_DETAIL'('xmlns:ns0': 'urn:sap-com:document:sap:rfc:functions') {
+        MATERIAL(material)
+        if (plant) { PLANT(plant) }
+    }
+
+    message.setProperty('material', material)
+    message.setProperty('plant', plant)
+    message.setBody(sw.toString())
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line(s)</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>JsonSlurper().parse(... Reader)</code></td><td>Reads the JSON body as a stream instead of a String copy.</td></tr>
+        <tr><td><code>==~ /[A-Z0-9_\-]{1,40}/</code></td><td>Full-match regex. Rejects anything unexpected before it reaches S/4HANA. The exception fails the message and the caller gets HTTP 500; add an exception subprocess for a friendly 400.</td></tr>
+        <tr><td><code>MarkupBuilder</code></td><td>Builds the XML and escapes special characters, so no XML injection is possible.</td></tr>
+        <tr><td><code>'ns0:BAPI_...'('xmlns:ns0': ...)</code></td><td>Quoted method name creates the prefixed root with its namespace declaration.</td></tr>
+        <tr><td><code>setProperty</code></td><td>Keeps the inputs for the XSLT (the BAPI response does not echo them).</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">The same in a Content Modifier?</span>For a GET with query parameters you could set the body in a Content Modifier with an expression such as <code>&lt;MATERIAL&gt;${header.material}&lt;/MATERIAL&gt;</code>. It works, but it neither validates nor escapes. Use it only for values that are already trusted.</div>
+
+    <h3>5.2 XSLT: RFC response to a clean structure</h3>
+    <div class="code"><div class="code-head"><span>XSLT 2.0 · MaterialResponse.xsl</span></div><pre><code>&lt;xsl:stylesheet version="2.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:ns0="urn:sap-com:document:sap:rfc:functions"
+    exclude-result-prefixes="ns0"&gt;
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+
+  &lt;!-- CPI passes exchange properties and headers as parameters (Topic 20) --&gt;
+  &lt;xsl:param name="material"/&gt;
+  &lt;xsl:param name="plant"/&gt;
+
+  &lt;xsl:template match="/ns0:BAPI_MATERIAL_GET_DETAIL.Response"&gt;
+    &lt;xsl:variable name="rawType" select="normalize-space(RETURN/TYPE)"/&gt;
+    &lt;xsl:variable name="type" select="if ($rawType = '') then 'S'
+                                      else if ($rawType = 'A') then 'E'
+                                      else $rawType"/&gt;
+    &lt;MaterialDetail&gt;
+      &lt;Material&gt;&lt;xsl:value-of select="$material"/&gt;&lt;/Material&gt;
+      &lt;Plant&gt;&lt;xsl:value-of select="$plant"/&gt;&lt;/Plant&gt;
+      &lt;Description&gt;&lt;xsl:value-of select="MATERIAL_GENERAL_DATA/MATL_DESC"/&gt;&lt;/Description&gt;
+      &lt;MaterialType&gt;&lt;xsl:value-of select="MATERIAL_GENERAL_DATA/MATL_TYPE"/&gt;&lt;/MaterialType&gt;
+      &lt;MaterialGroup&gt;&lt;xsl:value-of select="MATERIAL_GENERAL_DATA/MATL_GROUP"/&gt;&lt;/MaterialGroup&gt;
+      &lt;BaseUnit&gt;&lt;xsl:value-of select="MATERIAL_GENERAL_DATA/BASE_UOM"/&gt;&lt;/BaseUnit&gt;
+      &lt;Status&gt;&lt;xsl:value-of select="$type"/&gt;&lt;/Status&gt;
+      &lt;Message&gt;&lt;xsl:value-of select="normalize-space(RETURN/MESSAGE)"/&gt;&lt;/Message&gt;
+    &lt;/MaterialDetail&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <ul>
+      <li>Children of the response root (<code>MATERIAL_GENERAL_DATA</code>, <code>RETURN</code>) have <strong>no namespace</strong>, so they are selected without prefix. Only the root is namespaced.</li>
+      <li>Empty RETURN means success; type A (abort) is treated like E.</li>
+      <li>When RETURN is a table (newer BAPIs use <code>BAPIRET2</code> tables), select <code>RETURN/item[TYPE = ('E','A')]</code> instead.</li>
+    </ul>
+    <div class="code"><div class="code-head"><span>Bash · test the XSLT locally with Saxon-HE</span></div><pre><code>java -jar saxon-he-12.5.jar -s:rfc_material_response.xml -xsl:MaterialResponse.xsl \
+  material=FG100 plant=1000</code></pre></div>
+
+    <h3>5.3 Groovy: ORDERS05 to warehouse JSON</h3>
+    <div class="code"><div class="code-head"><span>Groovy · Orders05ToWarehouseJson.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonOutput
+
+def Message processData(Message message) {
+    def root = new XmlSlurper().parse(message.getBody(java.io.Reader))
+
+    // IDoc dates are YYYYMMDD
+    def toDate = { String s -&gt;
+        s?.trim()?.length() == 8 ? "${s[0..3]}-${s[4..5]}-${s[6..7]}".toString() : null
+    }
+    // IDoc numbers are text such as "2.000" or "5.000-" (trailing minus)
+    def toNum = { String s -&gt;
+        def t = s?.trim()
+        if (!t) return null
+        boolean neg = t.endsWith('-')
+        if (neg) t = t[0..-2]
+        def n = new BigDecimal(new BigDecimal(t).stripTrailingZeros().toPlainString())
+        neg ? n.negate() : n
+    }
+
+    // One XML document can contain several IDOC elements (packaging)
+    def orders = root.IDOC.collect { idoc -&gt;
+        def head   = idoc.E1EDK01
+        def soldTo = idoc.E1EDKA1.find { it.PARVW.text() == 'AG' }
+        def shipTo = idoc.E1EDKA1.find { it.PARVW.text() == 'WE' }
+        def poRef  = idoc.E1EDK02.find { it.QUALF.text() == '001' }
+        [
+            idocNumber       : idoc.EDI_DC40.DOCNUM.text(),
+            orderId          : head.BELNR.text() ?: poRef.BELNR.text(),
+            orderType        : head.BSART.text(),
+            orderDate        : toDate(idoc.E1EDK03.find { it.IDDAT.text() == '012' }.DATUM.text()),
+            requestedDelivery: toDate(idoc.E1EDK03.find { it.IDDAT.text() == '002' }.DATUM.text()),
+            currency         : head.CURCY.text(),
+            soldTo           : soldTo.PARTN.text(),
+            shipTo           : [
+                partner   : shipTo.PARTN.text(),
+                name      : shipTo.NAME1.text(),
+                street    : shipTo.STRAS.text(),
+                city      : shipTo.ORT01.text(),
+                postalCode: shipTo.PSTLZ.text(),
+                country   : shipTo.LAND1.text()
+            ],
+            items            : idoc.E1EDP01.collect { p -&gt;
+                def mat = p.E1EDP19.find { it.QUALF.text() == '001' }
+                [
+                    line       : p.POSEX.text(),
+                    material   : mat.IDTNR.text(),
+                    description: mat.KTEXT.text(),
+                    quantity   : toNum(p.MENGE.text()),
+                    unit       : p.MENEE.text(),
+                    price      : toNum(p.VPREI.text()),
+                    netValue   : toNum(p.NETWR.text())
+                ]
+            }
+        ]
+    }
+
+    def source = root.IDOC[0].EDI_DC40.SNDPOR.text().replaceFirst(/^SAP/, '')
+    def json = JsonOutput.prettyPrint(JsonOutput.toJson([source: source, orders: orders]))
+
+    def log = messageLogFactory.getMessageLog(message)
+    if (log != null) {
+        log.addAttachmentAsString('WarehouseOrder.json', json, 'application/json')
+    }
+    message.setHeader('Content-Type', 'application/json')
+    message.setBody(json)
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Construct</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td><code>root.IDOC.collect</code></td><td>Handles 1 to n IDocs per HTTP call. With "Collect IDocs" and a packet size in WE20, S/4HANA sends several IDocs in one document; a mapping that reads only <code>IDOC[1]</code> silently loses orders.</td></tr>
+        <tr><td><code>find { it.PARVW.text() == 'WE' }</code></td><td>Segments are generic; the qualifier (PARVW, QUALF, IDDAT) tells you what the segment means. Always select by qualifier, never by position.</td></tr>
+        <tr><td>Missing segment</td><td><code>find</code> returns an empty result, <code>text()</code> returns "", so the code does not throw; the JSON gets "" or null.</td></tr>
+        <tr><td><code>toNum</code></td><td>Turns <code>"2.000"</code> into 2 and <code>"15000.00"</code> into 15000; handles the SAP trailing minus. <code>toPlainString</code> avoids output like <code>1.5E+4</code>.</td></tr>
+        <tr><td><code>replaceFirst(/^SAP/, '')</code></td><td>Sender port SAPS4D becomes S4D.</td></tr>
+        <tr><td><code>addAttachmentAsString</code></td><td>Makes the JSON visible in the MPL even without trace. Remove or limit it in production for large volumes (<a href="08-monitoring-debugging.html">Topic 8</a>).</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">Groovy runtime version</span><code>new XmlSlurper()</code> without import works where the tenant runs Groovy 2.x (class in <code>groovy.util</code>). If your tenant offers a newer Groovy runtime, import <code>groovy.xml.XmlSlurper</code> explicitly; it works on both.</div>
+
+    <h3>5.4 Groovy: JSON to MATMAS05</h3>
+    <div class="code"><div class="code-head"><span>Groovy · BuildMatmas05.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonSlurper
+import groovy.xml.MarkupBuilder
+
+def Message processData(Message message) {
+    def m = new JsonSlurper().parse(message.getBody(java.io.Reader))
+    def matnr = (m.material ?: '').toString().trim().toUpperCase()
+    if (!(matnr ==~ /[A-Z0-9_\-]{1,18}/)) {
+        throw new IllegalArgumentException("Invalid material number: " + matnr)
+    }
+
+    def sw = new StringWriter()
+    sw &lt;&lt; '&lt;?xml version="1.0" encoding="UTF-8"?&gt;\n'
+    def xml = new MarkupBuilder(sw)
+    xml.MATMAS05 {
+        IDOC(BEGIN: '1') {
+            EDI_DC40(SEGMENT: '1') {
+                TABNAM('EDI_DC40')
+                DIRECT('2')
+                IDOCTYP('MATMAS05')
+                MESTYP('MATMAS')
+                SNDPOR('ABCCPI')
+                SNDPRT('LS')
+                SNDPRN('ABCCPI')
+                RCVPOR('SAPS4D')
+                RCVPRT('LS')
+                RCVPRN('S4DCLNT100')
+            }
+            E1MARAM(SEGMENT: '1') {
+                MSGFN('005')
+                MATNR(matnr)
+                MTART(m.type)
+                MBRSH(m.industry)
+                MATKL(m.group)
+                MEINS(m.baseUnit)
+                m.descriptions.each { d -&gt;
+                    E1MAKTM(SEGMENT: '1') {
+                        MSGFN('005')
+                        SPRAS(d.lang)
+                        MAKTX(d.text)
+                        SPRAS_ISO(d.langIso)
+                    }
+                }
+                m.plants.each { p -&gt;
+                    E1MARCM(SEGMENT: '1') {
+                        MSGFN('005')
+                        WERKS(p)
+                    }
+                }
+            }
+        }
+    }
+    message.setProperty('Material', matnr)
+    message.setHeader('SAP_ApplicationID', matnr)
+    message.setBody(sw.toString())
+    return message
+}</code></pre></div>
+    <ul>
+      <li>Segment order matters: control record first, then segments in the order of the IDoc type definition (<span class="tcode">WE30</span> / <span class="tcode">WE60</span> show it). Child segments (E1MAKTM, E1MARCM) are nested inside E1MARAM.</li>
+      <li><code>MSGFN</code> 005 means "replace"; 009 "original" and 004 "change" also exist. Check the documentation of the inbound function for what it supports.</li>
+      <li>The 18-character limit matches the classic MATNR field; for 40-character material numbers in S/4HANA check whether your release uses additional long fields in the segment (<span class="tcode">WE60</span>).</li>
+    </ul>
+
+    <h3>Variation 1: several IDoc types on one address</h3>
+    <p>Some teams point one port at one address for ORDERS and DESADV. Add a Router after Start with conditions on the header <code>SapIDocType</code> (or XPath <code>/*/IDOC/EDI_DC40/MESTYP = 'DESADV'</code>), then ProcessDirect to one iFlow per message type (<a href="28-adapters-overview.html">Topic 28</a>). Simpler to operate: one address per message type, one port per address.</p>
+
+    <h3>Variation 2: send an ALEAUD acknowledgement</h3>
+    <p>When the warehouse confirms, a second iFlow can return ALEAUD to S/4HANA through the IDoc receiver, so the original outbound IDoc moves to status 41 (application document created in target system). S/4HANA needs an inbound partner profile for message type <code>ALEAUD</code> (process code <code>AUD1</code>) for partner <code>ABCCPI</code>. Verify the segment fields in <span class="tcode">WE60</span> for <code>ALEAUD01</code> before relying on this sample.</p>
+    <div class="code"><div class="code-head"><span>XML · aleaud01.xml (structure sketch)</span></div><pre><code>&lt;ALEAUD01&gt;
+  &lt;IDOC BEGIN="1"&gt;
+    &lt;EDI_DC40 SEGMENT="1"&gt;
+      &lt;TABNAM&gt;EDI_DC40&lt;/TABNAM&gt;
+      &lt;DIRECT&gt;2&lt;/DIRECT&gt;
+      &lt;IDOCTYP&gt;ALEAUD01&lt;/IDOCTYP&gt;
+      &lt;MESTYP&gt;ALEAUD&lt;/MESTYP&gt;
+      &lt;SNDPOR&gt;ABCCPI&lt;/SNDPOR&gt;
+      &lt;SNDPRT&gt;LS&lt;/SNDPRT&gt;
+      &lt;SNDPRN&gt;ABCCPI&lt;/SNDPRN&gt;
+      &lt;RCVPOR&gt;SAPS4D&lt;/RCVPOR&gt;
+      &lt;RCVPRT&gt;LS&lt;/RCVPRT&gt;
+      &lt;RCVPRN&gt;S4DCLNT100&lt;/RCVPRN&gt;
+    &lt;/EDI_DC40&gt;
+    &lt;E1ADHDR SEGMENT="1"&gt;
+      &lt;MESTYP&gt;ORDERS&lt;/MESTYP&gt;
+      &lt;E1STATE SEGMENT="1"&gt;
+        &lt;DOCNUM&gt;0000000000123456&lt;/DOCNUM&gt;
+        &lt;STATUS&gt;41&lt;/STATUS&gt;
+        &lt;STATXT&gt;Order accepted by warehouse ABC-WH-PUNE&lt;/STATXT&gt;
+      &lt;/E1STATE&gt;
+    &lt;/E1ADHDR&gt;
+  &lt;/IDOC&gt;
+&lt;/ALEAUD01&gt;</code></pre></div>
+
+    <h3>Variation 3: write BAPI with commit</h3>
+    <p>To change data with a BAPI, set <strong>Send Confirm Transaction</strong> in the RFC channel and expose <code>BAPI_TRANSACTION_COMMIT</code> in Cloud Connector. After the call, check RETURN with an XPath Router condition such as <code>count(//RETURN/item[TYPE='E' or TYPE='A']) &gt; 0</code> and raise an error. For anything important, ask for a Z wrapper RFM that commits or rolls back by itself (Chapter 3.7).</p>
+
+    <h3>Variation 4: dynamic RFC destination</h3>
+    <p>ABC also runs <code>S4Q</code>. Set header <code>rfcDest</code> in a Content Modifier (constant per landscape, or from a value mapping) and enter <code>${header.rfcDest}</code> as destination in the channel. Keep the allowed values in a value mapping so a caller cannot choose arbitrary destinations.</p>
+
+    <h3>Variation 5: practise without S/4HANA (mock the BAPI)</h3>
+    <p>Create iFlow <code>ABC_Mock_S4_MaterialBAPI</code> with HTTPS sender <code>/abc/mock/rfc/material</code> and a Content Modifier whose body is the response XML from Part A. In your RFC lab iFlow, temporarily replace the RFC receiver with an HTTP receiver to this mock. Everything after the call (XSLT, Router, JSON) is then tested exactly as with a real system; switch back to RFC when you get access. Locally, the same logic can be practised with Saxon-HE (5.2) and the Groovy CLI using the Message mock from <a href="21-groovy-basics.html">Topic 21</a>.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>ABC's logistics head wants every released order (<code>4500000101</code> to <code>4500000110</code>) at the warehouse partner within two minutes, with no lost or duplicated orders, and wants S/4HANA users to see in <span class="tcode">WE02</span> whether the warehouse accepted each order. The warehouse API is sometimes down for maintenance at night.</p>
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant S4 as S4D ALE
+  participant IN as iFlow ABC_S4_to_Warehouse_OrderIDoc
+  participant Q as JMS queue ABC_ORDERS_IDOC
+  participant OUT as iFlow ABC_JMS_to_Warehouse_Order
+  participant WH as Warehouse API
+  participant AUD as iFlow ABC_CPI_to_S4_ALEAUD
+  S4->>IN: ORDERS05 via XML HTTP port
+  IN->>Q: persist IDoc, duplicate check on DOCNUM
+  IN-->>S4: HTTP 200, status 03
+  Q->>OUT: consume with retry
+  OUT->>WH: POST JSON
+  WH-->>OUT: 201 accepted
+  OUT->>AUD: ProcessDirect with DOCNUM and status 41
+  AUD->>S4: ALEAUD01 via IDoc receiver and Cloud Connector
+</pre>
+      <div class="diagram-caption">Figure: Decoupled order flow with acknowledgement. S/4HANA is released immediately; CPI owns retries.</div>
+    </div>
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Interface technology</td><td>IDoc ORDERS05 over XML HTTP port</td><td>Standard output exists; no ABAP; reprocessable in BD87</td></tr>
+        <tr><td>Output mode</td><td>Transfer IDoc immediately</td><td>Two-minute SLA; collecting would delay</td></tr>
+        <tr><td>Decoupling</td><td>JMS queue <code>ABC_ORDERS_IDOC</code> right after the sender</td><td>Warehouse downtime must not create status 02 IDocs in S/4HANA</td></tr>
+        <tr><td>Duplicates</td><td>Idempotent Process Call on <code>DOCNUM</code></td><td>Basis may resend an IDoc with BD87 after a timeout although CPI already received it (<a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>)</td></tr>
+        <tr><td>Monitoring key</td><td><code>SAP_ApplicationID</code> = order number, custom header IDoc number</td><td>Support searches by order, S/4 team by IDoc</td></tr>
+        <tr><td>Acknowledgement</td><td>ALEAUD status 41 or 40</td><td>Business users see the result in S/4HANA without CPI access</td></tr>
+        <tr><td>Authentication S/4 to CPI</td><td>Dedicated service key <code>abc-s4d-idoc-key</code></td><td>Can be rotated without affecting other callers</td></tr>
+        <tr><td>Errors</td><td>Exception subprocess to <code>ABC_Common_Alert_Mail</code> after final retry</td><td>Shared alerting (<a href="27-exception-handling-jms-retry.html">Topic 27</a>, <a href="29-mail-sftp-compression.html">Topic 29</a>)</td></tr>
+      </tbody>
+    </table>
+    <h3>Build summary</h3>
+    <ol>
+      <li>S/4HANA: Part B configuration, plus inbound partner profile ALEAUD / AUD1 for <code>ABCCPI</code>.</li>
+      <li>CPI inbound iFlow: IDoc sender → Content Modifier (IDoc number, order ID) → Idempotent Process Call → JMS receiver <code>ABC_ORDERS_IDOC</code>.</li>
+      <li>CPI outbound iFlow: JMS sender (retry with exponential back-off, max 10 hours) → Groovy 5.3 → HTTP receiver → ProcessDirect to the ALEAUD iFlow.</li>
+      <li>ALEAUD iFlow: ProcessDirect sender → Groovy builds ALEAUD01 → IDoc receiver to <code>/sap/bc/srt/idoc?sap-client=100</code>.</li>
+    </ol>
+    <h3>Test data in, result out</h3>
+    <table>
+      <thead><tr><th>Input</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td>IDoc for 4500000101 (2 items)</td><td>Warehouse receives JSON from Part C; S/4 IDoc 03 then 41</td></tr>
+        <tr><td>Packet of 3 IDocs (4500000102 to 4500000104)</td><td>3 orders in one JSON <code>orders</code> array, 3 ALEAUD status records</td></tr>
+        <tr><td>Same IDoc 4500000101 resent with BD87</td><td>Idempotent Process Call skips it; nothing sent twice</td></tr>
+        <tr><td>Warehouse down 02:00 to 04:00</td><td>Messages wait in JMS, delivered at 04:05; S/4 shows 03 until then</td></tr>
+      </tbody>
+    </table>
+    <h3>Production monitoring</h3>
+    <ul>
+      <li>CPI: Monitor → Message Processing filtered by artifact, search by Application ID; JMS queue depth in Manage Message Queues.</li>
+      <li>S/4HANA: <span class="tcode">WE02</span> / <span class="tcode">WE05</span> by message type ORDERS and partner ABCCPI; status 02 alerts via the IDoc monitoring of your operations tool; <span class="tcode">BD87</span> for reprocessing.</li>
+      <li>Weekly check: outbound IDocs older than one day still in 03 (no ALEAUD) indicate a lost acknowledgement.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>How to test each piece</h3>
+    <table>
+      <thead><tr><th>Piece</th><th>Tool</th><th>Request</th></tr></thead>
+      <tbody>
+        <tr><td>RFC iFlow</td><td>curl / Bruno</td><td>POST <code>https://&lt;runtime-host&gt;/http/abc/rfc/material</code>, Basic auth with clientid/secret, <code>Content-Type: application/json</code>, body <code>{"material":"FG100","plant":"1000"}</code></td></tr>
+        <tr><td>IDoc sender</td><td>WE19 or curl</td><td>POST <code>https://&lt;runtime-host&gt;/cxf/abc/idoc/orders</code>, <code>Content-Type: text/xml</code>, SOAP envelope body (Part D)</td></tr>
+        <tr><td>IDoc receiver</td><td>curl into the HTTPS iFlow</td><td>POST <code>/http/abc/plm/material</code> with <code>plm_material.json</code></td></tr>
+        <tr><td>SM59 connectivity</td><td>SM59 Connection Test</td><td>Shows HTTP code and SSL errors</td></tr>
+        <tr><td>Cloud Connector</td><td>CPI Connectivity Test (Cloud Connector tab, location ID ABC_PUNE)</td><td>Proves tunnel only, not RFC resources</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · negative RFC test and a GETLIST-sized payload check</span></div><pre><code># Invalid input: expect HTTP 500 (or 400 if you added an exception subprocess)
+curl -s -o /dev/null -w "%{http_code}\n" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -X POST "$CPI/http/abc/rfc/material" -H "Content-Type: application/json" \
+  -d '{"material":"FG100&lt;script&gt;","plant":"1000"}'
+
+# Unknown material: expect 404 with Status E
+curl -s -u "$CLIENT_ID:$CLIENT_SECRET" -X POST "$CPI/http/abc/rfc/material" \
+  -H "Content-Type: application/json" -d '{"material":"NOPE99","plant":"1000"}'</code></pre></div>
+    <h3>What to check in Monitor</h3>
+    <ul>
+      <li>MPL status Completed; steps list shows the RFC or IDoc receiver call with duration.</li>
+      <li>Application ID = order number (IDoc flows) or material.</li>
+      <li>With Trace: payload before and after the Groovy step; the RFC response XML; for the IDoc receiver, the response headers returned by S/4HANA.</li>
+      <li>Attachment <code>WarehouseOrder.json</code>.</li>
+    </ul>
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1 RFC happy path</td><td>FG100 / 1000</td><td>200, JSON with description</td><td>curl output, MPL Completed</td></tr>
+        <tr><td>2 RFC unknown material</td><td>NOPE99</td><td>404, Status E, BAPI message</td><td>curl, MPL Completed (business error handled)</td></tr>
+        <tr><td>3 RFC injection attempt</td><td><code>FG100&lt;script&gt;</code></td><td>Rejected before S/4</td><td>MPL Failed at script step; no call in Cloud Connector audit</td></tr>
+        <tr><td>4 IDoc single order</td><td>orders05_soap.xml</td><td>200, JSON with 2 items</td><td>Attachment, WE02 status 03 (with S/4)</td></tr>
+        <tr><td>5 IDoc packet</td><td>File with 3 IDOC elements</td><td>JSON with 3 orders</td><td>Attachment</td></tr>
+        <tr><td>6 Wrong credentials in SM59</td><td>Any IDoc</td><td>HTTP 401, status 02 in S/4, no MPL</td><td>WE02 status text</td></tr>
+        <tr><td>7 Malformed IDoc</td><td>Broken XML</td><td>HTTP 500, MPL Failed</td><td>Monitor error details</td></tr>
+        <tr><td>8 MATMAS inbound</td><td>plm_material.json</td><td>200; S/4 IDoc 53 (or 51 with data error)</td><td>WE02 inbound</td></tr>
+        <tr><td>9 MATMAS without exposure in Cloud Connector</td><td>Remove resource</td><td>HTTP error from Cloud Connector, MPL Failed</td><td>Cloud Connector audit log shows denied path</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+    <table>
+      <thead><tr><th>Symptom / error</th><th>Where you see it</th><th>Root cause</th><th>Fix (click path)</th><th>Prevention</th></tr></thead>
+      <tbody>
+        <tr><td>IDoc status 02, status text mentions HTTP 401 or 403</td><td>S/4 WE02</td><td>Wrong clientid/secret in SM59, or the client lacks role <code>ESBMessaging.send</code></td><td>SM59 → ZCPI_IDOC_ORDERS → Logon &amp; Security; BTP cockpit → instance → service key; then BD87 → Process</td><td>Document key rotation; one key per sender system</td></tr>
+        <tr><td>Status 02 with an SSL or certificate error; SM59 test fails with SSL handshake error</td><td>WE02, SM59, ICM trace (SMICM)</td><td>Root CA of the CPI host not in the SSL client PSE, or SM59 uses another PSE</td><td>STRUST → the PSE chosen in SM59 → Import certificate → Add to Certificate List → Save</td><td>Track root CA changes announced by SAP for BTP hosts</td></tr>
+        <tr><td>Status 02, HTTP 404 or 500 without MPL</td><td>WE02</td><td>Path prefix wrong (missing <code>/cxf</code>) or iFlow not deployed</td><td>Compare SM59 path with the endpoint in Manage Integration Content</td><td>Copy the endpoint, never type it</td></tr>
+        <tr><td>Status 29 or no IDoc created</td><td>WE02 / application log</td><td>Partner profile or distribution model missing for the message type</td><td>WE20 outbound parameters, BD64 for ALE master data</td><td>Transport ALE config with the change, test with WE19</td></tr>
+        <tr><td>RFC call fails with a logon failure (JCo error group such as <code>JCO_ERROR_LOGON_FAILURE</code>)</td><td>MPL error details</td><td>Wrong user, password, client or locked user</td><td>BTP Destinations → ABC_S4D_RFC; S/4 <span class="tcode">SU01</span> unlock</td><td>System user (type B) without password expiry</td></tr>
+        <tr><td>RFC communication error or "access denied" for the function</td><td>MPL; Cloud Connector audit log</td><td>Function module (or metadata module) not exposed, wrong virtual host/sysnr, wrong location ID</td><td>Cloud Connector → Access Control → Resources; destination properties</td><td>Keep a checklist of exposed functions per interface</td></tr>
+        <tr><td>BAPI "successful", nothing saved</td><td>S/4 business transaction</td><td>No commit</td><td>Check Send Confirm Transaction, expose BAPI_TRANSACTION_COMMIT, or Z wrapper</td><td>Always read RETURN and test the posting in S/4</td></tr>
+        <tr><td>Inbound IDoc status 51 or 56</td><td>S/4 WE02 inbound</td><td>51: business data; 56: partner profile or control record (partner, port) wrong</td><td>WE20 inbound parameters; correct data; BD87</td><td>Agree control record values with Basis upfront</td></tr>
+      </tbody>
+    </table>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["IDoc did not arrive at target"] --> B{"Outbound IDoc exists in WE02?"}
+  B -->|"No"| C["Check output, WE20 and BD64"]
+  B -->|"Yes"| D{"Status?"}
+  D -->|"30"| E["Collected: run WE14 or BD87"]
+  D -->|"02"| F{"Status text"}
+  F -->|"401 or 403"| G["Fix SM59 credentials or role"]
+  F -->|"SSL"| H["STRUST import root CA"]
+  F -->|"404 or 500"| I["Check path and CPI MPL"]
+  D -->|"03"| J{"MPL in CPI?"}
+  J -->|"Failed"| K["Read MPL error, fix iFlow"]
+  J -->|"Completed"| L["Check receiver side and JMS queue"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshooting an outbound IDoc from S/4HANA to CPI.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>Packaging changes your mapping.</strong> The day operations switch WE20 from "immediately" to "collect" with packet size 100 for performance, every mapping that assumes one IDOC element breaks quietly. Always map <code>IDOC</code> as 1..n.</li>
+      <li><strong>Order of IDocs.</strong> XML HTTP has no queue serialization. If a change IDoc must never overtake the create IDoc (MATMAS create then change), use serialization in ALE where available, or process sequentially in CPI (single JMS consumer, or sequence by timestamp).</li>
+      <li><strong>Synchronous by nature.</strong> Without JMS, a slow iFlow keeps an S/4HANA work process busy. Under a mass run (thousands of IDocs) this can block the system. Decouple.</li>
+      <li><strong>Large IDocs.</strong> Material masters with many plants and texts, or invoice IDocs with hundreds of items, can be megabytes. Avoid DOM-heavy processing and trace in production; use streaming XSLT or split.</li>
+      <li><strong>Extensions.</strong> Customer segments appear as <code>Z1...</code> segments and the root element becomes the extension type (<code>CIMTYP</code>) in some setups. Mappings must not reject unknown segments.</li>
+      <li><strong>Numbers and leading zeros.</strong> IDocs and RFC use internal formats: customer <code>0000500000</code>, material with or without zeros depending on the material number format. Agree conversion rules (ALPHA) once and put them in a shared script.</li>
+      <li><strong>RFC pool sizing.</strong> <code>peak_limit</code> too low causes waiting messages under load; too high exhausts S/4 gateway and dialog work processes. Size with Basis using real volumes.</li>
+      <li><strong>Metadata caching.</strong> After a BAPI structure changes (support package), JCo may keep old metadata until the cache refreshes or the iFlow is redeployed. Plan a redeploy after S/4 upgrades.</li>
+      <li><strong>Transports.</strong> SM59, WE21, WE20 and logical systems are system specific: QA and PROD need their own values. Logical system names are often converted during client copy (<span class="tcode">BDLS</span>); coordinate with Basis.</li>
+    </ul>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Use one logical system per CPI tenant (ABCCPI, ABCCPIQ, ABCCPIP)</td><td>Reuse the PI/PO logical system name and confuse both</td></tr>
+        <tr><td>Decouple IDoc senders with JMS</td><td>Call slow partners inside the HTTP call from S/4</td></tr>
+        <tr><td>Expose exact function names in Cloud Connector</td><td>Expose prefix <code>BAPI</code> or <code>RFC</code></td></tr>
+        <tr><td>Read BAPI RETURN and decide success yourself</td><td>Trust "Completed" in Monitor for a BAPI</td></tr>
+        <tr><td>Set <code>SAP_ApplicationID</code> to the business key</td><td>Leave support searching MPLs by time</td></tr>
+        <tr><td>Use dedicated system users with minimal roles</td><td>Use a dialog user or SAP_ALL for RFC</td></tr>
+        <tr><td>Reprocess failed IDocs in S/4 with BD87</td><td>Ask the business to re-save the document to trigger a new IDoc</td></tr>
+        <tr><td>Prefer released APIs for new interfaces when they cover the need</td><td>Build new RFC-based interfaces by habit</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">War story: the 3,000 status-02 IDocs</span>A retail client went live with IDoc sender to CPI and an HTTP call to a carrier inside the same iFlow. The carrier had a two-hour outage on day three; 3,000 delivery IDocs went to status 02 and the night shift reprocessed them in BD87 with a broad selection, also resending older IDocs. The carrier got duplicates. Fix: JMS decoupling plus an idempotency check on DOCNUM. Lesson: the HTTP call from S/4HANA should end as soon as the message is safe.</div>
+    <div class="callout warn"><span class="c-title">War story: the silent BAPI</span>A project created goods movements with a BAPI via RFC. Tests in Monitor were green for weeks; nobody looked into MIGO. The commit option was never set. Lesson: an RFC test is only finished when you see the document in the business transaction.</div>
+    <div class="callout warn"><span class="c-title">War story: the certificate on New Year</span>The root CA used by the BTP region changed. S/4 had only the intermediate certificate in STRUST, so every IDoc failed with SSL errors after the switch. Lesson: trust the root, track SAP's certificate announcements, and test SM59 after each change.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is the difference between RFC and IDoc?</summary><div class="answer"><p>RFC is a synchronous call of a function module that returns a result immediately. An IDoc is an asynchronous business document stored in SAP with a number and status history, distributed via ALE and reprocessable.</p></div></details>
+    <details class="qa"><summary>Q2. What are the three record types of an IDoc?</summary><div class="answer"><p>Control record (EDIDC, EDI_DC40 in XML), data records (EDIDD, segments) and status records (EDIDS). Only control and data records travel in the XML.</p></div></details>
+    <details class="qa"><summary>Q3. Message type vs basic type?</summary><div class="answer"><p>Message type is the business meaning (ORDERS, MATMAS); basic type is the technical structure version (ORDERS05, MATMAS05). WE82 links them.</p></div></details>
+    <details class="qa"><summary>Q4. Where does the RFC adapter get host and user?</summary><div class="answer"><p>From an RFC destination in the BTP Destination service (jco.client.ashost, sysnr, client, user, Location ID); the channel only names the destination.</p></div></details>
+    <details class="qa"><summary>Q5. Which transactions do you use to monitor and reprocess IDocs?</summary><div class="answer"><p>WE02/WE05 to display, WE09 to search by content, BD87 to reprocess, WE19 to test, WE14 for collected outbound IDocs.</p></div></details>
+    <h3>Scenario</h3>
+    <details class="qa"><summary>Q6. Configure S/4HANA to send ORDERS IDocs to CPI. List the steps.</summary><div class="answer"><p>STRUST: trust the CPI root CA. SM59 type G: host, 443, path <code>/cxf/abc/idoc/orders</code>, basic auth with service key, SSL active. WE21 XML HTTP port with that destination, SOAP protocol. BD54 logical system ABCCPI (and SCC4 own LS). WE20 partner LS ABCCPI outbound ORDERS, port, ORDERS05, transfer immediately. Trigger output or test with WE19.</p></div></details>
+    <details class="qa"><summary>Q7. A partner system needs a material description in real time and there is no OData API. Design it.</summary><div class="answer"><p>HTTPS sender, validation script, Request Reply with RFC receiver calling BAPI_MATERIAL_GET_DETAIL via destination and Cloud Connector (exact resource exposure), XSLT to read RETURN and data, Router for errors, XML to JSON. Size the connection pool, cache if appropriate.</p></div></details>
+    <details class="qa"><summary>Q8. S/4 sends packets of 50 IDocs. What changes?</summary><div class="answer"><p>One HTTP call contains 50 IDOC elements. The mapping must iterate; if each order must be sent separately, add a General Splitter on <code>/*/IDOC</code>; idempotency and error handling must work per IDoc; one bad IDoc should not fail the other 49 (split before risky steps).</p></div></details>
+    <details class="qa"><summary>Q9. CPI must post MATMAS into S/4HANA. What is needed on both sides?</summary><div class="answer"><p>S/4: SOAP IDoc inbound registered (SRTIDOC, SICF), partner profile LS inbound MATMAS process code MATM, user with authorizations. Cloud Connector: HTTPS mapping and path <code>/sap/bc/srt/idoc</code>. CPI: IDoc receiver with on-premise proxy, location ID, credentials, correct control record.</p></div></details>
+    <details class="qa"><summary>Q10. How do you let business users see in S/4 that the receiver processed the IDoc?</summary><div class="answer"><p>Return an ALEAUD IDoc from CPI after the receiver confirms; S/4 updates the outbound IDoc status (39/40/41). Inbound partner profile ALEAUD with process code AUD1.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. IDocs are in status 02 with an SSL error. What do you check?</summary><div class="answer"><p>SM59 SSL setting and which PSE it uses; STRUST: root CA of the CPI host in that PSE; ICM trace; recent root CA changes. Then BD87.</p></div></details>
+    <details class="qa"><summary>Q12. RFC call fails only for one BAPI, others work.</summary><div class="answer"><p>Function not exposed in Cloud Connector resources (check audit log), missing S_RFC authorization for its function group, or the function is not remote-enabled.</p></div></details>
+    <details class="qa"><summary>Q13. Inbound IDoc ends in 56.</summary><div class="answer"><p>Partner profile for the sender partner and message type not found, or control record values (partner type, number, port) do not match. Fix WE20 or the control record built in CPI.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. IDoc, OData or events for a new S/4HANA outbound interface?</summary><div class="answer"><p>Prefer released APIs and business events when they cover the data and the customer is moving towards clean core; use IDoc when standard output and ALE already exist, when reprocessing in S/4 is required, or in PI/PO migrations. Document the trade-off.</p></div></details>
+    <details class="qa"><summary>Q15. How do you guarantee exactly-once for IDocs into CPI?</summary><div class="answer"><p>S/4 delivers at least once (BD87 resends). CPI: persist immediately in JMS, idempotency check on DOCNUM (plus sender system) with a retention longer than any resend window, and idempotent receivers where possible.</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw order-to-warehouse with acknowledgement and explain every component.</summary><div class="answer"><p>S/4 output → ALE → WE20 → XML HTTP port → SM59 G → CPI IDoc sender → idempotency → JMS → consumer iFlow with mapping (packet aware) → warehouse API → ProcessDirect → ALEAUD builder → IDoc receiver via Cloud Connector → S/4 status 41. Monitoring: Application ID, JMS depth, WE02 status 03 without 41 after one day. Security: dedicated service key, root CA in STRUST, minimal inbound user.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">S-T-W-B-W-B (Some Trucks Will Bring Wooden Boxes)</div>
+      <p><strong>Memory trick:</strong> the outbound ALE setup in order: <strong>S</strong>M59, S<strong>T</strong>RUST, <strong>W</strong>E21, <strong>B</strong>D54, <strong>W</strong>E20, <strong>B</strong>D64 (when ALE master data needs it).</p>
+      <p><strong>One-line trick:</strong> "RFC rings, IDoc mails: the ring waits for an answer, the letter waits for a stamp."</p>
+      <p><strong>Real-life analogy:</strong> RFC is a phone call to a named desk; an IDoc is a registered letter with envelope (control record), pages (segments) and tracking slip (status records).</p>
+      <div class="flow-line"><span>Application</span><i>→</i><span>ALE / WE20</span><i>→</i><span>Port WE21</span><i>→</i><span>SM59 G</span><i>→</i><span>/cxf/... IDoc sender</span><i>→</i><span>iFlow</span><i>→</i><span>Status 03</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Item</th><th>Remember</th></tr></thead>
+      <tbody>
+        <tr><td>RFC namespace</td><td><code>urn:sap-com:document:sap:rfc:functions</code>, response root <code>FUNCTION.Response</code></td></tr>
+        <tr><td>Tables in RFC XML</td><td><code>&lt;TABLE&gt;&lt;item&gt;...&lt;/item&gt;&lt;/TABLE&gt;</code></td></tr>
+        <tr><td>JCo properties</td><td><code>jco.client.ashost</code>, <code>sysnr</code>, <code>client</code>, <code>lang</code>, <code>user</code></td></tr>
+        <tr><td>Commit</td><td><code>BAPI_TRANSACTION_COMMIT</code> in the same session</td></tr>
+        <tr><td>IDoc sender URL</td><td><code>https://&lt;runtime-host&gt;/cxf/&lt;address&gt;</code></td></tr>
+        <tr><td>IDoc receiver URL</td><td><code>/sap/bc/srt/idoc?sap-client=100</code> via Cloud Connector</td></tr>
+        <tr><td>Key statuses</td><td>Out: 30, 03, 02, 41. In: 64, 53, 51, 56</td></tr>
+        <tr><td>Partner type for CPI</td><td>LS (logical system)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>RFC &amp; IDoc Adapters: 3-minute revision</span><span>Topic 33</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>RFC = synchronous BAPI call via BTP RFC destination and Cloud Connector. IDoc = asynchronous ALE document; S/4 pushes to <code>/cxf</code> endpoint, CPI posts to <code>/sap/bc/srt/idoc</code>.</td></tr>
+          <tr><td>Why it exists</td><td>Huge installed base of BAPIs and ALE interfaces; reuse without ABAP; PI/PO migration.</td></tr>
+          <tr><td>Key settings</td><td>Destination name, Send Confirm Transaction; IDoc sender Address and User Role; receiver Address, Proxy Type, Location ID, Credential; SM59 G, WE21 XML HTTP, WE20, BD54, BD64.</td></tr>
+          <tr><td>Expressions/code to remember</td><td>XPath <code>/*/IDOC/EDI_DC40/DOCNUM</code>; select segments by qualifier; <code>root.IDOC.collect</code>; MarkupBuilder for safe XML.</td></tr>
+          <tr><td>Typical errors</td><td>Status 02 (401, SSL, 404), 29, 51, 56; JCo logon failure; function not exposed; missing commit.</td></tr>
+          <tr><td>Performance tip</td><td>Decouple with JMS; size the RFC pool; avoid trace and attachments on large IDocs.</td></tr>
+          <tr><td>Security tip</td><td>Exact function names in Cloud Connector; system users with minimal roles; dedicated service key per sender; root CA in STRUST.</td></tr>
+          <tr><td>Interview one-liner</td><td>"RFC rings and waits, IDoc mails and tracks."</td></tr>
+          <tr><td>Memory trick</td><td>Some Trucks Will Bring Wooden Boxes: SM59, STRUST, WE21, BD54, WE20, BD64.</td></tr>
+          <tr><td>Senior tip</td><td>Design for packets, duplicates and ordering from day one; they always arrive in production.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. What is the root element of the RFC response for BAPI_SALESORDER_GETLIST?</summary><div class="answer"><p><code>ns0:BAPI_SALESORDER_GETLIST.Response</code> in namespace <code>urn:sap-com:document:sap:rfc:functions</code>.</p></div></details>
+    <details class="qa"><summary>2. Which port type sends IDocs to CPI?</summary><div class="answer"><p>XML HTTP (WE21) pointing at an SM59 type G destination.</p></div></details>
+    <details class="qa"><summary>3. Where do you put the path <code>/cxf/abc/idoc/orders</code>?</summary><div class="answer"><p>Path Prefix of the SM59 type G destination.</p></div></details>
+    <details class="qa"><summary>4. Why might an inbound MATMAS IDoc reach status 51 although CPI shows Completed?</summary><div class="answer"><p>The integration delivered it; the application could not post it because of business data or customizing (for example missing mandatory fields). Fix data and reprocess with BD87.</p></div></details>
+    <details class="qa"><summary>5. What must Cloud Connector expose for a write BAPI with commit?</summary><div class="answer"><p>The BAPI itself and <code>BAPI_TRANSACTION_COMMIT</code> (and rollback if used), as exact names or narrow prefixes.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Delivery notification to the warehouse</span>
+      <p><strong>Goal:</strong> Build <code>ABC_S4_to_Warehouse_DeliveryIDoc</code> that receives DESADV IDocs (basic type <code>DELVRY07</code>) on <code>/abc/idoc/desadv</code> and sends one JSON per delivery to the warehouse.</p>
+      <p><strong>Input file:</strong> a DELVRY07 IDoc with two deliveries in one document (packet), segments <code>E1EDL20</code> (delivery header, field <code>VBELN</code>), <code>E1EDL24</code> (items, <code>MATNR</code>, <code>LFIMG</code>, <code>VRKME</code>); build it from WE19 or write it by hand in the Part C style.</p>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>IDoc sender with its own service key; JMS decoupling.</li>
+        <li>General Splitter per <code>IDOC</code>; idempotency on DOCNUM.</li>
+        <li>Groovy or XSLT mapping to <code>{"deliveryId","items":[{"material","quantity","unit"}]}</code>.</li>
+        <li><code>SAP_ApplicationID</code> = delivery number.</li>
+        <li>curl test via SOAP envelope if no S/4HANA.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> two JSON messages for one packet; resending the same file creates no new warehouse calls; a broken IDoc fails only its own split part.</p>
+      <p><strong>Stretch goal:</strong> return ALEAUD with status 41 per delivery.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Inbound iFlow: IDoc sender <code>/abc/idoc/desadv</code> → JMS receiver <code>ABC_DESADV_IDOC</code>.</li>
+          <li>Consumer iFlow: JMS sender → General Splitter XPath <code>/*/IDOC</code> (keep the root, so each part is a valid DELVRY07 document) → Content Modifier DOCNUM and VBELN → Idempotent Process Call on DOCNUM → Groovy mapping (select segments by name, numbers with the <code>toNum</code> helper) → HTTP receiver.</li>
+          <li>Test: post the packet twice with curl; second run shows the idempotent skip in the MPL.</li>
+          <li>Stretch: ProcessDirect to the ALEAUD iFlow from Chapter 6.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

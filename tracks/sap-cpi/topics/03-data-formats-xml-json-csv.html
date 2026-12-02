@@ -1,0 +1,1203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data Formats: XML, XPath, XSD, JSON, CSV · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="03-data-formats-xml-json-csv.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 3 · Phase 1 · Foundations</div>
+    <h1>Data Formats: XML, XPath, XSD, JSON, CSV</h1>
+    <p>How to read, query, validate and write the payloads CPI moves every day, and the difference between converting a format, restructuring a schema and transforming data values.</p>
+    <div class="hero-chips"><span>XML</span><span>Namespaces</span><span>XPath</span><span>XSD</span><span>JSON</span><span>CSV</span><span>xmllint</span><span>jq</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>A <strong>data format</strong> is an agreed way of writing structured information as text (or bytes) so that a different program can read it back. Every message that passes through CPI has a <strong>payload</strong> (the body) written in some format: XML from S/4HANA, JSON from Salesforce or a REST API, CSV for the warehouse partner, EDIFACT from a retailer.</p>
+    <p>Why does a CPI consultant need to master formats before anything else? Because almost every iFlow step reads or writes the payload. A Router decides using an XPath on XML. A Content Modifier copies a value from the payload into a header using XPath. A Message Mapping needs XML structures described by an XSD. Converters translate JSON or CSV into XML and back. If you cannot read a payload and write a correct XPath by hand, you cannot build, test or debug an iFlow. In interviews this is the first thing that is tested.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Think of a payload as a parcel. <strong>XML</strong> is a parcel where every item is wrapped and labelled twice (an opening and closing label), very clear but bulky. <strong>JSON</strong> is the same parcel with smaller labels and lists in brackets, lighter and loved by web apps. <strong>CSV</strong> is a list on a single sheet of paper: one line per record, commas between values, no labels except an optional header row. <strong>XPath</strong> is the address system to find any item in an XML parcel, and <strong>XSD</strong> is the packing checklist that says what must be inside.</div>
+
+    <h3>1.1 Where formats appear in an iFlow</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["Salesforce sends JSON"] --> B["JSON to XML Converter"]
+  B --> C["Content Modifier: XPath reads OrderID"]
+  C --> D["Router: XPath condition on Country"]
+  D --> E["Message Mapping: XSD source to XSD target"]
+  E --> F["XML to CSV Converter"]
+  F --> G["SFTP receiver writes CSV"]
+</pre>
+      <div class="diagram-caption">Figure 1: A typical CPI flow converts incoming formats to XML, works on XML with XPath and mappings, then converts to the format the receiver wants. This is why XML and XPath are the core skills, even in a JSON world.</div>
+    </div>
+
+    <h3>1.2 The three formats at a glance</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>XML</th><th>JSON</th><th>CSV</th></tr></thead>
+      <tbody>
+        <tr><td>Full name</td><td>eXtensible Markup Language (W3C, 1998)</td><td>JavaScript Object Notation (RFC 8259, ECMA-404)</td><td>Comma-Separated Values (RFC 4180 describes the common form)</td></tr>
+        <tr><td>Structure</td><td>Tree of elements with attributes</td><td>Tree of objects, arrays and values</td><td>Flat table: records (lines) and fields</td></tr>
+        <tr><td>Data types</td><td>Everything is text; types come from an XSD</td><td>string, number, boolean (true/false), null, object, array</td><td>Everything is text</td></tr>
+        <tr><td>Schema language</td><td>XSD (XML Schema Definition)</td><td>JSON Schema</td><td>None standard; described in a specification document</td></tr>
+        <tr><td>Query language</td><td>XPath (also used inside XSLT)</td><td>JSONPath, jq (tools); in CPI typically converted to XML or handled in Groovy</td><td>None; parsed into records first</td></tr>
+        <tr><td>Namespaces</td><td>Yes</td><td>No</td><td>No</td></tr>
+        <tr><td>Typical SAP source</td><td>IDoc XML, SOAP, OData (Atom/XML)</td><td>OData (JSON), REST APIs, events</td><td>File interfaces, partner uploads, Excel exports</td></tr>
+        <tr><td>Main risks</td><td>Namespaces, encoding, size in memory</td><td>Single item vs array, number precision, null handling</td><td>Delimiters inside values, encoding, leading zeros, line endings</td></tr>
+      </tbody>
+    </table>
+
+    <h3>1.3 Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Payload / body</td><td>The business content of a message</td></tr>
+        <tr><td>Parse</td><td>Read text and build an in-memory structure from it</td></tr>
+        <tr><td>Serialize</td><td>Write an in-memory structure back out as text</td></tr>
+        <tr><td>Element</td><td>An XML building block: <code>&lt;OrderID&gt;4500000101&lt;/OrderID&gt;</code></td></tr>
+        <tr><td>Tag</td><td>The markup itself: start tag <code>&lt;OrderID&gt;</code>, end tag <code>&lt;/OrderID&gt;</code>, empty tag <code>&lt;Remark/&gt;</code></td></tr>
+        <tr><td>Attribute</td><td>A name-value pair inside a start tag: <code>&lt;Order status="OPEN"&gt;</code></td></tr>
+        <tr><td>Root element</td><td>The single outermost element (<code>Orders</code>)</td></tr>
+        <tr><td>Prolog / XML declaration</td><td>Optional first line <code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;</code></td></tr>
+        <tr><td>Well-formed</td><td>Follows XML syntax rules (one root, tags closed and nested correctly, special characters escaped)</td></tr>
+        <tr><td>Valid</td><td>Well-formed AND conforms to a schema (XSD)</td></tr>
+        <tr><td>Entity reference</td><td>Escape for special characters: <code>&amp;amp;</code> <code>&amp;lt;</code> <code>&amp;gt;</code> <code>&amp;quot;</code> <code>&amp;apos;</code></td></tr>
+        <tr><td>CDATA section</td><td><code>&lt;![CDATA[ ... ]]&gt;</code>: text that is not parsed as markup</td></tr>
+        <tr><td>Namespace</td><td>A URI that qualifies element names so that two vocabularies with the same names do not clash</td></tr>
+        <tr><td>Prefix</td><td>A short alias for a namespace URI, e.g. <code>abc:</code> in <code>abc:Order</code></td></tr>
+        <tr><td>Default namespace</td><td><code>xmlns="..."</code> without prefix: applies to the element and all unprefixed descendants</td></tr>
+        <tr><td>Local name / qualified name</td><td><code>Order</code> / <code>abc:Order</code> (prefix plus local name)</td></tr>
+        <tr><td>XPath</td><td>A language to select nodes or compute values from an XML tree</td></tr>
+        <tr><td>Node</td><td>Anything in the XML tree: element, attribute, text, comment, the document itself</td></tr>
+        <tr><td>Context node</td><td>The node an XPath expression is evaluated from</td></tr>
+        <tr><td>Predicate</td><td>A filter in square brackets: <code>Order[Country='IN']</code></td></tr>
+        <tr><td>Axis</td><td>A direction in the tree: child, parent, ancestor, following-sibling...</td></tr>
+        <tr><td>XSD</td><td>XML Schema Definition: describes allowed elements, order, cardinality and data types</td></tr>
+        <tr><td>Cardinality</td><td>How often an element may occur: <code>minOccurs</code>, <code>maxOccurs</code> (0..1, 1..1, 0..unbounded)</td></tr>
+        <tr><td>JSON object / array</td><td><code>{ "key": value }</code> / <code>[ value, value ]</code></td></tr>
+        <tr><td>Delimiter / separator</td><td>The character between CSV fields (comma, semicolon, tab, pipe)</td></tr>
+        <tr><td>Enclosure / quote character</td><td>The character that wraps CSV fields containing delimiters (usually <code>"</code>)</td></tr>
+        <tr><td>Header line</td><td>First CSV line with column names</td></tr>
+        <tr><td>Encoding</td><td>How characters are stored as bytes: UTF-8 (standard), ISO-8859-1, Windows-1252</td></tr>
+        <tr><td>BOM</td><td>Byte Order Mark: optional invisible bytes at the start of a UTF-8 file that some tools add and others choke on</td></tr>
+        <tr><td>Format conversion</td><td>Same data, different syntax (JSON to XML)</td></tr>
+        <tr><td>Schema-level (structure) transformation</td><td>Rearranging data from one structure to another (nested order to flat lines)</td></tr>
+        <tr><td>Data-level (value) transformation</td><td>Changing values (country code IN to "India", date 2026-12-01 to 20261201, calculating an amount)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>1.4 Three kinds of transformation</h3>
+    <p>When someone says "we need to transform the message", they may mean any of three different things. Separating them is the key to good design and is a frequent interview topic.</p>
+    <div class="card-grid">
+      <div class="card"><h4>1. Format (syntax) conversion</h4><p>Same structure and values, different notation. JSON <code>{"OrderID":"4500000101"}</code> becomes XML <code>&lt;OrderID&gt;4500000101&lt;/OrderID&gt;</code>. In CPI: Converters (<a href="10-converters.html">Topic 10</a>).</p></div>
+      <div class="card"><h4>2. Schema-level (structure) transformation</h4><p>Different structure defined by source and target schemas. A nested order with items becomes one flat line per item; field names change. In CPI: Message Mapping, XSLT (Topics 16 to 20).</p></div>
+      <div class="card"><h4>3. Data-level (value) transformation</h4><p>Values change: code IN becomes "India", 2026-12-01 becomes 20261201, quantity times price becomes amount. In CPI: mapping functions, value mapping, XSLT, Groovy (Topics 17, 21).</p></div>
+    </div>
+
+    <h3>1.5 A concrete ABC Manufacturing example</h3>
+    <p>S/4HANA sends order <code>4500000101</code> (customer <code>500000</code>, 2 x <code>FG100</code> at INR 15000, 4 x <code>PACK01</code> at INR 40) as XML. The warehouse wants one CSV line per item with the order date as <code>YYYYMMDD</code>, the line amount and the country name. Salesforce wants a JSON summary. You will build every one of these representations in this topic and query them with open-source tools on your laptop.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Source format</div><div class="v">XML (orders.xml)</div></div>
+      <div class="data-card"><div class="k">Schema</div><div class="v">orders.xsd</div></div>
+      <div class="data-card"><div class="k">Warehouse format</div><div class="v">CSV, UTF-8, header</div></div>
+      <div class="data-card"><div class="k">CRM format</div><div class="v">JSON</div></div>
+      <div class="data-card"><div class="k">Key XPath</div><div class="v">/Orders/Order/OrderID</div></div>
+      <div class="data-card"><div class="k">Local tools</div><div class="v">xmllint, Saxon-HE, jq, Python</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+    <p>Everything in this topic runs locally with free, open-source tools. You do not need a CPI tenant. Practising locally is faster and safe: you never paste customer data into online formatters.</p>
+
+    <h3>2.1 Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>Code editor</td><td>Write XML, XSD, JSON, CSV with syntax highlighting</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">Visual Studio Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>Add the "XML" extension by Red Hat (open source) for XSD validation and formatting; it is available in the Open VSX registry used by VSCodium</td></tr>
+        <tr><td>xmllint (libxml2)</td><td>Check well-formedness, run XPath 1.0, validate against XSD</td><td>n/a</td><td>Open source</td><td><a href="https://gitlab.gnome.org/GNOME/libxml2" target="_blank" rel="noopener">libxml2 on GNOME GitLab</a></td><td>Linux: package <code>libxml2-utils</code> (Debian/Ubuntu). macOS: preinstalled. Windows: use WSL, or MSYS2 (<a href="https://www.msys2.org" target="_blank" rel="noopener">msys2.org</a>) and install its libxml2 package</td></tr>
+        <tr><td>Java runtime</td><td>Runs Saxon-HE</td><td><a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td><td>Open source</td><td>SapMachine is an OpenJDK build</td><td>Check with <code>java -version</code></td></tr>
+        <tr><td>Saxon-HE</td><td>XPath 2.0/3.1 and XSLT, closer to modern processors</td><td>n/a</td><td>Open source (MPL 2.0)</td><td><a href="https://www.saxonica.com/download/java.xml" target="_blank" rel="noopener">Saxon-HE download</a></td><td>Unzip; keep the main JAR and its <code>lib</code> folder together</td></tr>
+        <tr><td>jq</td><td>Query and reshape JSON on the command line</td><td>n/a</td><td>Open source (MIT)</td><td><a href="https://jqlang.org" target="_blank" rel="noopener">jqlang.org</a></td><td>Windows: download the binary or use a package manager such as winget; macOS: Homebrew; Linux: package <code>jq</code></td></tr>
+        <tr><td>Python 3</td><td>Parse CSV correctly (quoting rules) in a tiny script</td><td>n/a</td><td>Open source</td><td><a href="https://www.python.org/downloads/" target="_blank" rel="noopener">python.org</a></td><td>Only the standard library <code>csv</code> module is used</td></tr>
+        <tr><td>Notepad++ (Windows)</td><td>See encodings, BOM and line endings (CRLF vs LF)</td><td>n/a</td><td>Open source</td><td><a href="https://notepad-plus-plus.org" target="_blank" rel="noopener">notepad-plus-plus.org</a></td><td>View → Show Symbol → Show All Characters reveals line endings</td></tr>
+        <tr><td>Git</td><td>Version your sample files and expressions</td><td>n/a</td><td>Open source</td><td><a href="https://git-scm.com" target="_blank" rel="noopener">git-scm.com</a></td><td>Git for Windows also gives you a Bash shell for the commands</td></tr>
+        <tr><td>SAP BTP trial with Integration Suite</td><td>Optional: later you will paste these XPaths into Content Modifier and Router</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Set up in <a href="05-integration-suite-setup.html">Topic 5</a></td></tr>
+        <tr><td>SAP Help: Cloud Integration</td><td>Reference for converters and XPath usage in steps</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com</a></td><td>Free</td><td>n/a</td><td>Search "Define Content Modifier", "Define Router", "Define Converter"</td></tr>
+      </tbody>
+    </table>
+    <div class="callout danger"><span class="c-title">Never do this</span>Do not paste real customer payloads into public online XML or JSON formatters and XPath testers. They can contain personal data, prices and contract terms. Use local tools; that is exactly why this chapter sets them up.</div>
+
+    <h3>2.2 Roles and tenant capabilities</h3>
+    <p>None for the local lab. If you later try the expressions in CPI you need the Cloud Integration capability and <code>PI_Integration_Developer</code> (see <a href="01-sap-landscape-btp.html">Topic 1</a>).</p>
+
+    <h3>2.3 Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="01-sap-landscape-btp.html">Topic 1</a> (landscape) and <a href="02-why-integration.html">Topic 2</a> (why formats differ between systems).</li>
+      <li>Ability to open a terminal and change directory (<code>cd</code>). Nothing else.</li>
+    </ul>
+
+    <h3>2.4 Sample files you will use</h3>
+    <p>All files are shown in full in Chapter 4 and Chapter 5 as copyable code blocks. Create them in one folder <code>abc-formats</code>.</p>
+    <table>
+      <thead><tr><th>File</th><th>Content</th><th>Used in</th></tr></thead>
+      <tbody>
+        <tr><td><code>orders.xml</code></td><td>Three ABC orders, four items, attributes</td><td>Ch4 steps, XPath library</td></tr>
+        <tr><td><code>orders-ns.xml</code></td><td>Same data with namespaces</td><td>Ch4, Variation 1</td></tr>
+        <tr><td><code>orders.xsd</code></td><td>Schema for orders.xml</td><td>Ch4 validation</td></tr>
+        <tr><td><code>orders-bad.xml</code></td><td>Deliberately invalid data</td><td>Ch4, Ch8</td></tr>
+        <tr><td><code>orders.json</code></td><td>Same orders in JSON</td><td>Ch4, Variation 2</td></tr>
+        <tr><td><code>orders.csv</code></td><td>One line per item, with quoting cases</td><td>Ch4, Variation 3</td></tr>
+        <tr><td><code>orders-to-csv.xsl</code></td><td>XSLT showing all three transformation kinds</td><td>Variation 5</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2.5 Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Status</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td>Editor with XML extension</td><td><span class="badge mandatory">Mandatory</span></td><td>VSCodium or VS Code</td></tr>
+        <tr><td>xmllint working (<code>xmllint --version</code>)</td><td><span class="badge mandatory">Mandatory</span></td><td>Main XPath and XSD tool in the lab</td></tr>
+        <tr><td>jq working (<code>jq --version</code>)</td><td><span class="badge mandatory">Mandatory</span></td><td>JSON steps</td></tr>
+        <tr><td>Java + Saxon-HE</td><td><span class="badge optional">Optional</span></td><td>XPath 2.0 and XSLT variations</td></tr>
+        <tr><td>Python 3</td><td><span class="badge optional">Optional</span></td><td>CSV parsing check</td></tr>
+        <tr><td>Notepad++</td><td><span class="badge optional">Optional</span></td><td>Encoding and line endings (Windows)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Rule Explained</h2>
+
+    <h3>3.1 What CPI does with a payload under the hood</h3>
+    <p>In CPI the message body travels through the Camel exchange, usually as a stream of bytes or a string. A step that needs structure (an XPath in a Content Modifier or Router, a mapping, an XML converter) <strong>parses</strong> the body. Parsing a whole XML document into a tree (DOM) needs memory that can be several times the file size, so a 50 MB XML can consume far more heap. Some steps support streaming (processing piece by piece) for large payloads; you will meet these options in Topics 10 and 12. For now remember: every parse costs memory and time, and large payloads must be designed for.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Body arrives as bytes"] --> B{"Which format?"}
+  B -->|"XML"| C["XML parser builds tree or streams"]
+  B -->|"JSON"| D["JSON to XML Converter"]
+  B -->|"CSV"| E["CSV to XML Converter with XSD"]
+  D --> C
+  E --> C
+  C --> F["XPath evaluated against tree"]
+  F --> G["Value stored in header or property"]
+  C --> H["Mapping or XSLT creates new XML"]
+  H --> I["Serializer writes bytes for receiver"]
+</pre>
+      <div class="diagram-caption">Figure 2: Most CPI processing converges on XML. JSON and CSV are converted first; XPath and mappings work on the XML tree; the result is serialized for the receiver.</div>
+    </div>
+
+    <h3>3.2 XML syntax rules reference</h3>
+    <table>
+      <thead><tr><th>Rule</th><th>Allowed</th><th>Not allowed</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>One root element</td><td><code>&lt;Orders&gt;...&lt;/Orders&gt;</code></td><td>Two top-level <code>&lt;Order&gt;</code> elements</td><td>Concatenating two XML messages breaks this; Gather/Join handle it in CPI</td></tr>
+        <tr><td>Tags closed</td><td><code>&lt;A&gt;x&lt;/A&gt;</code> or <code>&lt;A/&gt;</code></td><td><code>&lt;A&gt;x</code></td><td>HTML habits (unclosed <code>&lt;br&gt;</code>) are invalid XML</td></tr>
+        <tr><td>Proper nesting</td><td><code>&lt;A&gt;&lt;B&gt;&lt;/B&gt;&lt;/A&gt;</code></td><td><code>&lt;A&gt;&lt;B&gt;&lt;/A&gt;&lt;/B&gt;</code></td><td>Parser reports a tag mismatch</td></tr>
+        <tr><td>Case sensitive</td><td><code>&lt;OrderID&gt;...&lt;/OrderID&gt;</code></td><td><code>&lt;OrderID&gt;...&lt;/orderid&gt;</code></td><td>XPath is case sensitive too: <code>/orders</code> finds nothing</td></tr>
+        <tr><td>Names</td><td>Start with letter or underscore; letters, digits, <code>-</code> <code>_</code> <code>.</code></td><td>Start with a digit or contain spaces</td><td>JSON keys like <code>"1stItem"</code> become problems when converted to XML</td></tr>
+        <tr><td>Attribute values quoted</td><td><code>status="OPEN"</code> or <code>status='OPEN'</code></td><td><code>status=OPEN</code></td><td>Each attribute only once per element</td></tr>
+        <tr><td>Escape special characters</td><td><code>&amp;amp;</code> for &amp;, <code>&amp;lt;</code> for &lt;</td><td>A raw <code>&amp;</code> in text, e.g. "Smith &amp; Sons" unescaped</td><td>The number one cause of "not well-formed" in real payloads</td></tr>
+        <tr><td>Declaration first</td><td><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;</code> as the very first bytes</td><td>Blank line or text before it</td><td>A BOM before it is allowed; spaces are not</td></tr>
+        <tr><td>Comments</td><td><code>&lt;!-- note --&gt;</code></td><td><code>--</code> inside a comment</td><td>Comments are nodes; <code>//comment()</code> selects them</td></tr>
+        <tr><td>CDATA</td><td><code>&lt;![CDATA[a &lt; b &amp; c]]&gt;</code></td><td><code>]]&gt;</code> inside CDATA</td><td>Used to embed one XML document inside another as text</td></tr>
+        <tr><td>Whitespace</td><td>Indentation between elements</td><td>n/a</td><td>Whitespace inside an element's text is data: <code>&lt;ID&gt; 45 &lt;/ID&gt;</code> is not <code>45</code></td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 Namespaces explained</h3>
+    <p>A <strong>namespace</strong> is a URI used as a "surname" for element names. Two companies may both define <code>Order</code>; with namespaces they become <code>{http://abc-manufacturing.example.com/orders}Order</code> and <code>{http://partner.example.com}Order</code>, which are different. The URI is only an identifier; nothing is downloaded from it.</p>
+    <table>
+      <thead><tr><th>Declaration</th><th>Effect</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td><code>xmlns:abc="URI"</code></td><td>Binds prefix <code>abc</code> to URI for this element and its descendants</td><td><code>&lt;abc:Order xmlns:abc="http://abc-manufacturing.example.com/orders"&gt;</code></td></tr>
+        <tr><td><code>xmlns="URI"</code></td><td>Default namespace: unprefixed elements here and below belong to URI</td><td><code>&lt;Orders xmlns="http://abc-manufacturing.example.com/orders"&gt;</code></td></tr>
+        <tr><td><code>xmlns=""</code></td><td>Resets the default namespace to "no namespace"</td><td>Rare; seen in some SAP payloads</td></tr>
+        <tr><td>Unprefixed attributes</td><td>Never in a namespace, even under a default namespace</td><td><code>status</code> in <code>&lt;Order status="OPEN"&gt;</code></td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">The invisible namespace trap</span>If a payload has a default namespace (<code>xmlns="..."</code> without prefix), the XPath <code>/Orders/Order</code> returns <strong>nothing</strong>, because in XPath 1.0 an unprefixed name means "no namespace". You must map a prefix to the URI and write <code>/o:Orders/o:Order</code>, or use <code>local-name()</code>. In CPI the prefix mapping is defined in the iFlow's runtime configuration under <strong>Namespace Mapping</strong>, in the form <code>xmlns:o=http://abc-manufacturing.example.com/orders</code>, with several entries separated by semicolons (check SAP Help for the exact format in your release). The prefix you choose does not have to match the payload's prefix; only the URI matters.</div>
+
+    <h3>3.4 XPath syntax reference</h3>
+    <p>XPath expressions select nodes or compute values. Version 1.0 (1999) is supported everywhere, including xmllint. Versions 2.0 and later add data types, sequences and many functions (Saxon supports them). In CPI, use XPath 1.0 constructs unless SAP Help confirms that a step supports XPath 2.0 functions for your release.</p>
+    <table>
+      <thead><tr><th>Syntax</th><th>Meaning</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>/</code></td><td>Root of the document (when first); child step (between names)</td><td><code>/Orders/Order</code></td><td>Absolute path; depends on exact structure</td></tr>
+        <tr><td><code>//</code></td><td>Any descendant at any depth</td><td><code>//OrderID</code></td><td>Convenient but scans the whole tree: slower on big payloads</td></tr>
+        <tr><td><code>.</code></td><td>The context node itself</td><td><code>//Item[.//Material='FG100']</code></td><td>Inside predicates refers to the filtered node</td></tr>
+        <tr><td><code>..</code></td><td>Parent</td><td><code>//Material/..</code> = Item</td><td>Short for <code>parent::node()</code></td></tr>
+        <tr><td><code>@name</code></td><td>Attribute</td><td><code>//Order/@status</code></td><td>Attributes are not children; <code>/Order/status</code> is wrong</td></tr>
+        <tr><td><code>*</code></td><td>Any element</td><td><code>/Orders/*</code></td><td><code>@*</code> = any attribute</td></tr>
+        <tr><td><code>text()</code></td><td>Text node children</td><td><code>//OrderID/text()</code></td><td>Mixed content may have several text nodes</td></tr>
+        <tr><td><code>[n]</code></td><td>Position (1-based) among siblings in this step</td><td><code>/Orders/Order[2]</code></td><td><code>//Item[1]</code> is the first item of EACH order; <code>(//Item)[1]</code> is the first in the document</td></tr>
+        <tr><td><code>[condition]</code></td><td>Filter</td><td><code>//Order[Country='IN']</code></td><td>String comparison is exact and case sensitive</td></tr>
+        <tr><td><code>[a][b]</code></td><td>Filters applied in sequence</td><td><code>//Price[@currency='INR'][. &gt; 1000]</code></td><td>Order of predicates changes positional meaning</td></tr>
+        <tr><td><code>and</code>, <code>or</code>, <code>not()</code></td><td>Boolean logic</td><td><code>//Order[not(@status='BLOCKED')]</code></td><td><code>not</code> is a function, not an operator</td></tr>
+        <tr><td><code>= != &lt; &lt;= &gt; &gt;=</code></td><td>Comparisons</td><td><code>//Item[Quantity &gt; 50]</code></td><td>With node-sets, <code>=</code> is true if ANY node matches; inside XML (XSLT) <code>&lt;</code> must be escaped</td></tr>
+        <tr><td><code>+ - * div mod</code></td><td>Arithmetic</td><td><code>//Order[1]/Item[1]/Price * 2</code></td><td>Division is <code>div</code>; <code>/</code> is a path separator</td></tr>
+        <tr><td><code>|</code></td><td>Union of node-sets</td><td><code>//OrderID | //Customer</code></td><td>Result in document order</td></tr>
+        <tr><td>Axes</td><td><code>child::</code>, <code>parent::</code>, <code>ancestor::</code>, <code>descendant::</code>, <code>following-sibling::</code>, <code>preceding-sibling::</code>, <code>attribute::</code>, <code>self::</code></td><td><code>//Item/following-sibling::Item</code></td><td>Most of the time abbreviations are enough</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 XPath 1.0 functions you will use</h3>
+    <table>
+      <thead><tr><th>Function</th><th>Returns</th><th>Example</th><th>Result on orders.xml</th></tr></thead>
+      <tbody>
+        <tr><td><code>count(ns)</code></td><td>Number of nodes</td><td><code>count(//Order)</code></td><td>3</td></tr>
+        <tr><td><code>sum(ns)</code></td><td>Sum of node values</td><td><code>sum(//Quantity)</code></td><td>107</td></tr>
+        <tr><td><code>last()</code>, <code>position()</code></td><td>Size and position in context</td><td><code>//Order[last()]/OrderID</code></td><td>4500000103</td></tr>
+        <tr><td><code>string(x)</code></td><td>String value</td><td><code>string(//Order[2]/@status)</code></td><td>OPEN</td></tr>
+        <tr><td><code>number(x)</code></td><td>Number (NaN if not numeric)</td><td><code>number('abc')</code></td><td>NaN</td></tr>
+        <tr><td><code>concat(a,b,...)</code></td><td>Joined string</td><td><code>concat(//Order[1]/OrderID,'-',//Order[1]/Country)</code></td><td>4500000101-IN</td></tr>
+        <tr><td><code>substring(s,start,len)</code></td><td>Part of string (1-based)</td><td><code>substring(//Order[1]/OrderDate,1,4)</code></td><td>2026</td></tr>
+        <tr><td><code>substring-before / -after</code></td><td>Text before/after a separator</td><td><code>substring-after(//Order[1]/OrderDate,'-')</code></td><td>12-01</td></tr>
+        <tr><td><code>string-length(s)</code></td><td>Length</td><td><code>string-length(//Order[1]/OrderID)</code></td><td>10</td></tr>
+        <tr><td><code>contains(s,t)</code></td><td>Boolean</td><td><code>contains(//Order[1]/Item[2]/Description,'Box')</code></td><td>true</td></tr>
+        <tr><td><code>starts-with(s,t)</code></td><td>Boolean</td><td><code>starts-with(//Order[2]/Item/Material,'RAW')</code></td><td>true</td></tr>
+        <tr><td><code>normalize-space(s)</code></td><td>Trims and collapses spaces</td><td><code>normalize-space('  Steel   Sheet ')</code></td><td>Steel Sheet</td></tr>
+        <tr><td><code>translate(s,from,to)</code></td><td>Character replacement</td><td><code>translate(//Order[1]/OrderDate,'-','')</code></td><td>20261201</td></tr>
+        <tr><td><code>name()</code>, <code>local-name()</code></td><td>Qualified / local name</td><td><code>name(/*)</code></td><td>Orders</td></tr>
+        <tr><td><code>boolean(x)</code></td><td>true if non-empty/non-zero</td><td><code>boolean(//Order[Country='DE'])</code></td><td>false</td></tr>
+        <tr><td><code>floor / ceiling / round</code></td><td>Rounding</td><td><code>round(2.5)</code></td><td>3</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.6 XSD building blocks reference</h3>
+    <table>
+      <thead><tr><th>Construct</th><th>Purpose</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>xs:schema</code></td><td>Root of the schema; declares the XSD namespace</td><td><code>xmlns:xs="http://www.w3.org/2001/XMLSchema"</code></td><td><code>targetNamespace</code> must match the payload's namespace if it has one</td></tr>
+        <tr><td><code>xs:element</code></td><td>Declares an element with name and type</td><td><code>&lt;xs:element name="OrderID" type="xs:string"/&gt;</code></td><td>Global elements can be roots</td></tr>
+        <tr><td><code>xs:complexType</code></td><td>Element with children and/or attributes</td><td><code>OrderType</code></td><td>Named types are reusable</td></tr>
+        <tr><td><code>xs:sequence</code></td><td>Children in this exact order</td><td>OrderID, Customer, Country...</td><td>Wrong order = invalid, even if all elements are present</td></tr>
+        <tr><td><code>xs:choice</code> / <code>xs:all</code></td><td>One of several / all in any order</td><td>Payment by card or invoice</td><td><code>xs:all</code> has cardinality limits in XSD 1.0</td></tr>
+        <tr><td><code>minOccurs</code> / <code>maxOccurs</code></td><td>Cardinality, default 1 / 1</td><td><code>maxOccurs="unbounded"</code></td><td>Mapping tools use this to decide 0..1 vs 0..n</td></tr>
+        <tr><td><code>xs:attribute</code></td><td>Declares an attribute</td><td><code>use="required"</code></td><td>Default is optional</td></tr>
+        <tr><td><code>xs:simpleType</code> + <code>xs:restriction</code></td><td>Constrains a value</td><td><code>xs:pattern</code>, <code>xs:enumeration</code>, <code>xs:length</code>, <code>xs:maxLength</code>, <code>xs:minInclusive</code></td><td>Patterns are implicitly anchored (whole value must match)</td></tr>
+        <tr><td><code>xs:simpleContent</code> + <code>xs:extension</code></td><td>Text value plus attributes</td><td><code>&lt;Price currency="INR"&gt;15000&lt;/Price&gt;</code></td><td>Common in SAP amounts with currency</td></tr>
+        <tr><td>Built-in types</td><td>Data types</td><td><code>xs:string</code>, <code>xs:decimal</code>, <code>xs:integer</code>, <code>xs:positiveInteger</code>, <code>xs:date</code> (YYYY-MM-DD), <code>xs:dateTime</code>, <code>xs:boolean</code></td><td><code>xs:date</code> rejects 01.12.2026 and 20261201</td></tr>
+        <tr><td><code>nillable</code> / <code>xsi:nil</code></td><td>Explicit null element</td><td><code>&lt;Remark xsi:nil="true"/&gt;</code></td><td>Empty, nil and absent are three different things</td></tr>
+        <tr><td><code>elementFormDefault</code></td><td>Whether local elements are namespace-qualified</td><td><code>"qualified"</code></td><td>Wrong value causes "element not expected" errors with namespaced payloads</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.7 JSON rules reference</h3>
+    <table>
+      <thead><tr><th>Rule</th><th>Correct</th><th>Wrong</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Keys in double quotes</td><td><code>{"OrderID": "4500000101"}</code></td><td><code>{OrderID: "4500000101"}</code>, single quotes</td><td>JavaScript allows it; JSON does not</td></tr>
+        <tr><td>No trailing comma</td><td><code>[1, 2]</code></td><td><code>[1, 2,]</code></td><td>Very common hand-editing error</td></tr>
+        <tr><td>No comments</td><td>n/a</td><td><code>// note</code></td><td>Use a separate documentation field if needed</td></tr>
+        <tr><td>Strings vs numbers</td><td><code>"Customer": "0000500000"</code></td><td><code>"Customer": 0000500000</code></td><td>Leading zeros are invalid in JSON numbers and lost in conversion; keep IDs as strings</td></tr>
+        <tr><td>Number precision</td><td><code>"Amount": "1234567890123456789.12"</code> for huge decimals</td><td>Very large numbers as JSON numbers</td><td>Many parsers use IEEE doubles: integers above 2^53 lose precision</td></tr>
+        <tr><td>Literals</td><td><code>true</code>, <code>false</code>, <code>null</code> (lowercase)</td><td><code>True</code>, <code>NULL</code>, <code>"null"</code> meaning null</td><td><code>null</code>, missing key and <code>""</code> mean different things</td></tr>
+        <tr><td>Arrays</td><td><code>"Item": [ {...}, {...} ]</code></td><td>Same key repeated in one object</td><td>XML-to-JSON: one occurrence may become an object, two an array (see Ch9)</td></tr>
+        <tr><td>Encoding</td><td>UTF-8</td><td>Other encodings for interchange</td><td>RFC 8259 requires UTF-8 between systems</td></tr>
+        <tr><td>Key order</td><td>Not significant</td><td>Relying on key order</td><td>Converters may reorder; XML sequences may need fixed order</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.8 CSV rules reference</h3>
+    <table>
+      <thead><tr><th>Rule (RFC 4180 style)</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>One record per line, lines end with CRLF</td><td><code>4500000101,10,FG100</code></td><td>Unix files use LF; most tools accept both but some partner systems do not</td></tr>
+        <tr><td>Optional header line</td><td><code>OrderID,Line,Material</code></td><td>Agree whether it exists; converters must be told to skip it</td></tr>
+        <tr><td>Same number of fields per line</td><td>9 fields everywhere</td><td>A missing field shifts all later columns</td></tr>
+        <tr><td>Fields with delimiter, quote or line break are enclosed in double quotes</td><td><code>"Carton Box, large"</code></td><td>Without quotes the comma creates an extra column</td></tr>
+        <tr><td>A quote inside a quoted field is doubled</td><td><code>"Steel Sheet 2"" thick"</code></td><td>Backslash escaping (<code>\"</code>) is NOT standard CSV</td></tr>
+        <tr><td>Delimiter is a comma in the RFC; in practice semicolon, tab or pipe are common</td><td><code>4500000101;10;FG100</code></td><td>Excel in many European locales writes semicolons</td></tr>
+        <tr><td>No data types</td><td><code>500000</code>, <code>0000500000</code></td><td>Excel strips leading zeros and reformats dates when you open and re-save</td></tr>
+        <tr><td>Encoding not declared</td><td>UTF-8 (agree it)</td><td>Windows-1252 vs UTF-8 mix-ups corrupt characters such as é, ü, ₹</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">Neo vs Cloud Foundry and release notes</span>Formats themselves do not change between Neo and Cloud Foundry, but step versions do: newer versions of converters and steps add options (for example streaming, array handling in XML-to-JSON, or XPath version choices). When an option described in a blog is missing, check the step version in your iFlow and the "What's New" on SAP Help.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Lab: Read, Query and Validate Payloads Locally</h2>
+    <p>You will create the ABC sample files, check them, query them with XPath and jq, validate them against an XSD and break them on purpose. Every command is shown with its expected output. Commands use a Bash-style shell (Linux, macOS, WSL, Git Bash or MSYS2); notes for PowerShell are given where they differ.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["Create folder and orders.xml"] --> B["Check well-formed"]
+  B --> C["Run XPath with xmllint"]
+  C --> D["Namespaced copy and local-name"]
+  D --> E["Write orders.xsd and validate"]
+  E --> F["Break data and read errors"]
+  F --> G["JSON with jq"]
+  G --> H["CSV parse with Python"]
+</pre>
+      <div class="diagram-caption">Figure 3: Lab route. Each box is one to three steps.</div>
+    </div>
+
+    <h3>Part A: XML and XPath</h3>
+    <ol class="steps">
+      <li><strong>Create the folder</strong> Run <code>mkdir abc-formats</code> then <code>cd abc-formats</code>. Open the folder in your editor.</li>
+      <li><strong>Create orders.xml</strong> Create a new file <code>orders.xml</code>, paste the payload below and save it as UTF-8.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · abc-formats/orders.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders&gt;
+  &lt;Order status="OPEN"&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;OrderDate&gt;2026-12-01&lt;/OrderDate&gt;
+    &lt;Item line="10"&gt;
+      &lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;Description&gt;Steel Cabinet&lt;/Description&gt;
+      &lt;Quantity&gt;2&lt;/Quantity&gt;
+      &lt;Price currency="INR"&gt;15000&lt;/Price&gt;
+    &lt;/Item&gt;
+    &lt;Item line="20"&gt;
+      &lt;Material&gt;PACK01&lt;/Material&gt;
+      &lt;Description&gt;Carton Box&lt;/Description&gt;
+      &lt;Quantity&gt;4&lt;/Quantity&gt;
+      &lt;Price currency="INR"&gt;40&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/Order&gt;
+  &lt;Order status="OPEN"&gt;
+    &lt;OrderID&gt;4500000102&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;NZ&lt;/Country&gt;
+    &lt;OrderDate&gt;2026-12-01&lt;/OrderDate&gt;
+    &lt;Item line="10"&gt;
+      &lt;Material&gt;RAW001&lt;/Material&gt;
+      &lt;Description&gt;Steel Sheet&lt;/Description&gt;
+      &lt;Quantity&gt;100&lt;/Quantity&gt;
+      &lt;Price currency="INR"&gt;65&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/Order&gt;
+  &lt;Order status="BLOCKED"&gt;
+    &lt;OrderID&gt;4500000103&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;US&lt;/Country&gt;
+    &lt;OrderDate&gt;2026-12-02&lt;/OrderDate&gt;
+    &lt;Item line="10"&gt;
+      &lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;Description&gt;Steel Cabinet&lt;/Description&gt;
+      &lt;Quantity&gt;1&lt;/Quantity&gt;
+      &lt;Price currency="INR"&gt;15000&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <p>Read it as a tree: root <code>Orders</code> has three <code>Order</code> children; each order has an attribute <code>status</code>, four header fields and one or more <code>Item</code> elements; each item has an attribute <code>line</code> and a <code>Price</code> with attribute <code>currency</code>.</p>
+
+    <ol class="steps">
+      <li><strong>Check that it is well-formed</strong> Run <code>xmllint --noout orders.xml</code>.
+        <div class="callout tip"><span class="c-title">What you should see</span>Nothing. With <code>--noout</code>, xmllint prints only errors. No output means the document is well-formed. <code>echo $?</code> prints <code>0</code>.</div></li>
+      <li><strong>Pretty-print it</strong> Run <code>xmllint --format orders.xml</code>. The file is printed with consistent indentation. Useful for one-line payloads copied from a CPI trace.</li>
+      <li><strong>Your first XPath</strong> Run <code>xmllint --xpath "count(//Order)" orders.xml</code>. Output: <code>3</code>.</li>
+      <li><strong>Select element nodes</strong> Run <code>xmllint --xpath "/Orders/Order/OrderID" orders.xml</code>. Output: the three <code>&lt;OrderID&gt;</code> elements serialized as XML.</li>
+      <li><strong>Select text only</strong> Run <code>xmllint --xpath "/Orders/Order/OrderID/text()" orders.xml</code>. Output: the three numbers. Depending on your libxml2 version they appear on separate lines or run together without separator; this is a display detail of xmllint.</li>
+      <li><strong>Filter with a predicate</strong> Run <code>xmllint --xpath "string(//Order[Country='NZ']/OrderID)" orders.xml</code>. Output: <code>4500000102</code>.</li>
+      <li><strong>Filter on an attribute</strong> Run <code>xmllint --xpath "string(//Order[@status='BLOCKED']/OrderID)" orders.xml</code>. Output: <code>4500000103</code>.</li>
+      <li><strong>Compute a value</strong> Run <code>xmllint --xpath "sum(//Item/Quantity)" orders.xml</code>. Output: <code>107</code>.</li>
+      <li><strong>Feel the position trap</strong> Run <code>xmllint --xpath "//Item[1]/Material/text()" orders.xml</code> (three results: FG100, RAW001, FG100 - the first item of each order) and then <code>xmllint --xpath "(//Item)[1]/Material/text()" orders.xml</code> (one result: FG100, the first item in the whole document).
+        <div class="callout tip"><span class="c-title">What you should see</span>Two different result counts. If you understand why, you understand XPath predicates better than many developers.</div></li>
+      <li><strong>Try all the expressions of the library</strong> Work through the XPath library table in Chapter 5 and compare each result with the "Result" column.</li>
+    </ol>
+    <p>PowerShell note: in PowerShell, the double-quoted XPath with single quotes inside works as shown. In Windows <code>cmd.exe</code> use double quotes outside and single quotes inside, as in all examples here.</p>
+
+    <h3>Part B: Namespaces</h3>
+    <ol class="steps">
+      <li><strong>Create orders-ns.xml</strong> Save the payload below. It uses a default namespace for the order data and a prefixed namespace for a technical header, as many SAP and SOAP payloads do.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · abc-formats/orders-ns.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders xmlns="http://abc-manufacturing.example.com/orders"
+        xmlns:hdr="http://abc-manufacturing.example.com/header"&gt;
+  &lt;hdr:Control&gt;
+    &lt;hdr:Sender&gt;S4D_100&lt;/hdr:Sender&gt;
+    &lt;hdr:MessageId&gt;ABC-20261202-0001&lt;/hdr:MessageId&gt;
+  &lt;/hdr:Control&gt;
+  &lt;Order status="OPEN"&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+  &lt;/Order&gt;
+  &lt;Order status="OPEN"&gt;
+    &lt;OrderID&gt;4500000102&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;NZ&lt;/Country&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <ol class="steps">
+      <li><strong>Try the naive XPath</strong> Run <code>xmllint --xpath "count(/Orders/Order)" orders-ns.xml</code>. Output: <code>0</code>. The elements are in a namespace, the expression asks for elements in no namespace.</li>
+      <li><strong>Use local-name()</strong> Run <code>xmllint --xpath "count(/*[local-name()='Orders']/*[local-name()='Order'])" orders-ns.xml</code>. Output: <code>2</code>. This works in any tool but ignores the namespace completely, so use it for testing, not as a production habit.</li>
+      <li><strong>Use a real prefix mapping</strong> Start the interactive shell with <code>xmllint --shell orders-ns.xml</code>. At the <code>/ &gt;</code> prompt type <code>setns o=http://abc-manufacturing.example.com/orders</code>, then <code>setns hdr=http://abc-manufacturing.example.com/header</code>, then <code>xpath count(/o:Orders/o:Order)</code> (result 2) and <code>cat //hdr:MessageId</code>. Type <code>exit</code> to leave.
+        <div class="callout tip"><span class="c-title">What you should see</span>The prefixed XPath now finds the nodes. Note that you chose prefix <code>o</code> although the payload uses no prefix: only the URI must match. This is exactly how CPI's Namespace Mapping works.</div></li>
+      <li><strong>Note the CPI equivalent</strong> Write down the mapping you would enter in the iFlow runtime configuration: <code>xmlns:o=http://abc-manufacturing.example.com/orders;xmlns:hdr=http://abc-manufacturing.example.com/header</code>, and the XPath for the Content Modifier: <code>/o:Orders/hdr:Control/hdr:MessageId</code>.</li>
+    </ol>
+
+    <h3>Part C: XSD validation</h3>
+    <ol class="steps">
+      <li><strong>Create orders.xsd</strong> Save the schema below next to <code>orders.xml</code>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XSD · abc-formats/orders.xsd</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"&gt;
+
+  &lt;!-- Root element: one Orders with one or more Order --&gt;
+  &lt;xs:element name="Orders"&gt;
+    &lt;xs:complexType&gt;
+      &lt;xs:sequence&gt;
+        &lt;xs:element name="Order" type="OrderType" maxOccurs="unbounded"/&gt;
+      &lt;/xs:sequence&gt;
+    &lt;/xs:complexType&gt;
+  &lt;/xs:element&gt;
+
+  &lt;xs:complexType name="OrderType"&gt;
+    &lt;xs:sequence&gt;
+      &lt;xs:element name="OrderID"   type="OrderIDType"/&gt;
+      &lt;xs:element name="Customer"  type="xs:string"/&gt;
+      &lt;xs:element name="Country"   type="CountryType"/&gt;
+      &lt;xs:element name="OrderDate" type="xs:date"/&gt;
+      &lt;xs:element name="Item"      type="ItemType" maxOccurs="unbounded"/&gt;
+    &lt;/xs:sequence&gt;
+    &lt;xs:attribute name="status" use="required"&gt;
+      &lt;xs:simpleType&gt;
+        &lt;xs:restriction base="xs:string"&gt;
+          &lt;xs:enumeration value="OPEN"/&gt;
+          &lt;xs:enumeration value="BLOCKED"/&gt;
+        &lt;/xs:restriction&gt;
+      &lt;/xs:simpleType&gt;
+    &lt;/xs:attribute&gt;
+  &lt;/xs:complexType&gt;
+
+  &lt;xs:complexType name="ItemType"&gt;
+    &lt;xs:sequence&gt;
+      &lt;xs:element name="Material"    type="xs:string"/&gt;
+      &lt;xs:element name="Description" type="xs:string" minOccurs="0"/&gt;
+      &lt;xs:element name="Quantity"    type="xs:positiveInteger"/&gt;
+      &lt;xs:element name="Price"       type="PriceType"/&gt;
+    &lt;/xs:sequence&gt;
+    &lt;xs:attribute name="line" type="xs:positiveInteger" use="required"/&gt;
+  &lt;/xs:complexType&gt;
+
+  &lt;!-- Text value (decimal) plus a currency attribute --&gt;
+  &lt;xs:complexType name="PriceType"&gt;
+    &lt;xs:simpleContent&gt;
+      &lt;xs:extension base="xs:decimal"&gt;
+        &lt;xs:attribute name="currency" type="xs:string" use="required"/&gt;
+      &lt;/xs:extension&gt;
+    &lt;/xs:simpleContent&gt;
+  &lt;/xs:complexType&gt;
+
+  &lt;xs:simpleType name="OrderIDType"&gt;
+    &lt;xs:restriction base="xs:string"&gt;
+      &lt;xs:pattern value="45[0-9]{8}"/&gt;
+    &lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+
+  &lt;xs:simpleType name="CountryType"&gt;
+    &lt;xs:restriction base="xs:string"&gt;
+      &lt;xs:length value="2"/&gt;
+    &lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+&lt;/xs:schema&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>Part of the XSD</th><th>Rule it enforces</th></tr></thead>
+      <tbody>
+        <tr><td><code>maxOccurs="unbounded"</code> on Order</td><td>At least one, any number of orders</td></tr>
+        <tr><td><code>xs:sequence</code> in OrderType</td><td>Fields must appear in exactly this order</td></tr>
+        <tr><td><code>OrderIDType</code> pattern <code>45[0-9]{8}</code></td><td>Order number is "45" plus 8 digits (10 characters)</td></tr>
+        <tr><td><code>CountryType</code> length 2</td><td>ISO-style two-letter country</td></tr>
+        <tr><td><code>xs:date</code></td><td>OrderDate must be YYYY-MM-DD</td></tr>
+        <tr><td><code>status</code> enumeration</td><td>Only OPEN or BLOCKED; attribute required</td></tr>
+        <tr><td><code>Description minOccurs="0"</code></td><td>Optional field</td></tr>
+        <tr><td><code>xs:positiveInteger</code></td><td>Quantity 1 or more, no decimals</td></tr>
+        <tr><td><code>PriceType</code></td><td>Decimal value with required currency attribute</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps">
+      <li><strong>Validate the good file</strong> Run <code>xmllint --noout --schema orders.xsd orders.xml</code>.
+        <div class="callout tip"><span class="c-title">What you should see</span>The message <code>orders.xml validates</code>.</div></li>
+      <li><strong>Create a bad file</strong> Save the payload below as <code>orders-bad.xml</code>. It contains three deliberate errors.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · abc-formats/orders-bad.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders&gt;
+  &lt;Order status="OPEN"&gt;
+    &lt;OrderID&gt;123&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;OrderDate&gt;01.12.2026&lt;/OrderDate&gt;
+    &lt;Item line="10"&gt;
+      &lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;Quantity&gt;two&lt;/Quantity&gt;
+      &lt;Price currency="INR"&gt;15000&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <ol class="steps">
+      <li><strong>Validate the bad file</strong> Run <code>xmllint --noout --schema orders.xsd orders-bad.xml</code>. Read each error and map it to the rule in the table above. Messages look similar to the block below (exact wording depends on the libxml2 version).</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Output · typical xmllint validation errors</span></div><pre><code>orders-bad.xml:4: element OrderID: Schemas validity error : Element 'OrderID': [facet 'pattern'] The value '123' is not accepted by the pattern '45[0-9]{8}'.
+orders-bad.xml:6: element OrderDate: Schemas validity error : Element 'OrderDate': This element is not expected. Expected is ( Country ).
+orders-bad.xml fails to validate</code></pre></div>
+    <p>Notice two things: the validator reports that <code>OrderDate</code> is "not expected" because <code>Country</code> is missing before it (sequence rule), and it may stop checking that order's remaining content after a structural error, so the bad quantity <code>two</code> may only appear after you fix the first errors. Fix errors from the top and re-validate. This is also how the XML Validator step in CPI behaves conceptually (<a href="23-xml-validator.html">Topic 23</a>).</p>
+
+    <h3>Part D: JSON with jq</h3>
+    <ol class="steps">
+      <li><strong>Create orders.json</strong> Save the JSON below. It carries the same data as <code>orders.xml</code>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>JSON · abc-formats/orders.json</span></div><pre><code>{
+  "Orders": {
+    "Order": [
+      {
+        "status": "OPEN",
+        "OrderID": "4500000101",
+        "Customer": "500000",
+        "Country": "IN",
+        "OrderDate": "2026-12-01",
+        "Item": [
+          { "line": 10, "Material": "FG100",  "Description": "Steel Cabinet", "Quantity": 2, "Price": 15000, "Currency": "INR" },
+          { "line": 20, "Material": "PACK01", "Description": "Carton Box",    "Quantity": 4, "Price": 40,    "Currency": "INR" }
+        ]
+      },
+      {
+        "status": "OPEN",
+        "OrderID": "4500000102",
+        "Customer": "500000",
+        "Country": "NZ",
+        "OrderDate": "2026-12-01",
+        "Item": [
+          { "line": 10, "Material": "RAW001", "Description": "Steel Sheet", "Quantity": 100, "Price": 65, "Currency": "INR" }
+        ]
+      },
+      {
+        "status": "BLOCKED",
+        "OrderID": "4500000103",
+        "Customer": "500000",
+        "Country": "US",
+        "OrderDate": "2026-12-02",
+        "Item": [
+          { "line": 10, "Material": "FG100", "Description": "Steel Cabinet", "Quantity": 1, "Price": 15000, "Currency": "INR" }
+        ]
+      }
+    ]
+  }
+}</code></pre></div>
+    <ol class="steps">
+      <li><strong>Check that it parses</strong> Run <code>jq empty orders.json</code>. No output means valid JSON.</li>
+      <li><strong>Count orders</strong> Run <code>jq '.Orders.Order | length' orders.json</code>. Output: <code>3</code>.</li>
+      <li><strong>Read one value</strong> Run <code>jq -r '.Orders.Order[0].OrderID' orders.json</code>. Output: <code>4500000101</code>. Without <code>-r</code> you get <code>"4500000101"</code> with quotes. Note jq arrays start at index 0, XPath positions at 1.</li>
+      <li><strong>Filter</strong> Run <code>jq -r '.Orders.Order[] | select(.Country == "NZ") | .OrderID' orders.json</code>. Output: <code>4500000102</code>.</li>
+      <li><strong>Calculate</strong> Run <code>jq '[.Orders.Order[].Item[] | .Quantity * .Price] | add' orders.json</code>. Output: <code>51660</code> (30000 + 160 + 6500 + 15000).</li>
+      <li><strong>Produce CSV from JSON</strong> Run the last command in the jq block of Chapter 5. You get one CSV line per item: format conversion plus structure flattening in one line.</li>
+    </ol>
+    <p>PowerShell note: PowerShell handles quotes differently. The simplest approach is to run the jq commands in Git Bash or WSL; alternatively put the filter in a file and use <code>jq -f filter.jq orders.json</code>.</p>
+
+    <h3>Part E: CSV</h3>
+    <ol class="steps">
+      <li><strong>Create orders.csv</strong> Save the file below. Line 3 contains a comma inside a value and line 4 a double quote inside a value.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>CSV · abc-formats/orders.csv</span></div><pre><code>OrderID,Line,Customer,Country,Material,Description,Quantity,Price,Currency
+4500000101,10,500000,IN,FG100,Steel Cabinet,2,15000,INR
+4500000101,20,500000,IN,PACK01,"Carton Box, large",4,40,INR
+4500000102,10,500000,NZ,RAW001,"Steel Sheet 2"" thick",100,65,INR
+4500000103,10,500000,US,FG100,Steel Cabinet,1,15000,INR</code></pre></div>
+    <ol class="steps">
+      <li><strong>Parse it correctly</strong> Save the script below as <code>csv_check.py</code> and run <code>python csv_check.py</code> (or <code>python3</code>).</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Python · abc-formats/csv_check.py</span></div><pre><code>import csv
+
+with open("orders.csv", newline="", encoding="utf-8") as f:
+    rows = list(csv.reader(f))          # handles quotes and doubled quotes
+
+header, records = rows[0], rows[1:]
+print("Columns:", len(header))
+print("Records:", len(records))
+for r in records:
+    print(len(r), r[0], r[4], "|", r[5])</code></pre></div>
+    <div class="code"><div class="code-head"><span>Output · expected</span></div><pre><code>Columns: 9
+Records: 4
+9 4500000101 FG100 | Steel Cabinet
+9 4500000101 PACK01 | Carton Box, large
+9 4500000102 RAW001 | Steel Sheet 2" thick
+9 4500000103 FG100 | Steel Cabinet</code></pre></div>
+    <ol class="steps">
+      <li><strong>See the naive split fail</strong> Run <code>awk -F, '{print NF}' orders.csv</code>. It prints 9, 9, 10, 9, 9: splitting on every comma counts the comma inside "Carton Box, large" as a separator. Real CSV parsing must respect quotes; so must CPI's CSV converter settings.</li>
+      <li><strong>Inspect line endings</strong> Open the file in Notepad++ with all characters shown, or run <code>file orders.csv</code> on Linux/macOS. Note whether lines end with CRLF or LF and write it into your interface specification.
+        <div class="callout tip"><span class="c-title">What you should see</span>You can now prove what is inside any payload: structure, values, encoding and line endings. Commit the folder to Git; you will reuse these files in Topics 9, 10 and 11.</div></li>
+    </ol>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 XPath library on orders.xml</h3>
+    <p>Each expression was designed for <code>orders.xml</code> from Chapter 4. Results marked "2.0" need an XPath 2.0+ processor (Saxon); all others work in XPath 1.0 (xmllint, most CPI steps).</p>
+    <table>
+      <thead><tr><th>Expression</th><th>Result</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>/Orders/Order[1]/OrderID</code></td><td>4500000101</td><td>First Order child of Orders</td></tr>
+        <tr><td><code>count(//Order)</code></td><td>3</td><td>All Order elements</td></tr>
+        <tr><td><code>count(//Item)</code></td><td>4</td><td>All items in all orders</td></tr>
+        <tr><td><code>//Order[Country='NZ']/OrderID</code></td><td>4500000102</td><td>Predicate on child element value</td></tr>
+        <tr><td><code>//Order[@status='BLOCKED']/OrderID</code></td><td>4500000103</td><td>Predicate on attribute</td></tr>
+        <tr><td><code>//Order[not(@status='BLOCKED')]/OrderID</code></td><td>4500000101, 4500000102</td><td>Negation</td></tr>
+        <tr><td><code>//Order[last()]/OrderID</code></td><td>4500000103</td><td>Last Order among its siblings</td></tr>
+        <tr><td><code>//Order[Country='IN' or Country='US']/OrderID</code></td><td>4500000101, 4500000103</td><td>OR condition</td></tr>
+        <tr><td><code>count(//Order[Country!='IN'])</code></td><td>2</td><td>Not equal</td></tr>
+        <tr><td><code>//Order[OrderDate='2026-12-02']/OrderID</code></td><td>4500000103</td><td>Dates compared as strings in XPath 1.0</td></tr>
+        <tr><td><code>//Item[Material='FG100']/../OrderID</code></td><td>4500000101, 4500000103</td><td>Go up to the parent order</td></tr>
+        <tr><td><code>//Material[.='PACK01']/ancestor::Order/OrderID</code></td><td>4500000101</td><td>Ancestor axis</td></tr>
+        <tr><td><code>//Order[Item/Material='RAW001']/Customer</code></td><td>500000</td><td>Predicate looking into children of children</td></tr>
+        <tr><td><code>//Order[count(Item) &gt; 1]/OrderID</code></td><td>4500000101</td><td>Orders with more than one item</td></tr>
+        <tr><td><code>//Item[Quantity &gt; 50]/Material</code></td><td>RAW001</td><td>Numeric comparison (text converted to number)</td></tr>
+        <tr><td><code>//Item[@line='20']/Material</code></td><td>PACK01</td><td>Attribute on item</td></tr>
+        <tr><td><code>//Order/Item[1]/Material</code></td><td>FG100, RAW001, FG100</td><td>First item of EACH order</td></tr>
+        <tr><td><code>(//Item)[1]/Material</code></td><td>FG100</td><td>First item in the document</td></tr>
+        <tr><td><code>(//Item)[last()]/Material</code></td><td>FG100</td><td>Last item in the document (order 103)</td></tr>
+        <tr><td><code>//Item[Material='FG100']/following-sibling::Item/Material</code></td><td>PACK01</td><td>Item after the FG100 item in the same order</td></tr>
+        <tr><td><code>sum(//Item/Quantity)</code></td><td>107</td><td>2 + 4 + 100 + 1</td></tr>
+        <tr><td><code>sum(//Order[1]/Item/Quantity)</code></td><td>6</td><td>Quantities of the first order only</td></tr>
+        <tr><td><code>//Order[1]/Item[1]/Price * //Order[1]/Item[1]/Quantity</code></td><td>30000</td><td>Arithmetic on single values</td></tr>
+        <tr><td><code>string(//Order[2]/Item/Price/@currency)</code></td><td>INR</td><td>Attribute value as string</td></tr>
+        <tr><td><code>count(//@currency)</code></td><td>4</td><td>All currency attributes</td></tr>
+        <tr><td><code>//Price[@currency='INR'][. &gt; 1000]</code></td><td>two Price nodes (15000, 15000)</td><td>Two predicates in sequence</td></tr>
+        <tr><td><code>concat(//Order[1]/OrderID,'-',//Order[1]/Country)</code></td><td>4500000101-IN</td><td>Build a key, e.g. for a file name</td></tr>
+        <tr><td><code>translate(//Order[1]/OrderDate,'-','')</code></td><td>20261201</td><td>Remove characters (date to YYYYMMDD)</td></tr>
+        <tr><td><code>substring(//Order[1]/OrderDate,1,4)</code></td><td>2026</td><td>Year part</td></tr>
+        <tr><td><code>string-length(//Order[1]/OrderID)</code></td><td>10</td><td>Length check</td></tr>
+        <tr><td><code>contains(//Order[1]/Item[2]/Description,'Box')</code></td><td>true</td><td>Substring test</td></tr>
+        <tr><td><code>boolean(//Order[Country='DE'])</code></td><td>false</td><td>Existence test: no German order</td></tr>
+        <tr><td><code>name(/*)</code></td><td>Orders</td><td>Name of the root element</td></tr>
+        <tr><td><code>//OrderID | //Customer</code></td><td>6 nodes in document order</td><td>Union</td></tr>
+        <tr><td><code>sum(//Item/(Quantity * Price))</code></td><td>51660 (2.0)</td><td>Total value of all items; not valid in XPath 1.0</td></tr>
+        <tr><td><code>string-join(//OrderID, ',')</code></td><td>4500000101,4500000102,4500000103 (2.0)</td><td>Join values with a separator</td></tr>
+        <tr><td><code>upper-case(//Order[1]/Item[2]/Description)</code></td><td>CARTON BOX (2.0)</td><td>Case conversion</td></tr>
+        <tr><td><code>max(//Price)</code></td><td>15000 (2.0)</td><td>Maximum; XPath 1.0 has no max()</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 Running XPath 2.0 with Saxon-HE</h3>
+    <div class="code"><div class="code-head"><span>Shell · Saxon-HE query (adjust the JAR name to your download)</span></div><pre><code># XPath/XQuery expression evaluated against orders.xml
+java -cp saxon-he-12.5.jar net.sf.saxon.Query -s:orders.xml -qs:"sum(//Item/(Quantity * Price))" !omit-xml-declaration=yes
+
+# Namespaced document: declare the namespace in the query itself
+java -cp saxon-he-12.5.jar net.sf.saxon.Query -s:orders-ns.xml -qs:"declare namespace o='http://abc-manufacturing.example.com/orders'; count(//o:Order)" !omit-xml-declaration=yes</code></pre></div>
+    <table>
+      <thead><tr><th>Part</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>-cp saxon-he-12.5.jar net.sf.saxon.Query</code></td><td>Run Saxon's query processor; the version in the file name is an example</td></tr>
+        <tr><td><code>-s:orders.xml</code></td><td>Source document (becomes the context item)</td></tr>
+        <tr><td><code>-qs:"..."</code></td><td>Query given as a string (XQuery, a superset of XPath)</td></tr>
+        <tr><td><code>!omit-xml-declaration=yes</code></td><td>Serialization option: do not print an XML declaration before the result. In some shells <code>!</code> has a special meaning; quote it or run from a script if needed</td></tr>
+        <tr><td><code>declare namespace o='...';</code></td><td>Prefix mapping inside the query, equivalent to CPI's Namespace Mapping</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.3 jq expression library on orders.json</h3>
+    <div class="code"><div class="code-head"><span>Shell · jq expressions with expected results</span></div><pre><code>jq '.Orders.Order | length' orders.json
+# 3
+
+jq -r '.Orders.Order[] | select(.status == "BLOCKED") | .OrderID' orders.json
+# 4500000103
+
+jq '[.Orders.Order[].Item[].Quantity] | add' orders.json
+# 107
+
+jq -r '.Orders.Order[] | select(.Item | length &gt; 1) | .OrderID' orders.json
+# 4500000101
+
+jq -c '.Orders.Order[0].Item[0]' orders.json
+# {"line":10,"Material":"FG100","Description":"Steel Cabinet","Quantity":2,"Price":15000,"Currency":"INR"}
+
+jq '[.Orders.Order[] | {id: .OrderID, items: (.Item | length)}]' orders.json
+# [ {"id":"4500000101","items":2}, {"id":"4500000102","items":1}, {"id":"4500000103","items":1} ]  (pretty-printed)
+
+jq -r '.Orders.Order[] | .OrderID as $id | .Item[] | [$id, .line, .Material, .Quantity, .Price] | @csv' orders.json
+# "4500000101",10,"FG100",2,15000
+# "4500000101",20,"PACK01",4,40
+# "4500000102",10,"RAW001",100,65
+# "4500000103",10,"FG100",1,15000</code></pre></div>
+    <table>
+      <thead><tr><th>jq construct</th><th>Meaning</th><th>XPath equivalent</th></tr></thead>
+      <tbody>
+        <tr><td><code>.Orders.Order</code></td><td>Navigate keys</td><td><code>/Orders/Order</code></td></tr>
+        <tr><td><code>[0]</code></td><td>Array index (0-based)</td><td><code>[1]</code> (1-based)</td></tr>
+        <tr><td><code>[]</code></td><td>Iterate all array elements</td><td>Implicit in node-sets</td></tr>
+        <tr><td><code>select(cond)</code></td><td>Keep elements where cond is true</td><td><code>[cond]</code> predicate</td></tr>
+        <tr><td><code>|</code></td><td>Pipe output into the next filter</td><td><code>/</code> step (roughly)</td></tr>
+        <tr><td><code>length</code>, <code>add</code></td><td>Count, sum</td><td><code>count()</code>, <code>sum()</code></td></tr>
+        <tr><td><code>as $id</code></td><td>Store a value in a variable for later in the pipe</td><td><code>..</code> to go back up</td></tr>
+        <tr><td><code>@csv</code></td><td>Format an array as a CSV line (strings quoted)</td><td>n/a</td></tr>
+        <tr><td><code>-r</code>, <code>-c</code></td><td>Raw strings, compact output</td><td>n/a</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Variation 1: Same queries with namespaces</h3>
+    <table>
+      <thead><tr><th>Goal</th><th>XPath with CPI Namespace Mapping <code>xmlns:o=...orders;xmlns:hdr=...header</code></th><th>Namespace-agnostic version (testing only)</th></tr></thead>
+      <tbody>
+        <tr><td>All order IDs</td><td><code>/o:Orders/o:Order/o:OrderID</code></td><td><code>//*[local-name()='OrderID']</code></td></tr>
+        <tr><td>Message ID</td><td><code>/o:Orders/hdr:Control/hdr:MessageId</code></td><td><code>//*[local-name()='MessageId']</code></td></tr>
+        <tr><td>NZ order</td><td><code>//o:Order[o:Country='NZ']/o:OrderID</code></td><td><code>//*[local-name()='Order'][*[local-name()='Country']='NZ']/*[local-name()='OrderID']</code></td></tr>
+        <tr><td>Status attribute</td><td><code>//o:Order[1]/@status</code> (unprefixed attribute: no namespace)</td><td><code>//*[local-name()='Order'][1]/@status</code></td></tr>
+      </tbody>
+    </table>
+    <p>A typical SAP example: SOAP messages wrap the business payload in an envelope with namespace <code>http://schemas.xmlsoap.org/soap/envelope/</code> (SOAP 1.1). If CPI receives the envelope body only (which depends on adapter settings), your XPath starts at the business root; otherwise you map a prefix for the envelope too.</p>
+    <div class="code"><div class="code-head"><span>XML · SOAP 1.1 envelope around an order (illustrative)</span></div><pre><code>&lt;soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"
+                  xmlns:ord="http://abc-manufacturing.example.com/orders"&gt;
+  &lt;soapenv:Header/&gt;
+  &lt;soapenv:Body&gt;
+    &lt;ord:Orders&gt;
+      &lt;ord:Order status="OPEN"&gt;
+        &lt;ord:OrderID&gt;4500000101&lt;/ord:OrderID&gt;
+      &lt;/ord:Order&gt;
+    &lt;/ord:Orders&gt;
+  &lt;/soapenv:Body&gt;
+&lt;/soapenv:Envelope&gt;</code></pre></div>
+
+    <h3>Variation 2: The single-item problem between XML and JSON</h3>
+    <p>XML has no arrays: a repeated element is just the same element several times. When a converter turns XML into JSON, it sees one <code>Item</code> in order 4500000102 and may produce an object instead of an array, while order 4500000101 with two items produces an array. The receiver then fails on some orders only.</p>
+    <div class="code"><div class="code-head"><span>JSON · inconsistent output of a naive conversion</span></div><pre><code>{ "Order": { "OrderID": "4500000101", "Item": [ { "Material": "FG100" }, { "Material": "PACK01" } ] } }
+{ "Order": { "OrderID": "4500000102", "Item":   { "Material": "RAW001" } } }</code></pre></div>
+    <p>Fixes: configure the converter to treat specific elements as arrays (the XML to JSON converter offers options for this in newer versions; see <a href="10-converters.html">Topic 10</a>), or build the JSON in a Groovy script or mapping where you control the structure. Consumers can also defensively normalise: in jq, <code>.Item | if type == "array" then . else [.] end</code>.</p>
+
+    <h3>Variation 3: CSV with semicolons, quotes and no header</h3>
+    <div class="code"><div class="code-head"><span>CSV · warehouse variant (semicolon, no header, YYYYMMDD dates)</span></div><pre><code>4500000101;10;FG100;2;20261201;"Steel Cabinet"
+4500000101;20;PACK01;4;20261201;"Carton Box; large"
+4500000102;10;RAW001;100;20261201;"Steel Sheet 2"" thick"</code></pre></div>
+    <table>
+      <thead><tr><th>Specification item</th><th>Value for this variant</th><th>Where you will configure it in CPI</th></tr></thead>
+      <tbody>
+        <tr><td>Field separator</td><td><code>;</code></td><td>CSV converter field separator setting</td></tr>
+        <tr><td>Quote character</td><td><code>"</code>, doubled when inside values</td><td>CSV converter quote/escape setting (labels differ by version)</td></tr>
+        <tr><td>Header</td><td>None</td><td>Option to include or exclude a header line</td></tr>
+        <tr><td>Date format</td><td>YYYYMMDD</td><td>Mapping or script (data-level transformation)</td></tr>
+        <tr><td>Encoding / line ending</td><td>UTF-8, CRLF</td><td>Converter or script; SFTP adapter writes bytes as they are</td></tr>
+      </tbody>
+    </table>
+    <p>Change <code>csv_check.py</code> to read this variant: <code>csv.reader(f, delimiter=";")</code>. The quoted <code>"Carton Box; large"</code> stays one field.</p>
+
+    <h3>Variation 4: JSON Schema (the JSON counterpart of XSD)</h3>
+    <div class="code"><div class="code-head"><span>JSON Schema · order-item.schema.json (draft 2020-12)</span></div><pre><code>{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["OrderID", "Customer", "Item"],
+  "properties": {
+    "OrderID":  { "type": "string", "pattern": "^45[0-9]{8}$" },
+    "Customer": { "type": "string" },
+    "Country":  { "type": "string", "minLength": 2, "maxLength": 2 },
+    "Item": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["Material", "Quantity"],
+        "properties": {
+          "Material": { "type": "string" },
+          "Quantity": { "type": "integer", "minimum": 1 }
+        }
+      }
+    }
+  }
+}</code></pre></div>
+    <p>Notice the explicit <code>^...$</code> anchors: JSON Schema patterns are not anchored automatically, XSD patterns are. CPI's validation step is XML/XSD based, so JSON is usually validated after conversion to XML or in a script; JSON Schema is still valuable as the documented contract with REST partners.</p>
+
+    <h3>Variation 5: All three transformation kinds in one XSLT</h3>
+    <p>This stylesheet converts <code>orders.xml</code> to the warehouse CSV. It shows format conversion (XML to text), schema-level transformation (nested to flat, only OPEN orders) and data-level transformation (amount calculation, date reformatting, country code to name). XSLT is taught properly in <a href="19-dynamic-mapping-xslt-basics.html">Topic 19</a>.</p>
+    <div class="code"><div class="code-head"><span>XSLT · abc-formats/orders-to-csv.xsl</span></div><pre><code>&lt;xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"&gt;
+  &lt;xsl:output method="text" encoding="UTF-8"/&gt;
+
+  &lt;xsl:template match="/"&gt;
+    &lt;xsl:text&gt;OrderID;Line;Material;Quantity;Amount;OrderDate;CountryName&amp;#10;&lt;/xsl:text&gt;
+    &lt;xsl:for-each select="/Orders/Order[@status='OPEN']/Item"&gt;
+      &lt;xsl:value-of select="../OrderID"/&gt;&lt;xsl:text&gt;;&lt;/xsl:text&gt;
+      &lt;xsl:value-of select="@line"/&gt;&lt;xsl:text&gt;;&lt;/xsl:text&gt;
+      &lt;xsl:value-of select="Material"/&gt;&lt;xsl:text&gt;;&lt;/xsl:text&gt;
+      &lt;xsl:value-of select="Quantity"/&gt;&lt;xsl:text&gt;;&lt;/xsl:text&gt;
+      &lt;xsl:value-of select="Quantity * Price"/&gt;&lt;xsl:text&gt;;&lt;/xsl:text&gt;
+      &lt;xsl:value-of select="translate(../OrderDate, '-', '')"/&gt;&lt;xsl:text&gt;;&lt;/xsl:text&gt;
+      &lt;xsl:choose&gt;
+        &lt;xsl:when test="../Country = 'IN'"&gt;India&lt;/xsl:when&gt;
+        &lt;xsl:when test="../Country = 'NZ'"&gt;New Zealand&lt;/xsl:when&gt;
+        &lt;xsl:otherwise&gt;&lt;xsl:value-of select="../Country"/&gt;&lt;/xsl:otherwise&gt;
+      &lt;/xsl:choose&gt;
+      &lt;xsl:text&gt;&amp;#10;&lt;/xsl:text&gt;
+    &lt;/xsl:for-each&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>Shell · run it and expected output</span></div><pre><code>java -jar saxon-he-12.5.jar -s:orders.xml -xsl:orders-to-csv.xsl -o:warehouse.csv
+
+# warehouse.csv
+OrderID;Line;Material;Quantity;Amount;OrderDate;CountryName
+4500000101;10;FG100;2;30000;20261201;India
+4500000101;20;PACK01;4;160;20261201;India
+4500000102;10;RAW001;100;6500;20261201;New Zealand</code></pre></div>
+    <table>
+      <thead><tr><th>Line(s)</th><th>Transformation kind</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>xsl:output method="text"</code></td><td>Format</td><td>Output is plain text (CSV), not XML</td></tr>
+        <tr><td><code>for-each select=".../Order[@status='OPEN']/Item"</code></td><td>Schema-level</td><td>One output line per item; BLOCKED order 4500000103 is filtered out</td></tr>
+        <tr><td><code>../OrderID</code></td><td>Schema-level</td><td>Header field copied down to each item line (flattening)</td></tr>
+        <tr><td><code>Quantity * Price</code></td><td>Data-level</td><td>Calculated amount</td></tr>
+        <tr><td><code>translate(../OrderDate,'-','')</code></td><td>Data-level</td><td>Date reformatted to YYYYMMDD</td></tr>
+        <tr><td><code>xsl:choose</code></td><td>Data-level</td><td>Code-to-name value mapping (in CPI you would use a Value Mapping artifact)</td></tr>
+        <tr><td><code>&amp;#10;</code></td><td>Format</td><td>Line feed character between records</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+
+    <h3>6.1 Business requirement</h3>
+    <p>The warehouse partner sends ABC its file specification: "One CSV file per order, comma-separated, header line, UTF-8 without BOM, CRLF line endings, date YYYYMMDD, quantities as integers, text fields quoted when they contain commas." Salesforce needs a JSON summary per order with the total amount. S/4HANA delivers XML with a default namespace. ABC's integration lead asks you to write the <strong>format specification</strong> and test files before anybody builds the iFlow.</p>
+
+    <h3>6.2 Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  S4["S/4HANA: namespaced order XML"] --> V["Validate against orders.xsd"]
+  V --> X["XPath: OrderID, Country into headers"]
+  X --> M["Mapping: flatten items, reformat dates"]
+  M --> C["Convert to CSV per warehouse spec"]
+  C --> W["Warehouse SFTP /inbound/orders"]
+  X --> J["Build JSON summary"]
+  J --> SF["Salesforce REST API"]
+</pre>
+      <div class="diagram-caption">Figure 4: One source XML, two target formats. XPath values (OrderID, Country) are extracted once and reused for file names, routing and logging.</div>
+    </div>
+
+    <h3>6.3 Configuration decisions with reasons</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Canonical working format inside CPI</td><td>XML</td><td>XPath, Router, Message Mapping and XML Validator work natively on XML</td></tr>
+        <tr><td>Namespace handling</td><td>Namespace Mapping <code>xmlns:o=http://abc-manufacturing.example.com/orders</code> in the iFlow runtime configuration</td><td>Precise, namespace-safe XPath; no <code>local-name()</code> hacks in production</td></tr>
+        <tr><td>Validation</td><td>Validate against <code>orders.xsd</code> at the start</td><td>Reject bad data early with a clear error (Topic 23)</td></tr>
+        <tr><td>File name</td><td><code>ORD_4500000101_20261202091500.csv</code> built from XPath value plus timestamp</td><td>Unique, traceable, sortable</td></tr>
+        <tr><td>IDs as strings</td><td>OrderID and Customer always text in JSON</td><td>Avoid lost leading zeros and number precision issues</td></tr>
+        <tr><td>Amounts</td><td>Decimal with dot, no thousands separator</td><td>Locale-independent</td></tr>
+        <tr><td>Encoding</td><td>UTF-8 without BOM, CRLF</td><td>Partner specification</td></tr>
+      </tbody>
+    </table>
+
+    <h3>6.4 Build summary</h3>
+    <ol>
+      <li>Write the spec table (fields, types, formats, examples) and the XSD.</li>
+      <li>Produce reference test files: input XML (namespaced), expected CSV, expected JSON.</li>
+      <li>Prove expressions locally with xmllint, Saxon and jq.</li>
+      <li>Hand over expressions to the iFlow build: Content Modifier XPaths (<a href="09-content-modifier.html">Topic 9</a>), converters (<a href="10-converters.html">Topic 10</a>), Router (<a href="11-router-filter.html">Topic 11</a>).</li>
+    </ol>
+
+    <h3>6.5 Test data in, result out</h3>
+    <div class="code"><div class="code-head"><span>XML · input from S/4HANA (namespaced)</span></div><pre><code>&lt;Orders xmlns="http://abc-manufacturing.example.com/orders"&gt;
+  &lt;Order status="OPEN"&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;OrderDate&gt;2026-12-01&lt;/OrderDate&gt;
+    &lt;Item line="10"&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Description&gt;Steel Cabinet&lt;/Description&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Price currency="INR"&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item line="20"&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Description&gt;Carton Box, large&lt;/Description&gt;&lt;Quantity&gt;4&lt;/Quantity&gt;&lt;Price currency="INR"&gt;40&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>CSV · expected file ORD_4500000101_&lt;timestamp&gt;.csv</span></div><pre><code>OrderID,Line,Customer,Material,Description,Quantity,Price,Currency,OrderDate
+4500000101,10,500000,FG100,Steel Cabinet,2,15000,INR,20261201
+4500000101,20,500000,PACK01,"Carton Box, large",4,40,INR,20261201</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · expected Salesforce summary</span></div><pre><code>{
+  "OrderID": "4500000101",
+  "Customer": "500000",
+  "Country": "IN",
+  "ItemCount": 2,
+  "TotalAmount": 30160,
+  "Currency": "INR"
+}</code></pre></div>
+    <table>
+      <thead><tr><th>XPath (with prefix o)</th><th>Value</th><th>Used for</th></tr></thead>
+      <tbody>
+        <tr><td><code>/o:Orders/o:Order/o:OrderID</code></td><td>4500000101</td><td>File name, Salesforce key, monitoring search</td></tr>
+        <tr><td><code>/o:Orders/o:Order/o:Country</code></td><td>IN</td><td>Routing to the Pune warehouse</td></tr>
+        <tr><td><code>count(/o:Orders/o:Order/o:Item)</code></td><td>2</td><td>ItemCount</td></tr>
+        <tr><td><code>/o:Orders/o:Order/@status</code></td><td>OPEN</td><td>Filter: BLOCKED orders not sent</td></tr>
+      </tbody>
+    </table>
+
+    <h3>6.6 How it is monitored in production</h3>
+    <ul>
+      <li>The OrderID extracted by XPath is written as a searchable custom header so support can find "4500000101" in Monitor (Topic 8).</li>
+      <li>XSD validation failures raise an alert with the validator's error text to <code>integration-support@abc-manufacturing.example.com</code>.</li>
+      <li>Payload logging is limited because the CSV contains ship-to data; only IDs are logged in production.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <p>Format work is tested with small, deliberate test files. Build a test set once and reuse it for every iFlow that handles the same format.</p>
+
+    <h3>7.1 Local test matrix</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1. Well-formed XML</td><td>orders.xml</td><td>No output</td><td><code>xmllint --noout orders.xml</code></td></tr>
+        <tr><td>2. Valid XML</td><td>orders.xml + orders.xsd</td><td>"validates"</td><td><code>xmllint --noout --schema orders.xsd orders.xml</code></td></tr>
+        <tr><td>3. Invalid XML (negative)</td><td>orders-bad.xml</td><td>Pattern and sequence errors, "fails to validate"</td><td>Same command</td></tr>
+        <tr><td>4. Not well-formed (negative)</td><td>Replace "Steel Cabinet" with "Steel &amp; Co" unescaped</td><td>Parser error about an entity reference</td><td><code>xmllint --noout</code></td></tr>
+        <tr><td>5. Namespace (negative then positive)</td><td>orders-ns.xml</td><td>Plain XPath 0, prefixed XPath 2</td><td>xmllint shell with <code>setns</code></td></tr>
+        <tr><td>6. JSON valid</td><td>orders.json</td><td>No output</td><td><code>jq empty orders.json</code></td></tr>
+        <tr><td>7. JSON trailing comma (negative)</td><td>Add a comma after the last order</td><td>jq parse error with line and column</td><td><code>jq empty</code></td></tr>
+        <tr><td>8. CSV quoting</td><td>orders.csv</td><td>Every record has 9 fields</td><td><code>python csv_check.py</code></td></tr>
+        <tr><td>9. Totals reconcile</td><td>XML and JSON versions</td><td>Both 107 quantity, 51660 amount</td><td>Saxon and jq expressions</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.2 Previewing the same checks in CPI (later topics)</h3>
+    <p>When you build iFlows you will check formats inside CPI too:</p>
+    <ul>
+      <li><strong>Simulation</strong> of an iFlow segment in the design view lets you provide an input payload and see the body, headers and properties after each step (Topic 8).</li>
+      <li><strong>Trace</strong> log level shows the payload before and after each step for a short time; this is where you copy a real payload to test your XPath locally.</li>
+      <li><strong>Message Mapping simulation</strong> tests a mapping with a sample XML (Topic 16).</li>
+      <li>To send JSON or XML to an HTTPS endpoint you will use curl, Bruno or Postman with <code>Content-Type: application/xml</code> or <code>application/json</code> (Topic 7).</li>
+    </ul>
+    <div class="code"><div class="code-head"><span>Shell · preview: posting the sample to a deployed iFlow (Topic 7)</span></div><pre><code>curl -i -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/orders" \
+  -u "&lt;clientid&gt;:&lt;clientsecret&gt;" \
+  -H "Content-Type: application/xml" \
+  --data-binary @orders.xml</code></pre></div>
+    <p><code>--data-binary</code> sends the file byte for byte (plain <code>-d</code> strips line breaks), which matters for CSV and for signatures. The host is shown in your own tenant and the credentials come from a service key (Topic 7).</p>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h3>Problem 1: Unescaped ampersand</h3>
+    <table>
+      <thead><tr><th>Symptom / error text</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>xmllint reports an error containing <code>xmlParseEntityRef: no name</code>; in CPI a parsing error in the first XML step</td><td>Local test, CPI Monitor</td><td>A raw <code>&amp;</code> in text, e.g. a company name "Smith &amp; Sons" produced by string concatenation</td><td>Escape as <code>&amp;amp;</code>; fix the producer to use a real XML serializer</td><td>Never build XML by string concatenation; use mapping, XSLT or an XML builder in Groovy</td></tr></tbody>
+    </table>
+
+    <h3>Problem 2: XPath returns empty</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Header is empty, Router always takes the default route</td><td>CPI trace / simulation</td><td>Default namespace in the payload; or wrong case; or a path that misses a level (e.g. SOAP envelope)</td><td>Add Namespace Mapping and prefixes; copy a traced payload and test the XPath locally</td><td>Always test XPaths against a real payload sample, not against the spec</td></tr></tbody>
+    </table>
+
+    <h3>Problem 3: XSD validation fails on valid-looking data</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>"This element is not expected" although the element exists</td><td>Validator output</td><td>Wrong element order (xs:sequence), missing earlier mandatory element, or namespace mismatch between XSD targetNamespace and payload</td><td>Read the "Expected is" part of the message; fix order or namespace</td><td>Generate test files from the XSD; agree the XSD with the sender</td></tr></tbody>
+    </table>
+
+    <h3>Problem 4: JSON parse error</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>jq prints a parse error with line and column; CPI JSON to XML conversion fails</td><td>Local, CPI Monitor</td><td>Trailing comma, single quotes, comments, unquoted keys, or the body is actually HTML (an error page) not JSON</td><td>Inspect the body at the reported position; check the Content-Type and HTTP status of the response</td><td>Check HTTP status before parsing responses</td></tr></tbody>
+    </table>
+
+    <h3>Problem 5: CSV columns shifted</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Partner reports quantity in the price column for some lines only</td><td>Partner system</td><td>A delimiter inside a value without quoting</td><td>Enable quoting in the CSV conversion; or clean values</td><td>Include values with delimiters and quotes in every CSV test set</td></tr></tbody>
+    </table>
+
+    <h3>Problem 6: Broken special characters</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Names like "Müller" arrive as "MÃ¼ller", or the first column header has invisible characters</td><td>Target system</td><td>UTF-8 bytes read as Windows-1252/ISO-8859-1, or a BOM at the start of the file</td><td>Align the encoding on both sides; remove or add BOM as the partner needs</td><td>Write the encoding and BOM rule into every file specification</td></tr></tbody>
+    </table>
+
+    <h3>Problem 7: Receiver fails only for single-item orders</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>REST receiver rejects some orders with a type error on <code>Item</code></td><td>Receiver response in CPI Monitor</td><td>XML to JSON produced an object instead of an array for one occurrence</td><td>Configure array handling in the converter or build JSON explicitly</td><td>Test with 0, 1 and many items</td></tr></tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Payload problem"] --> B{"Does it parse locally?"}
+  B -->|"no"| C["Syntax: escape, commas, quotes, encoding"]
+  B -->|"yes"| D{"Does it validate against the schema?"}
+  D -->|"no"| E["Structure: order, cardinality, namespace, types"]
+  D -->|"yes"| F{"Does the XPath return the value?"}
+  F -->|"no"| G["Namespace mapping, case, path level"]
+  F -->|"yes"| H{"Does the receiver accept it?"}
+  H -->|"no"| I["Contract: arrays, number formats, dates"]
+  H -->|"yes"| J["Check business values and mapping logic"]
+</pre>
+      <div class="diagram-caption">Figure 5: Payload troubleshooting tree: syntax, then schema, then query, then contract, then business logic.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>Memory multiplies.</strong> A parsed XML tree can need several times the file size in memory. Converting JSON to XML and back, plus a mapping, can keep several copies alive. For large payloads prefer streaming-capable steps and split early (Topic 12).</li>
+      <li><strong><code>//</code> is expensive on big payloads.</strong> It scans the whole tree. Use absolute paths (<code>/Orders/Order/OrderID</code>) in production iFlows when the structure is known.</li>
+      <li><strong>Positional predicates are fragile.</strong> <code>Item[2]</code> breaks when the sender adds a line. Select by business key (<code>Item[@line='20']</code>) whenever possible.</li>
+      <li><strong>Empty, nil and missing are different.</strong> <code>&lt;Remark/&gt;</code>, <code>&lt;Remark xsi:nil="true"/&gt;</code> and no Remark element at all may each mean something else to the receiver. Agree it in the spec.</li>
+      <li><strong>Number and date formats are data, not decoration.</strong> 1.234,50 vs 1,234.50; 01/02/2026 (January or February?); time zones on timestamps. Always use ISO 8601 (<code>2026-12-01T09:15:00Z</code>) and dot decimals inside interfaces; convert at the edges.</li>
+      <li><strong>Prefixes do not matter, URIs do.</strong> Two payloads with <code>ns0:</code> and <code>n1:</code> for the same URI are identical to XPath with proper mapping. Do not "fix" prefixes with string replacements.</li>
+      <li><strong>SAP payloads have conventions.</strong> IDoc XML uses segment names like <code>E1EDK01</code> and a control record <code>EDI_DC40</code>; OData V2 JSON wraps results in <code>d</code> and <code>results</code>; amounts and quantities are often strings with fixed decimals. Learn the shape of each source once and keep samples.</li>
+      <li><strong>Keep a sample library.</strong> Every real interface should have anonymised sample files (happy path, edge cases) in Git next to its expressions. It is the fastest debugging tool you will ever have.</li>
+    </ul>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Test every XPath against a real payload sample locally</td><td>Deploy ten times to "try" an XPath in CPI</td></tr>
+        <tr><td>Use Namespace Mapping and prefixes</td><td>Use <code>local-name()</code> everywhere in production</td></tr>
+        <tr><td>Keep IDs as strings in JSON</td><td>Send <code>0000500000</code> as a number</td></tr>
+        <tr><td>Quote CSV fields that can contain delimiters</td><td>Split CSV on commas with string functions</td></tr>
+        <tr><td>Specify encoding, BOM and line endings for files</td><td>Assume "text is text"</td></tr>
+        <tr><td>Validate early with XSD when the sender is external</td><td>Let bad data travel to the receiver and fail there</td></tr>
+        <tr><td>Use XML builders, mappings or XSLT to create XML</td><td>Concatenate strings to build XML or JSON</td></tr>
+        <tr><td>Test 0, 1 and many occurrences of repeating elements</td><td>Test only with the one sample from the spec</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story 1: The ampersand from the sales rep</span>An interface ran flawlessly for months until a customer named "Kumar &amp; Sons" was created. A legacy system built XML by string concatenation, and every order for that customer failed in middleware with a parsing error. Lesson: generate XML with proper serializers, and include special characters (&amp;, &lt;, quotes, umlauts, rupee sign) in your test set.</div>
+    <div class="callout warn"><span class="c-title">War story 2: The namespace upgrade</span>After an S/4HANA upgrade, a standard service changed its namespace version in the URI. Every XPath silently returned empty, the router sent all messages to the default route, and nobody noticed for a day because the default route did not fail. Lesson: make the default route raise an error or alert when no real condition matches, and treat namespace URIs as part of the contract you monitor after upgrades.</div>
+    <div class="callout warn"><span class="c-title">War story 3: Excel ate the zeros</span>A business user "fixed" a CSV test file by opening and saving it in Excel. Material numbers like <code>000000000000012345</code> became <code>12345</code> and dates changed format. The test passed in CPI but the warehouse rejected the materials. Lesson: never edit interface files in spreadsheet tools; use a text editor, and keep the original bytes.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is the difference between well-formed and valid XML?</summary><div class="answer"><p>Well-formed: follows XML syntax (one root, closed and properly nested tags, quoted attributes, escaped special characters). Valid: well-formed and also conforms to a schema such as an XSD (order, cardinality, data types).</p></div></details>
+    <details class="qa"><summary>Q2. What does <code>//Order[Country='IN']/OrderID</code> return?</summary><div class="answer"><p>The OrderID elements of all Order elements, anywhere in the document, whose Country child equals the string IN. On orders.xml: 4500000101.</p></div></details>
+    <details class="qa"><summary>Q3. Difference between <code>//Item[1]</code> and <code>(//Item)[1]</code>?</summary><div class="answer"><p><code>//Item[1]</code> returns every Item that is the first Item child of its parent (one per order). <code>(//Item)[1]</code> first collects all Items in document order, then takes the first one.</p></div></details>
+    <details class="qa"><summary>Q4. Name the JSON data types.</summary><div class="answer"><p>string, number, boolean (true/false), null, object, array.</p></div></details>
+    <details class="qa"><summary>Q5. How is a comma inside a CSV value handled?</summary><div class="answer"><p>The whole field is enclosed in double quotes; a double quote inside a quoted field is written as two double quotes.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. Your Content Modifier XPath <code>/Orders/Order/OrderID</code> returns empty, but the trace shows the value. Why?</summary><div class="answer"><p>Most likely a default namespace on the payload. Define a Namespace Mapping in the iFlow runtime configuration (e.g. <code>xmlns:o=&lt;URI&gt;</code>) and use <code>/o:Orders/o:Order/o:OrderID</code>. Also check case and whether there is an envelope level.</p></div></details>
+    <details class="qa"><summary>Q7. A REST receiver complains that "Item" is sometimes an object. Explain and fix.</summary><div class="answer"><p>XML has no array concept; a single occurrence converted to JSON becomes an object. Configure the converter's array handling for Item, or build the JSON explicitly (mapping or Groovy). Test with 0, 1 and many items.</p></div></details>
+    <details class="qa"><summary>Q8. The warehouse wants dates as YYYYMMDD; S/4 sends 2026-12-01. Which transformation kind and how?</summary><div class="answer"><p>Data-level transformation. In XPath 1.0 <code>translate(OrderDate,'-','')</code>; in mapping a date function; in Groovy a date formatter. It does not change structure or format.</p></div></details>
+    <details class="qa"><summary>Q9. A customer number 0000500000 arrives as 500000 in the target. Where could the zeros have been lost?</summary><div class="answer"><p>A JSON number instead of a string, a mapping or converter treating it as numeric, or a spreadsheet tool editing a CSV file. Keep IDs as strings and align with the target's expected format (some SAP fields need the leading zeros, others not).</p></div></details>
+    <details class="qa"><summary>Q10. When would you validate with an XSD in CPI?</summary><div class="answer"><p>When data comes from external or untrusted senders, when the receiver is strict and expensive to fail at, or for compliance. Validate early and route invalid messages to an error handling path with a clear message.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. The XML parser reports an entity reference error. Most likely cause?</summary><div class="answer"><p>An unescaped ampersand in text content. Escape as <code>&amp;amp;</code> and fix the producer.</p></div></details>
+    <details class="qa"><summary>Q12. The validator says "This element is not expected. Expected is ( Country )". What do you check?</summary><div class="answer"><p>A mandatory Country element missing before the reported element, or elements in the wrong order for an xs:sequence, or a namespace mismatch.</p></div></details>
+    <details class="qa"><summary>Q13. Names with umlauts arrive garbled. Steps?</summary><div class="answer"><p>Check the bytes of source and target (hex or Notepad++), the declared encoding in XML or the HTTP Content-Type charset, the encoding settings in converters, and BOM expectations. Align all on UTF-8 unless the partner requires otherwise.</p></div></details>
+
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. Explain format conversion vs schema-level vs data-level transformation with an example.</summary><div class="answer"><p>Format: JSON to XML, same content. Schema-level: nested order with items to flat item lines, field renaming, driven by source and target schemas. Data-level: IN to India, date reformat, amount = quantity × price. In CPI: converters; mapping/XSLT for structure; mapping functions, value mapping, scripts for values.</p></div></details>
+    <details class="qa"><summary>Q15. Why do many CPI designs convert JSON to XML internally even if source and target are JSON?</summary><div class="answer"><p>Because XPath-based steps (Router, Content Modifier XPath, Filter), Message Mapping and the XML Validator work on XML. The trade-off is conversion cost and the array problem; for simple JSON-to-JSON reshaping a Groovy script can be leaner.</p></div></details>
+
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Whiteboard: write XPaths for orders.xml to get (a) all IN order IDs, (b) the total quantity of FG100, (c) orders with more than one item, (d) order IDs whose any item price exceeds 1000, then explain how they change with a default namespace.</summary><div class="answer"><p>(a) <code>/Orders/Order[Country='IN']/OrderID</code>. (b) <code>sum(//Item[Material='FG100']/Quantity)</code> = 3. (c) <code>/Orders/Order[count(Item) &gt; 1]/OrderID</code>. (d) <code>/Orders/Order[Item/Price &gt; 1000]/OrderID</code> = 4500000101, 4500000103. With a default namespace, map a prefix (e.g. o) and prefix every element step: <code>/o:Orders/o:Order[o:Country='IN']/o:OrderID</code>; attributes stay unprefixed.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">P-A-T-H</div>
+      <p><strong>Mnemonic for XPath:</strong> <strong>P</strong>ath (<code>/</code> and <code>//</code>), <strong>A</strong>ttributes (<code>@</code>), <strong>T</strong>ests in brackets (<code>[ ]</code>), <strong>H</strong>elpers (functions: count, sum, concat, substring, translate).</p>
+      <p><strong>One-line trick:</strong> "Slash walks, at-sign reads labels, brackets filter, URIs not prefixes."</p>
+      <p><strong>Real-life analogy:</strong> XML is a filing cabinet (drawers inside drawers), XPath is the instruction "third drawer, red folders, the page titled OrderID", XSD is the cabinet's index card listing what must be in each drawer, JSON is the same cabinet with lighter folders, and CSV is a single printed list taped to the door.</p>
+      <div class="flow-line"><span>Parse</span><i>→</i><span>Validate</span><i>→</i><span>Query</span><i>→</i><span>Transform</span><i>→</i><span>Serialize</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Item to memorise</th><th>Key fact</th></tr></thead>
+      <tbody>
+        <tr><td>XML escapes</td><td><code>&amp;amp; &amp;lt; &amp;gt; &amp;quot; &amp;apos;</code></td></tr>
+        <tr><td>Default namespace trap</td><td>Unprefixed XPath name = no namespace; map a prefix</td></tr>
+        <tr><td>CPI namespace setting</td><td>iFlow runtime configuration → Namespace Mapping <code>xmlns:p=URI</code></td></tr>
+        <tr><td>Position</td><td>XPath 1-based, jq 0-based</td></tr>
+        <tr><td>Key XPath functions</td><td>count, sum, concat, substring, translate, contains, local-name, not</td></tr>
+        <tr><td>XSD core</td><td>element, complexType, sequence, minOccurs/maxOccurs, restriction</td></tr>
+        <tr><td>JSON pitfalls</td><td>Trailing comma, IDs as strings, single item vs array</td></tr>
+        <tr><td>CSV pitfalls</td><td>Quoting, delimiter, encoding/BOM, line endings, Excel</td></tr>
+        <tr><td>Three transformations</td><td>Format, schema-level (structure), data-level (values)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Data Formats: XML, XPath, XSD, JSON, CSV: 3-minute revision</span><span>Topic 3</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Payload formats: XML (tree, namespaces, XSD, XPath), JSON (objects/arrays, typed values), CSV (flat records). CPI works mostly on XML internally.</td></tr>
+          <tr><td>Why it exists</td><td>Every system speaks its own format; CPI must read, query, validate and write all of them.</td></tr>
+          <tr><td>Key settings</td><td>Namespace Mapping in iFlow runtime configuration; XSD for validation and mapping; CSV separator, quote, header, encoding; JSON array handling.</td></tr>
+          <tr><td>Expressions / code to remember</td><td><code>/Orders/Order[Country='IN']/OrderID</code>, <code>count(//Item)</code>, <code>sum(//Quantity)</code>, <code>(//Item)[1]</code>, <code>translate(d,'-','')</code>, <code>//*[local-name()='X']</code>; jq <code>.a.b[] | select(.x=="y")</code>.</td></tr>
+          <tr><td>Typical errors</td><td>Unescaped &amp;, empty XPath due to namespaces, sequence errors in XSD validation, JSON trailing comma, CSV column shift, encoding/BOM, single-item arrays.</td></tr>
+          <tr><td>Performance tip</td><td>Parsed XML costs several times its size in memory; avoid <code>//</code> on large payloads; stream and split big files.</td></tr>
+          <tr><td>Security tip</td><td>Test locally, never in public online formatters; limit payload logging of personal data.</td></tr>
+          <tr><td>Interview one-liner</td><td>"Well-formed is syntax, valid is schema; prefixes are aliases, URIs are identity."</td></tr>
+          <tr><td>Memory trick</td><td>P-A-T-H: Path, Attributes, Tests, Helpers.</td></tr>
+          <tr><td>Senior tip</td><td>Keep an anonymised sample library with edge cases (special characters, 0/1/many items) for every interface.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK YOUR UNDERSTANDING ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>Q1. What does <code>sum(//Order[Country='IN']/Item/Quantity)</code> return on orders.xml?</summary><div class="answer"><p>6 (2 + 4 from order 4500000101).</p></div></details>
+    <details class="qa"><summary>Q2. Write the XPath for the currency of the RAW001 item.</summary><div class="answer"><p><code>string(//Item[Material='RAW001']/Price/@currency)</code> → INR.</p></div></details>
+    <details class="qa"><summary>Q3. Is <code>{"qty": 2,}</code> valid JSON?</summary><div class="answer"><p>No, trailing commas are not allowed.</p></div></details>
+    <details class="qa"><summary>Q4. In an XSD, what does <code>minOccurs="0" maxOccurs="unbounded"</code> mean?</summary><div class="answer"><p>The element is optional and may repeat any number of times (0..n).</p></div></details>
+    <details class="qa"><summary>Q5. An unprefixed attribute under a default namespace: is it in that namespace?</summary><div class="answer"><p>No. Unprefixed attributes are never in a namespace; select them with <code>@status</code> without a prefix.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: mini-project "Delivery notification format kit"</span>
+      <p><strong>Goal:</strong> Build a complete, locally tested format kit for a new interface: warehouse delivery notifications back to ABC.</p>
+      <p><strong>Input file:</strong> create <code>deliveries.xml</code> with root <code>Deliveries</code> in namespace <code>http://abc-manufacturing.example.com/deliveries</code>, at least three <code>Delivery</code> elements (attribute <code>type</code> = FULL or PARTIAL) referencing orders 4500000101 to 4500000103, each with <code>DeliveryID</code>, <code>OrderID</code>, <code>ShipDate</code> and one or more <code>Line</code> elements (Material, ShippedQty).</p>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>An XSD <code>deliveries.xsd</code> with targetNamespace, patterns for DeliveryID and OrderID, an enumeration for type, and <code>xs:date</code> for ShipDate.</li>
+        <li>Ten XPath expressions with expected results (including count, sum, attribute filter, parent navigation and one namespace-agnostic version), tested with xmllint using <code>setns</code>.</li>
+        <li>The same data as <code>deliveries.json</code> plus five jq expressions with expected results.</li>
+        <li>A CSV file with one line per delivery line, including one description with a comma, checked with the Python script.</li>
+        <li>A <code>orders-bad</code>-style negative file and the validator output.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> good file validates; bad file fails with errors you can explain; all expressions return the documented results; quantities reconcile between XML, JSON and CSV; the CPI Namespace Mapping string is written down.</p>
+      <p><strong>Stretch goal:</strong> write an XSLT that turns <code>deliveries.xml</code> into the CSV, filtering PARTIAL deliveries into a separate output, and run it with Saxon-HE.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>XSD: <code>targetNamespace="http://abc-manufacturing.example.com/deliveries"</code>, <code>xmlns:d</code> for the same URI, <code>elementFormDefault="qualified"</code>, types referenced as <code>d:LineType</code>.</li>
+          <li>Namespace Mapping: <code>xmlns:d=http://abc-manufacturing.example.com/deliveries</code>; XPaths like <code>count(/d:Deliveries/d:Delivery[@type='PARTIAL'])</code>, <code>sum(//d:Line/d:ShippedQty)</code>, <code>//d:Line[d:Material='FG100']/../d:OrderID</code>.</li>
+          <li>jq: <code>[.Deliveries.Delivery[].Line[].ShippedQty] | add</code> must equal the XPath sum.</li>
+          <li>CSV: header plus quoted descriptions; Python shows the same field count on every line.</li>
+          <li>Negative file: wrong type value and a missing ShipDate; explain "not an element of the set" and "not expected" style errors.</li>
+          <li>Stretch: <code>xsl:for-each select="//d:Delivery[@type='FULL']/d:Line"</code> with <code>xmlns:d</code> declared in the stylesheet.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

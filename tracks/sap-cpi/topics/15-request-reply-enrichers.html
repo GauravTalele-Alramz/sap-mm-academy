@@ -1,0 +1,1265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Request-Reply, Content &amp; Poll Enricher · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="15-request-reply-enrichers.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 15 · Phase 2 · Production Readiness</div>
+    <h1>Request-Reply, Content &amp; Poll Enricher</h1>
+    <p>Call other systems in the middle of an iFlow: synchronous Request Reply with the HTTP and OData adapters, OData V2 query options against the public Northwind service, Content Enricher with the Combine and Enrich strategies, Poll Enricher for files, and the asynchronous Send step, including timeouts and what happens to body and headers after every call.</p>
+    <div class="hero-chips"><span>Request Reply</span><span>Send</span><span>Content Enricher</span><span>Poll Enricher</span><span>OData V2</span><span>$filter / $top / $skip / $expand</span><span>${property.customerFilter}</span><span>CamelHttpResponseCode</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>Up to Topic 14 every iFlow you built worked only with the data that arrived in the message. Real integrations almost never have everything they need. An order from S/4HANA carries a customer number, but the warehouse needs the customer's name and city. A price update needs the current exchange rate. A delivery needs the label file that a carrier dropped on an SFTP server. CPI solves this with four <strong>call steps</strong> found in the palette group <span class="path">Call → External Call</span>:</p>
+    <div class="card-grid">
+      <div class="card"><h4>Request Reply</h4><p>Synchronous call. CPI sends the current message to a receiver, waits, and the <strong>response replaces the body</strong>. Use it when the response is all you need next.</p></div>
+      <div class="card"><h4>Send</h4><p>Asynchronous, one-way call. CPI hands the message to a receiver (SFTP, Mail, JMS, ProcessDirect ...) and does not read any business response. The body continues unchanged.</p></div>
+      <div class="card"><h4>Content Enricher</h4><p>Synchronous lookup that <strong>keeps the original body</strong> and merges the lookup response into it, either side by side (<strong>Combine</strong>) or record by record using a key (<strong>Enrich</strong>).</p></div>
+      <div class="card"><h4>Poll Enricher</h4><p>Reads (polls) one file from a server such as SFTP in the middle of a flow and puts its content into the body. A "pull a file now" step.</p></div>
+    </div>
+    <p>Why do these steps exist? Because the Enterprise Integration Patterns that Apache Camel implements (Topic 6) separate <em>sending</em> from <em>enriching</em>. Camel has <code>to()</code> (send and continue), <code>enrich()</code> (call and merge with an aggregation strategy) and <code>pollEnrich()</code> (consume from a polling endpoint and merge). CPI wraps those patterns in graphical steps and lets you choose the adapter on the connecting arrow.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>You are a sales clerk holding an order form. <strong>Request Reply</strong> is phoning the credit department: you read out the form and write down only their answer on a fresh sheet. <strong>Send</strong> is dropping a copy in the internal mail tray: you do not wait. <strong>Content Enricher</strong> is asking the records office for the customer card and stapling it to your order form, either at the back (Combine) or next to the right line (Enrich). <strong>Poll Enricher</strong> is walking to the shared shelf and picking up the file that is waiting there.</div>
+
+    <h3>Where the call steps sit</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  S["HTTPS sender: ABC orders"] --> A["Content Modifier: read keys"]
+  A --> B["Content Enricher: Northwind customers"]
+  B --> C["Request Reply: price service"]
+  C --> D["Send: copy to SFTP archive"]
+  D --> E["End: reply to caller"]
+  B -. "OData V2 GET" .-> N["Northwind OData"]
+  C -. "HTTP POST" .-> P["Pricing API"]
+  D -. "SFTP put" .-> F["Archive server"]
+</pre>
+      <div class="diagram-caption">Figure: Call steps live inside the Integration Process. Each one is connected to a Receiver participant by an arrow that carries the adapter (OData, HTTP, SFTP ...).</div>
+    </div>
+
+    <h3>How they differ at a glance</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Request Reply</th><th>Content Enricher</th><th>Poll Enricher</th><th>Send</th></tr></thead>
+      <tbody>
+        <tr><td>Direction</td><td>Out and back</td><td>Out and back</td><td>Pull from a server</td><td>Out only</td></tr>
+        <tr><td>Waits for the result</td><td>Yes</td><td>Yes</td><td>Yes (reads a file)</td><td>Waits only for the adapter to hand over</td></tr>
+        <tr><td>Body afterwards</td><td>Response body</td><td>Original plus lookup, merged</td><td>File content</td><td>Unchanged</td></tr>
+        <tr><td>Participant on the arrow</td><td>Receiver</td><td>Receiver</td><td>Sender (polling side; label may differ by release)</td><td>Receiver</td></tr>
+        <tr><td>Typical adapters</td><td>HTTP, OData, SOAP, JDBC, ProcessDirect, RFC</td><td>OData, SOAP, SuccessFactors and others (check SAP Help for the list in your release)</td><td>SFTP, FTP and other file adapters depending on release</td><td>SFTP, Mail, JMS, AMQP, ProcessDirect, SOAP one-way</td></tr>
+        <tr><td>Classic ABC use</td><td>Get price, check credit, create a document and read its number</td><td>Add customer name and city to each order</td><td>Read the daily rate file before mapping</td><td>Archive the file, alert mail, queue for later</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Synchronous</td><td>The caller waits for the answer before continuing. Request Reply and the enrichers are synchronous.</td></tr>
+        <tr><td>Asynchronous</td><td>The caller does not wait for a business answer. Send is asynchronous from the iFlow's point of view.</td></tr>
+        <tr><td>Receiver participant</td><td>The grey "Receiver" box on the canvas that represents the external system. The arrow from the call step to it carries the receiver adapter.</td></tr>
+        <tr><td>Receiver adapter / channel</td><td>The configured adapter on the arrow (HTTP, OData ...) with address, authentication and options.</td></tr>
+        <tr><td>OData</td><td>Open Data Protocol: REST plus a standard URL syntax to query entity sets. Version 2 (V2) is what most SAP S/4HANA APIs and Northwind V2 use.</td></tr>
+        <tr><td>Service root</td><td>Base URL of an OData service, here <code>https://services.odata.org/V2/Northwind/Northwind.svc</code>.</td></tr>
+        <tr><td>$metadata</td><td>The service description (an EDMX XML document) listing entity sets, properties and navigation properties: <code>.../Northwind.svc/$metadata</code>.</td></tr>
+        <tr><td>Entity set / entity</td><td>A collection (<code>Customers</code>) and one record in it (<code>Customers('ALFKI')</code>).</td></tr>
+        <tr><td>Key predicate</td><td>The part in brackets that addresses one entity: <code>('ALFKI')</code> for a string key, <code>(10643)</code> for a number key.</td></tr>
+        <tr><td>Navigation property</td><td>A link from one entity to related ones, for example <code>Customer → Orders</code>. Used by <code>$expand</code>.</td></tr>
+        <tr><td>System query options</td><td>Standard URL parameters starting with <code>$</code>: <code>$filter</code>, <code>$select</code>, <code>$orderby</code>, <code>$top</code>, <code>$skip</code>, <code>$expand</code>, <code>$format</code>, <code>$inlinecount</code> (V2).</td></tr>
+        <tr><td>Aggregation algorithm</td><td>Content Enricher setting that decides how original and lookup messages are merged: <strong>Combine</strong> or <strong>Enrich</strong>.</td></tr>
+        <tr><td>Original message</td><td>The body before the Content Enricher runs (your orders).</td></tr>
+        <tr><td>Lookup message</td><td>The body returned by the receiver (Northwind customers).</td></tr>
+        <tr><td>Path to Node</td><td>Enrich setting: the path to the repeating record in the original or lookup message, for example <code>Orders/Order</code>.</td></tr>
+        <tr><td>Key Element</td><td>Enrich setting: the field inside that record whose value must match on both sides, for example <code>ShipTo</code> and <code>CustomerID</code>.</td></tr>
+        <tr><td>multimap namespace</td><td><code>http://sap.com/xi/XI/SplitAndMerge</code>: the envelope <code>multimap:Messages</code> with <code>message1</code>, <code>message2</code> used by Combine and by multi-mappings (Topic 16).</td></tr>
+        <tr><td>CamelHttpResponseCode</td><td>Message header the HTTP adapter sets with the HTTP status of the response (200, 404, 500 ...).</td></tr>
+        <tr><td>Timeout</td><td>Maximum time an adapter waits for the receiver before the call fails.</td></tr>
+        <tr><td>Throw Exception on Failure</td><td>HTTP receiver checkbox: when selected, a non-2xx status raises an error; when cleared, the flow continues and you inspect the status yourself.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC exports steel cabinets to European distributors. The order XML from S/4HANA contains a <code>ShipTo</code> code agreed with each distributor. For practice we reuse the public Northwind customer IDs as these codes: <code>ALFKI</code> (Alfreds Futterkiste, Berlin), <code>BLAUS</code> (Blauer See Delikatessen, Mannheim) and <code>AROUT</code> (Around the Horn, London). The warehouse partner wants the distributor's company name, contact and city printed on the delivery note, so CPI must look them up and insert them into each order before forwarding.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">iFlow</div><div class="v">ABC_Order_to_Northwind_CustomerEnrich</div></div>
+      <div class="data-card"><div class="k">Address</div><div class="v">/abc/orders/enrich</div></div>
+      <div class="data-card"><div class="k">Lookup service</div><div class="v">Northwind V2 Customers</div></div>
+      <div class="data-card"><div class="k">Key (original)</div><div class="v">ShipTo</div></div>
+      <div class="data-card"><div class="k">Key (lookup)</div><div class="v">CustomerID</div></div>
+      <div class="data-card"><div class="k">Package</div><div class="v">ABC_Order_Integration</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Tenant to build and run the labs</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite via booster (Topic 5)</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Same labs on a project account</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Check entitlements</td></tr>
+        <tr><td>Northwind public OData</td><td>Read-only lookup service with real-looking data</td><td><a href="https://services.odata.org" target="_blank" rel="noopener">services.odata.org</a></td><td>Free public service</td><td>Mock it locally with <a href="https://wiremock.org" target="_blank" rel="noopener">WireMock</a> or <a href="https://github.com/typicode/json-server" target="_blank" rel="noopener">json-server</a></td><td>No login. It is a shared demo: never send real data, expect occasional slowness</td></tr>
+        <tr><td>curl</td><td>Explore Northwind and call your iFlow</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td>Use <code>curl.exe</code> in PowerShell or Git Bash on Windows</td></tr>
+        <tr><td>Postman</td><td>Graphical API client</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a></td><td>Reuse the Topic 7 OAuth setup</td></tr>
+        <tr><td>jq</td><td>Pretty-print and filter Northwind JSON</td><td><a href="https://jqlang.org" target="_blank" rel="noopener">jqlang.org</a></td><td>Open source</td><td>Itself open source</td><td>Optional</td></tr>
+        <tr><td>Code editor</td><td>Edit payloads, Groovy, XSLT</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>XML and Groovy extensions</td></tr>
+        <tr><td>WireMock</td><td>Simulate a slow or failing receiver (timeouts, HTTP 500)</td><td><a href="https://wiremock.org" target="_blank" rel="noopener">wiremock.org</a></td><td>Open source</td><td>Itself open source</td><td>Needs Java; reach it from CPI only via Cloud Connector (Topic 31) or test it locally with curl</td></tr>
+        <tr><td>SFTPGo</td><td>Practise the Poll Enricher concept with a real SFTP server</td><td><a href="https://github.com/drakkan/sftpgo" target="_blank" rel="noopener">github.com/drakkan/sftpgo</a></td><td>Open source</td><td>OpenSSH server (<a href="https://www.openssh.com" target="_blank" rel="noopener">openssh.com</a>)</td><td>Never expose to the internet; connect CPI through Cloud Connector</td></tr>
+        <tr><td>Apache Camel</td><td>See <code>enrich</code> and <code>pollEnrich</code> run locally</td><td><a href="https://camel.apache.org" target="_blank" rel="noopener">camel.apache.org</a></td><td>Open source</td><td>Itself open source</td><td>Optional; CPI uses its own Camel version</td></tr>
+        <tr><td>Saxon-HE</td><td>Run the "merge after Combine" XSLT locally</td><td><a href="https://www.saxonica.com/download/java.xml" target="_blank" rel="noopener">saxonica.com</a></td><td>Open source (HE edition)</td><td>xmllint for XPath checks (<a href="https://gitlab.gnome.org/GNOME/libxml2" target="_blank" rel="noopener">libxml2</a>)</td><td>Needs a JDK, for example <a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td></tr>
+        <tr><td>SAP Help Portal</td><td>Reference for every step and adapter</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Define Content Enricher", "Define Request Reply", "Configure the OData V2 Receiver Adapter"</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Build and deploy iFlows</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Same as Topic 7 (names can differ in newer Integration Suite setups)</td></tr>
+        <tr><td>Trace payloads of each call</td><td><code>PI_Business_Expert</code> or <code>PI_Administrator</code></td><td>Topic 8</td></tr>
+        <tr><td>Create user credentials for authenticated receivers</td><td><code>PI_Administrator</code> (or a developer role with security material access)</td><td>Not needed for Northwind (no authentication)</td></tr>
+        <tr><td>Call the iFlow endpoint</td><td>Service key of a Process Integration Runtime instance with role <code>ESBMessaging.send</code></td><td>Reuse <code>abc-iflow-client</code> from Topic 7</td></tr>
+      </tbody>
+    </table>
+    <p>Outbound internet calls from a trial tenant to <code>services.odata.org</code> work without extra configuration (Proxy Type <strong>Internet</strong>). Calls to your laptop (WireMock, SFTPGo) need Cloud Connector, covered in Topic 31; until then practise those parts locally with curl and Camel.</p>
+
+    <h4>Trial vs enterprise</h4>
+    <table>
+      <thead><tr><th>Aspect</th><th>Trial</th><th>Enterprise</th></tr></thead>
+      <tbody>
+        <tr><td>Request Reply, Send, Content Enricher, Poll Enricher</td><td>Available</td><td>Available</td></tr>
+        <tr><td>HTTP and OData V2 receivers to the internet</td><td>Available</td><td>Available; company firewalls of the target may require IP allowlisting of the tenant's egress IPs</td></tr>
+        <tr><td>On-premise receivers (S/4HANA, SFTP on your network)</td><td>Possible with Cloud Connector</td><td>Standard practice</td></tr>
+        <tr><td>Lab outcome</td><td>Fully possible with Northwind</td><td>Fully possible</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="03-data-formats-xml-json-csv.html">Topic 3</a>: XML paths, JSON structure.</li>
+      <li><a href="06-cpi-architecture-camel.html">Topic 6</a>: body, headers, properties in the exchange.</li>
+      <li><a href="07-first-iflow.html">Topic 7</a>: build, deploy and call an HTTPS iFlow with OAuth.</li>
+      <li><a href="08-monitoring-debugging.html">Topic 8</a>: trace to see the body before and after each call.</li>
+      <li><a href="09-content-modifier.html">Topic 9</a>: saving the body in a property, Allowed Header(s).</li>
+      <li><a href="13-multicast-join-gather.html">Topic 13</a>: the multimap envelope from Gather looks the same as Combine.</li>
+      <li><a href="14-process-call-local-process.html">Topic 14</a>: paging Northwind with <code>$top</code> and <code>$skip</code> in a loop.</li>
+    </ul>
+
+    <h3>4. Sample files you will use</h3>
+    <table>
+      <thead><tr><th>File</th><th>Purpose</th><th>Shown in</th></tr></thead>
+      <tbody>
+        <tr><td><code>abc-orders-shipto.xml</code></td><td>Three ABC orders with ShipTo codes</td><td>Chapter 4</td></tr>
+        <tr><td><code>BuildCustomerFilter.groovy</code></td><td>Builds the dynamic <code>$filter</code> from all ShipTo codes</td><td>Chapter 4 and 5</td></tr>
+        <tr><td><code>merge-combined.xsl</code></td><td>Turns the Combine output into the enriched format</td><td>Chapter 5</td></tr>
+        <tr><td><code>wiremock-slow.json</code></td><td>Mock receiver with a delay for timeout tests</td><td>Chapter 5</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5. Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Integration Suite tenant opens Design and Monitor</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Package <code>ABC_Order_Integration</code> exists</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Service key with clientid/clientsecret for calling iFlows</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>curl (or Bruno/Postman) installed</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Browser can open <code>https://services.odata.org/V2/Northwind/Northwind.svc/$metadata</code></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>jq, Saxon-HE, WireMock, SFTPGo, Apache Camel</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Cloud Connector for local mock receivers</td><td><span class="badge optional">Optional</span> (Topic 31)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 What happens under the hood</h3>
+    <p>Each call step becomes a Camel processor in the route that CPI generates at deployment. The exchange (body, headers, properties) is handed to the adapter on the arrow. What happens next depends on the step:</p>
+    <ol>
+      <li><strong>Request Reply</strong>: the adapter builds a request from the current body and selected headers, sends it, waits up to the adapter timeout, then writes the response into the exchange. The old body is gone (unless you saved it in a property first). Response headers are added according to the adapter's response header setting. Properties are untouched.</li>
+      <li><strong>Content Enricher</strong>: CPI keeps a copy of the original body, sends a request through the adapter, receives the lookup body and then runs the aggregation algorithm (Combine or Enrich) to produce one merged body. Both payloads are in memory at the same time, which matters for large lookups.</li>
+      <li><strong>Poll Enricher</strong>: the polling adapter connects to the server, reads one file that matches the configured name, puts its content into the body and finishes. It does not run on a schedule; it runs once each time a message passes the step.</li>
+      <li><strong>Send</strong>: the adapter delivers the message (writes the file, sends the mail, puts the message on the queue). The body that continues in the iFlow is the body you sent. There is no response to merge.</li>
+    </ol>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  M["Exchange arrives at call step"] --> Q{"Which step"}
+  Q -->|"Request Reply"| R1["Adapter sends body and selected headers"]
+  R1 --> R2["Wait up to timeout"]
+  R2 --> R3["Response body replaces body, response headers added"]
+  Q -->|"Content Enricher"| C1["Keep original body in memory"]
+  C1 --> C2["Adapter fetches lookup body"]
+  C2 --> C3["Combine or Enrich into one body"]
+  Q -->|"Poll Enricher"| P1["Polling adapter reads one file"]
+  P1 --> P2["File content becomes body"]
+  Q -->|"Send"| S1["Adapter delivers message"]
+  S1 --> S2["Body continues unchanged"]
+</pre>
+      <div class="diagram-caption">Figure: The four call steps and what they do to the body.</div>
+    </div>
+
+    <h3>3.2 Body, headers and properties after each step</h3>
+    <table>
+      <thead><tr><th>Part of the exchange</th><th>Request Reply</th><th>Content Enricher</th><th>Poll Enricher</th><th>Send</th></tr></thead>
+      <tbody>
+        <tr><td>Body</td><td>Replaced by the response</td><td>Merged result</td><td>Replaced by the file content</td><td>Unchanged</td></tr>
+        <tr><td>Your headers</td><td>Stay, unless the response returns a header with the same name (for example <code>Content-Type</code>); verify in trace</td><td>Stay (verify in trace for your adapter)</td><td>Stay; the adapter adds file-related headers such as the file name (exact names in SAP Help)</td><td>Stay</td></tr>
+        <tr><td>Response headers</td><td>Added if allowed by the adapter's response header setting (HTTP: <strong>Response Headers</strong>)</td><td>Not your main concern: the lookup is merged into the body</td><td>N/A</td><td>N/A</td></tr>
+        <tr><td><code>CamelHttpResponseCode</code></td><td>Set by HTTP (and typically OData) adapters</td><td>May be set; do not rely on it</td><td>N/A</td><td>N/A</td></tr>
+        <tr><td>Properties</td><td>Unchanged</td><td>Unchanged</td><td>Unchanged</td><td>Unchanged</td></tr>
+        <tr><td>Saving the old body</td><td>Needed: property <code>${in.body}</code> before the call</td><td>Not needed: the step keeps it</td><td>Needed if you still need the old body</td><td>Not needed</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">The classic beginner surprise</span>After a Request Reply your order XML is gone and the body is the OData response. If a later mapping needs both, either save the order in a property first (<code>OriginalOrder</code> = Expression <code>${in.body}</code>) or use a Content Enricher instead.</div>
+
+    <h3>3.3 Request Reply step</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Label shown on the canvas and in the MPL</td><td><code>Get Customer</code></td><td>Name it after the business purpose; the MPL lists step names</td></tr>
+        <tr><td>(arrow)</td><td>Adapter type</td><td>HTTP, OData, SOAP, JDBC, ProcessDirect, RFC, IDoc, SuccessFactors and others</td><td>Chosen when you connect the step to a Receiver</td><td>OData → OData V2</td><td>The step itself has almost no settings; everything is on the adapter</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 HTTP receiver adapter (used with Request Reply)</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Connection</td><td><strong>Address</strong></td><td>URL; may contain <code>${header.X}</code> and <code>${property.X}</code></td><td>Target URL without the query string</td><td><code>https://services.odata.org/V2/Northwind/Northwind.svc/Customers('${property.shipTo}')</code></td><td>Externalize the host part; values in the path must be URL-safe</td></tr>
+        <tr><td>Connection</td><td><strong>Query</strong></td><td>Query string without the leading <code>?</code>; expressions allowed</td><td>Appended to the address</td><td><code>$select=CustomerID,CompanyName&amp;$format=json</code></td><td>Spaces inside <code>$filter</code> may need encoding as <code>%20</code>; check the outgoing URL in trace</td></tr>
+        <tr><td>Connection</td><td><strong>Proxy Type</strong></td><td>Internet, On-Premise, Manual</td><td>Direct internet or via Cloud Connector</td><td>Internet</td><td>On-Premise needs <strong>Location ID</strong> when you have several Cloud Connectors</td></tr>
+        <tr><td>Connection</td><td><strong>Location ID</strong></td><td>Text</td><td>Selects a Cloud Connector (On-Premise only)</td><td><code>ABC_PUNE</code></td><td>Must match the Cloud Connector configuration exactly</td></tr>
+        <tr><td>Connection</td><td><strong>Method</strong></td><td>GET, POST, PUT, PATCH, DELETE, HEAD and a dynamic option (labels may differ by release)</td><td>HTTP verb</td><td>GET</td><td>With GET the body is normally not sent; newer versions offer a setting to send it</td></tr>
+        <tr><td>Connection</td><td><strong>Authentication</strong></td><td>None, Basic, Client Certificate, OAuth2 Client Credentials, Principal Propagation and others depending on release</td><td>How CPI authenticates at the receiver</td><td>None (Northwind)</td><td>Never put passwords in headers by hand; use security material (Topic 30)</td></tr>
+        <tr><td>Connection</td><td><strong>Credential Name</strong></td><td>Name of a security material entry</td><td>User/password or OAuth client</td><td><code>ABC_S4_USER</code></td><td>Name is case-sensitive and per tenant: create it in QA and prod too</td></tr>
+        <tr><td>Connection</td><td><strong>Timeout (in ms)</strong></td><td>Milliseconds</td><td>How long CPI waits for the response</td><td><code>60000</code> (common default)</td><td>The sender of a synchronous iFlow may give up earlier than this</td></tr>
+        <tr><td>Connection</td><td><strong>Throw Exception on Failure</strong></td><td>Selected / cleared</td><td>Selected: status 300+ raises an error. Cleared: the flow continues with the error body and <code>CamelHttpResponseCode</code></td><td>Selected</td><td>Clear it only if you route on the status afterwards</td></tr>
+        <tr><td>Connection</td><td><strong>Request Headers</strong></td><td>Header names separated by <code>|</code>, or <code>*</code> for all</td><td>Which message headers are sent as HTTP headers</td><td><code>Content-Type|X-Correlation-ID</code></td><td><code>*</code> can leak internal headers to a partner</td></tr>
+        <tr><td>Connection</td><td><strong>Response Headers</strong></td><td>Names separated by <code>|</code>, or <code>*</code></td><td>Which response headers become message headers</td><td><code>ETag|Location</code></td><td>Large or many response headers cost memory and can overwrite yours</td></tr>
+        <tr><td>Connection</td><td>CSRF protection, connection reuse and similar newer options</td><td>Depends on adapter version</td><td>Fetches a CSRF token automatically or reuses connections</td><td>As needed for S/4HANA writes</td><td>Label may differ by release; check SAP Help</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 OData V2 receiver adapter</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Connection</td><td><strong>Address</strong></td><td>Service root URL</td><td>Base of every request</td><td><code>https://services.odata.org/V2/Northwind/Northwind.svc</code></td><td>No trailing entity set here: that goes into Resource Path</td></tr>
+        <tr><td>Connection</td><td><strong>Proxy Type</strong></td><td>Internet, On-Premise</td><td>Direct or via Cloud Connector</td><td>Internet</td><td>On-Premise for S4D through <code>s4d-virtual:44300</code></td></tr>
+        <tr><td>Connection</td><td><strong>Authentication</strong> / <strong>Credential Name</strong></td><td>None, Basic, Client Certificate, OAuth2 variants, Principal Propagation (by release)</td><td>Receiver authentication</td><td>None</td><td>Same security material rules as HTTP</td></tr>
+        <tr><td>Connection</td><td>Timeout</td><td>Number (unit shown in the field label; minutes on many releases)</td><td>Response wait time</td><td>1</td><td>Read the unit in the label; it is not the same as HTTP's milliseconds</td></tr>
+        <tr><td>Connection</td><td>CSRF Protected / Reuse Connection</td><td>Checkbox</td><td>Token handling for writes; connection pooling</td><td>Selected for S/4HANA writes</td><td>Not needed for read-only Northwind</td></tr>
+        <tr><td>Processing</td><td><strong>Operation Details</strong></td><td>Query (GET), Read (GET), Create (POST), Update (PUT), Merge, Patch, Delete, Function Import (by release)</td><td>The OData operation</td><td>Query (GET)</td><td>Query returns a collection, Read one entity by key</td></tr>
+        <tr><td>Processing</td><td><strong>Resource Path</strong></td><td>Entity set, entity with key, or navigation path; expressions allowed on current releases</td><td>Appended to the service root</td><td><code>Customers</code> or <code>Customers('${header.ShipTo}')</code></td><td>Use the <strong>Select</strong> wizard to avoid typos in names</td></tr>
+        <tr><td>Processing</td><td><strong>Query Options</strong></td><td>System query options joined with <code>&amp;</code>; expressions allowed</td><td>Filters, fields, sorting, paging, expand</td><td><code>$select=CustomerID,CompanyName&amp;$filter=Country eq 'Germany'</code></td><td>Do not add <code>$format</code>: the adapter handles the format</td></tr>
+        <tr><td>Processing</td><td>Custom Query Options</td><td>Non-<code>$</code> parameters</td><td>Service-specific parameters such as <code>sap-client=100</code></td><td><code>sap-client=100</code></td><td>Not needed for Northwind</td></tr>
+        <tr><td>Processing</td><td>Content Type</td><td>Atom or JSON (by release)</td><td>Wire format used with the service</td><td>Default</td><td>The body you receive in CPI is XML in both cases</td></tr>
+        <tr><td>Processing</td><td>Page Size / Process in Pages</td><td>Number / checkbox</td><td>Lets the adapter fetch large result sets page by page (mainly with a looping process)</td><td>Cleared</td><td>Topic 14 shows manual paging with <code>$top</code>/<code>$skip</code></td></tr>
+        <tr><td>Processing</td><td>Request/Response header settings</td><td>Names separated by <code>|</code></td><td>Which headers go out or come back</td><td>Empty</td><td>Label may differ by release; check SAP Help</td></tr>
+      </tbody>
+    </table>
+    <p>The OData adapter converts the service response into a simple XML: a root named after the entity set and one element per entity named after the entity type, with properties as child elements. <code>Customers</code> becomes <code>&lt;Customers&gt;&lt;Customer&gt;...&lt;/Customer&gt;&lt;/Customers&gt;</code>. Expanded navigation properties appear as nested elements. Always confirm the exact shape in trace before you write XPath or Enrich paths.</p>
+
+    <h3>3.6 OData V2 system query options (Northwind examples)</h3>
+    <table>
+      <thead><tr><th>Option</th><th>Purpose</th><th>Northwind example</th><th>Result</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>$filter</code></td><td>Restrict rows</td><td><code>Customers?$filter=Country eq 'Germany'</code></td><td>11 German customers</td><td>Strings in single quotes; operators <code>eq ne gt ge lt le and or not</code>; functions such as <code>startswith(CompanyName,'A')</code>, <code>substringof('Futter',CompanyName)</code> in V2</td></tr>
+        <tr><td><code>$select</code></td><td>Return only listed properties</td><td><code>$select=CustomerID,CompanyName,City</code></td><td>Three properties per row</td><td>Smaller payloads, less memory in CPI</td></tr>
+        <tr><td><code>$orderby</code></td><td>Sort</td><td><code>$orderby=City desc</code></td><td>Sorted rows</td><td>Always sort when paging</td></tr>
+        <tr><td><code>$top</code></td><td>Maximum rows</td><td><code>$top=3</code></td><td>First 3 rows</td><td>Services also have a server-side page limit</td></tr>
+        <tr><td><code>$skip</code></td><td>Skip rows</td><td><code>$skip=3</code></td><td>Rows 4 onwards</td><td>Combine with <code>$top</code> and <code>$orderby</code></td></tr>
+        <tr><td><code>$expand</code></td><td>Include related entities</td><td><code>Customers('ALFKI')?$expand=Orders</code></td><td>Customer with its 6 orders</td><td>Can explode payload size; combine with <code>$select=Orders/OrderID</code></td></tr>
+        <tr><td><code>$inlinecount</code></td><td>Total count in the response (V2)</td><td><code>$inlinecount=allpages&amp;$top=1</code></td><td>Count of all matching rows</td><td>V4 uses <code>$count=true</code> instead</td></tr>
+        <tr><td><code>$format</code></td><td>Response format in a browser or HTTP adapter</td><td><code>$format=json</code></td><td>JSON instead of Atom XML</td><td>Not for the OData adapter</td></tr>
+        <tr><td><code>/$count</code></td><td>Only the number</td><td><code>Customers/$count</code></td><td><code>91</code> (plain text)</td><td>A path segment, not a query option</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.7 Content Enricher</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step label</td><td><code>Enrich with Customers</code></td><td>Shown in MPL</td></tr>
+        <tr><td>Processing</td><td><strong>Aggregation Algorithm</strong></td><td>Combine, Enrich</td><td>How original and lookup are merged</td><td>Enrich</td><td>Combine is simpler and always works; Enrich needs matching keys</td></tr>
+        <tr><td>Processing</td><td>Original Message: <strong>Path to Node</strong></td><td>Path to the repeating record (no leading <code>/</code> in SAP's examples)</td><td>Which nodes receive data</td><td><code>Orders/Order</code></td><td>Enrich only. Must match the real structure, including case</td></tr>
+        <tr><td>Processing</td><td>Original Message: <strong>Key Element</strong></td><td>Element name inside that node</td><td>Value used for matching</td><td><code>ShipTo</code></td><td>Whitespace or different case in values means "no match"</td></tr>
+        <tr><td>Processing</td><td>Lookup Message: <strong>Path to Node</strong></td><td>Path in the response</td><td>Which lookup nodes are candidates</td><td><code>Customers/Customer</code></td><td>Check the response root in trace first</td></tr>
+        <tr><td>Processing</td><td>Lookup Message: <strong>Key Element</strong></td><td>Element name</td><td>Matching value in lookup</td><td><code>CustomerID</code></td><td>Must be selected in <code>$select</code>, otherwise nothing matches</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Namespaces and Enrich</span>Enrich paths are simple element paths. With namespaced payloads, test carefully; many teams use Combine plus an XSLT or mapping (Chapter 5) when namespaces are involved. Check SAP Help for your release.</div>
+
+    <h3>3.8 Poll Enricher</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step label</td><td><code>Read Rate File</code></td><td></td></tr>
+        <tr><td>(arrow, SFTP)</td><td>Directory / File Name</td><td>Path and name; file name can be dynamic (for example from a header)</td><td>Which file to read</td><td><code>/inbound/rates</code>, <code>rates_${date:now:yyyyMMdd}.csv</code></td><td>Exact dynamic support depends on adapter version</td></tr>
+        <tr><td>(arrow, SFTP)</td><td>Address, Proxy Type, Location ID, Authentication, Credential Name</td><td>As for any SFTP connection (Topic 29)</td><td>Connection</td><td><code>sftp.abc-warehouse.example.com:22</code></td><td>Known hosts entry required (Topic 30)</td></tr>
+        <tr><td>(arrow, SFTP)</td><td>Post-processing</td><td>Keep, delete, move and others</td><td>What happens to the file after reading</td><td>Move to <code>/archive</code></td><td>Delete only if you are sure the file is consumed once</td></tr>
+        <tr><td>(arrow, SFTP)</td><td>Scheduler</td><td>Not used</td><td>Polling happens when the message reaches the step</td><td>None</td><td>Use a Timer start event if the whole flow must run on a schedule</td></tr>
+      </tbody>
+    </table>
+    <p>If no file matches, the step does not fail on most releases; the body is typically empty afterwards. Check the behaviour in your tenant and add a Router on an empty body (Topic 11).</p>
+
+    <h3>3.9 Send step</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step label</td><td><code>Archive to SFTP</code></td><td></td></tr>
+        <tr><td>(arrow)</td><td>Adapter</td><td>Adapters that support one-way delivery: SFTP, FTP, Mail, JMS, AMQP, ProcessDirect, SOAP (one-way), XI and others by release</td><td>Delivers the current message</td><td>SFTP</td><td>HTTP is normally used with Request Reply; check SAP Help for the list</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.10 Request Reply vs Send: when to use which</h3>
+    <table>
+      <thead><tr><th>Question</th><th>Request Reply</th><th>Send</th></tr></thead>
+      <tbody>
+        <tr><td>Do you need data from the answer?</td><td>Yes</td><td>No</td></tr>
+        <tr><td>Must the flow stop if the receiver fails?</td><td>Yes, the error surfaces immediately</td><td>Yes for adapter errors (for example SFTP down), but no business answer is checked</td></tr>
+        <tr><td>Body after the step</td><td>Response</td><td>Same as before</td></tr>
+        <tr><td>Typical receivers</td><td>APIs, OData, SOAP request-response, JDBC</td><td>Files, mails, queues, fire-and-forget ProcessDirect</td></tr>
+        <tr><td>Decoupling</td><td>Tight: caller waits</td><td>Looser; true decoupling needs JMS (Topic 27)</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout s4"><span class="c-title">Release and version notes</span>Adapters have versions; an iFlow keeps the adapter version it was built with until you migrate it. Newer HTTP and OData versions add fields (CSRF handling, connection reuse, sending a body with GET). There is a separate OData V4 receiver with different query rules (<code>$count=true</code>, no <code>substringof</code>). Neo and Cloud Foundry tenants offer the same call steps; Cloud Foundry is the current platform.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>You will first explore Northwind from your laptop so that you know exactly what the service returns, then build <code>ABC_Order_to_Northwind_CustomerEnrich</code>: an HTTPS iFlow that receives three ABC orders, builds one <code>$filter</code> for all ShipTo codes, looks them up in a single OData call with a Content Enricher (Enrich strategy) and returns the enriched orders. Finally you switch the same step to Combine to see the difference.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  C["Postman or curl"] -->|"HTTPS POST abc orders enrich"| S["Start"]
+  subgraph IP["Integration Process"]
+    S --> G["Groovy: BuildCustomerFilter"]
+    G --> CE["Content Enricher: Enrich with Customers"]
+    CE --> CM["Content Modifier: Reply headers"]
+    CM --> E["End"]
+  end
+  CE -->|"OData V2 Query"| N["NORTHWIND receiver"]
+</pre>
+      <div class="diagram-caption">Figure: The lab iFlow. One lookup call for all orders instead of one call per order.</div>
+    </div>
+
+    <h3>Part A: Explore Northwind first (5 minutes, no CPI)</h3>
+    <ol class="steps">
+      <li><strong>Open the metadata</strong> In a browser open <code>https://services.odata.org/V2/Northwind/Northwind.svc/$metadata</code>. Find <code>EntityType Name="Customer"</code>: key <code>CustomerID</code> (String), properties CompanyName, ContactName, ContactTitle, Address, City, Region, PostalCode, Country, Phone, Fax, and navigation property <code>Orders</code>.</li>
+      <li><strong>Read one customer</strong> Run the first curl command below. You get JSON wrapped in <code>"d"</code>.</li>
+      <li><strong>Filter several customers</strong> Run the second command: the three ShipTo codes of the lab in one call.</li>
+      <li><strong>Try paging and expand</strong> Run the third and fourth commands and compare the sizes.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · explore Northwind with curl (works in Git Bash, Linux, macOS)</span></div><pre><code>BASE='https://services.odata.org/V2/Northwind/Northwind.svc'
+
+# 1) one entity by key, selected fields, JSON
+curl -s "$BASE/Customers('ALFKI')?\$select=CustomerID,CompanyName,City,Country&amp;\$format=json"
+
+# 2) the three lab customers in one call (-G turns --data-urlencode into a query string)
+curl -s -G "$BASE/Customers" \
+  --data-urlencode "\$filter=CustomerID eq 'ALFKI' or CustomerID eq 'BLAUS' or CustomerID eq 'AROUT'" \
+  --data-urlencode "\$select=CustomerID,CompanyName,ContactName,City,Country" \
+  --data-urlencode "\$format=json"
+
+# 3) paging: German customers 4 to 6, sorted
+curl -s -G "$BASE/Customers" \
+  --data-urlencode "\$filter=Country eq 'Germany'" \
+  --data-urlencode "\$orderby=CustomerID" \
+  --data-urlencode "\$skip=3" --data-urlencode "\$top=3" \
+  --data-urlencode "\$select=CustomerID,CompanyName,City" \
+  --data-urlencode "\$format=json"
+
+# 4) expand: ALFKI with only the order numbers
+curl -s -G "$BASE/Customers('ALFKI')" \
+  --data-urlencode "\$expand=Orders" \
+  --data-urlencode "\$select=CustomerID,CompanyName,Orders/OrderID" \
+  --data-urlencode "\$format=json"
+
+# 5) how many customers exist
+curl -s "$BASE/Customers/\$count"</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · response of command 2 (shortened __metadata)</span></div><pre><code>{
+  "d": {
+    "results": [
+      { "__metadata": { "type": "NorthwindModel.Customer" },
+        "CustomerID": "ALFKI", "CompanyName": "Alfreds Futterkiste",
+        "ContactName": "Maria Anders", "City": "Berlin", "Country": "Germany" },
+      { "__metadata": { "type": "NorthwindModel.Customer" },
+        "CustomerID": "AROUT", "CompanyName": "Around the Horn",
+        "ContactName": "Thomas Hardy", "City": "London", "Country": "UK" },
+      { "__metadata": { "type": "NorthwindModel.Customer" },
+        "CustomerID": "BLAUS", "CompanyName": "Blauer See Delikatessen",
+        "ContactName": "Hanna Moos", "City": "Mannheim", "Country": "Germany" }
+    ]
+  }
+}</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>Command 3 returns FRANK (Frankenversand, München), KOENE (Königlich Essen, Brandenburg) and LEHMS (Lehmanns Marktstand, Frankfurt a.M.). Command 4 returns ALFKI with six orders (10643, 10692, 10702, 10835, 10952, 11011). Command 5 prints <code>91</code>. Northwind is a demo service; if numbers differ slightly, trust what the service returns today.</div>
+
+    <h3>Part B: Input payload</h3>
+    <div class="code"><div class="code-head"><span>XML · abc-orders-shipto.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;ShipTo&gt;ALFKI&lt;/ShipTo&gt;
+    &lt;Country&gt;DE&lt;/Country&gt;
+    &lt;Item&gt;
+      &lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;Quantity&gt;2&lt;/Quantity&gt;
+      &lt;Price&gt;15000&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/Order&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000102&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;ShipTo&gt;BLAUS&lt;/ShipTo&gt;
+    &lt;Country&gt;DE&lt;/Country&gt;
+    &lt;Item&gt;
+      &lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;Quantity&gt;1&lt;/Quantity&gt;
+      &lt;Price&gt;15000&lt;/Price&gt;
+    &lt;/Item&gt;
+    &lt;Item&gt;
+      &lt;Material&gt;PACK01&lt;/Material&gt;
+      &lt;Quantity&gt;1&lt;/Quantity&gt;
+      &lt;Price&gt;45&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/Order&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000103&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;ShipTo&gt;AROUT&lt;/ShipTo&gt;
+    &lt;Country&gt;GB&lt;/Country&gt;
+    &lt;Item&gt;
+      &lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;Quantity&gt;4&lt;/Quantity&gt;
+      &lt;Price&gt;15000&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+
+    <h3>Part C: Create the iFlow and the sender</h3>
+    <ol class="steps" start="5">
+      <li><strong>Open the package</strong> <span class="path">Integration Suite → Design → Integrations and APIs → ABC_Order_Integration</span>, click <strong>Edit</strong>.</li>
+      <li><strong>Create the iFlow</strong> <span class="path">Artifacts → Add → Integration Flow</span>. Name <code>ABC_Order_to_Northwind_CustomerEnrich</code>, Description <code>Topic 15 lab: Content Enricher with Northwind OData</code>. Click <strong>Add</strong>, open the iFlow, click <strong>Edit</strong>.</li>
+      <li><strong>HTTPS sender</strong> Rename the Sender participant to <code>ABC_CLIENT</code>, connect it to <strong>Start</strong>, choose <strong>HTTPS</strong>. <strong>Address</strong>: <code>/abc/orders/enrich</code>. Clear <strong>CSRF Protected</strong> (lab only).</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>An arrow from ABC_CLIENT to Start labelled HTTPS. Address shown in the property sheet as <code>/abc/orders/enrich</code>.</div>
+
+    <h3>Part D: Groovy script that builds the filter</h3>
+    <ol class="steps" start="8">
+      <li><strong>Add a Groovy Script step</strong> Palette <span class="path">Message Transformers → Script → Groovy Script</span> (group name may differ by release), drop it on the Start-End line. Name <code>BuildCustomerFilter</code>.</li>
+      <li><strong>Create the script</strong> Click the step, choose <strong>Create</strong> (the "+" icon on the step), paste the script below, click <strong>OK</strong>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Groovy · script/BuildCustomerFilter.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+// On the Groovy 4 script runtime also add: import groovy.xml.XmlSlurper
+
+def Message processData(Message message) {
+    def body   = message.getBody(String)
+    def orders = new XmlSlurper().parseText(body)          // root element is Orders
+
+    // collect distinct, non-empty ShipTo codes
+    def ids = orders.Order.collect { it.ShipTo.text().trim() }
+                          .findAll { it }
+                          .unique()
+
+    if (ids.isEmpty()) {
+        throw new IllegalStateException("No ShipTo codes found in the payload")
+    }
+    // allow only safe characters: protects the OData $filter from injection
+    ids.each { id -&gt;
+        if (!(id ==~ /[A-Z0-9]{1,10}/)) {
+            throw new IllegalArgumentException("Invalid ShipTo value: " + id)
+        }
+    }
+
+    def filter = ids.collect { "CustomerID eq '" + it + "'" }.join(" or ")
+    message.setProperty("customerFilter", filter)
+    message.setProperty("shipToCount", ids.size().toString())
+    return message
+}</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>After a test run the trace shows property <code>customerFilter</code> = <code>CustomerID eq 'ALFKI' or CustomerID eq 'BLAUS' or CustomerID eq 'AROUT'</code> and <code>shipToCount</code> = <code>3</code>. The body is unchanged.</div>
+
+    <h3>Part E: Content Enricher and the OData receiver</h3>
+    <ol class="steps" start="10">
+      <li><strong>Add the Content Enricher</strong> Palette <span class="path">Call → External Call → Content Enricher</span>, drop it after BuildCustomerFilter. Name <code>Enrich with Customers</code>.</li>
+      <li><strong>Add the receiver</strong> Drag a <strong>Receiver</strong> participant from the palette to the right of the Integration Process. Name it <code>NORTHWIND</code>.</li>
+      <li><strong>Connect</strong> Drag the connector from the Content Enricher to NORTHWIND. In the adapter list choose <strong>OData</strong>, then <strong>OData V2</strong>.</li>
+      <li><strong>Connection tab</strong> <strong>Address</strong>: <code>https://services.odata.org/V2/Northwind/Northwind.svc</code>. <strong>Proxy Type</strong>: Internet. <strong>Authentication</strong>: None. Leave the timeout at its default.</li>
+      <li><strong>Processing tab</strong> <strong>Operation Details</strong>: <code>Query (GET)</code>. <strong>Resource Path</strong>: <code>Customers</code> (or click <strong>Select</strong>, let the wizard read the metadata, pick <code>Customers</code> and the five fields, then adjust).</li>
+      <li><strong>Query Options</strong> Paste the string below. The <code>${property.customerFilter}</code> is resolved at runtime.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>OData Query Options · Enrich with Customers</span></div><pre><code>$select=CustomerID,CompanyName,ContactName,City,Country&amp;$filter=${property.customerFilter}</code></pre></div>
+    <ol class="steps" start="15">
+      <li><strong>Aggregation settings</strong> Click the Content Enricher, tab <strong>Processing</strong>. <strong>Aggregation Algorithm</strong>: <code>Enrich</code>.</li>
+      <li><strong>Original Message</strong> <strong>Path to Node</strong>: <code>Orders/Order</code>. <strong>Key Element</strong>: <code>ShipTo</code>.</li>
+      <li><strong>Lookup Message</strong> <strong>Path to Node</strong>: <code>Customers/Customer</code>. <strong>Key Element</strong>: <code>CustomerID</code>.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>A dashed arrow from "Enrich with Customers" to NORTHWIND labelled OData. The Processing tab shows Enrich with two pairs of Path to Node and Key Element.</div>
+
+    <h3>Part F: Reply headers, save, deploy</h3>
+    <ol class="steps" start="18">
+      <li><strong>Content Modifier</strong> Add a Content Modifier after the Content Enricher, name <code>Reply headers</code>. Message Header: <code>Content-Type</code> = Constant <code>application/xml</code>; <code>SAP_ApplicationID</code> = Expression <code>ENRICH-${property.shipToCount}</code> (just to find the run in Monitor).</li>
+      <li><strong>Check the order</strong> Start → BuildCustomerFilter → Enrich with Customers → Reply headers → End.</li>
+      <li><strong>Save and deploy</strong> Click <strong>Save</strong>, then <strong>Deploy</strong>. Confirm the dialog.</li>
+      <li><strong>Watch deployment</strong> <span class="path">Monitor → Integrations and APIs → Manage Integration Content</span>, find the iFlow, wait for <strong>Started</strong>. Copy the endpoint from the <strong>Endpoints</strong> tab.</li>
+      <li><strong>Set trace</strong> In Manage Integration Content set <strong>Log Level</strong> to <code>Trace</code> for this iFlow (it expires automatically after a short time).</li>
+    </ol>
+
+    <h3>Part G: Call it</h3>
+    <ol class="steps" start="23">
+      <li><strong>Get a token</strong> Exactly as in <a href="07-first-iflow.html">Topic 7</a>.</li>
+      <li><strong>POST the orders</strong> Use the command below.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · call the lab iFlow</span></div><pre><code>ENDPOINT='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/orders/enrich'
+TOKEN='&lt;access_token&gt;'
+
+curl -i -X POST "$ENDPOINT" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" \
+  --data-binary @abc-orders-shipto.xml</code></pre></div>
+
+    <h3>Expected output (Enrich)</h3>
+    <p>Each <code>Order</code> receives the matching <code>Customer</code> node from Northwind as an additional child. Element order inside <code>Customer</code> can differ; check trace.</p>
+    <div class="code"><div class="code-head"><span>XML · response body after Enrich</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;ShipTo&gt;ALFKI&lt;/ShipTo&gt;
+    &lt;Country&gt;DE&lt;/Country&gt;
+    &lt;Item&gt;
+      &lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;Quantity&gt;2&lt;/Quantity&gt;
+      &lt;Price&gt;15000&lt;/Price&gt;
+    &lt;/Item&gt;
+    &lt;Customer&gt;
+      &lt;CustomerID&gt;ALFKI&lt;/CustomerID&gt;
+      &lt;CompanyName&gt;Alfreds Futterkiste&lt;/CompanyName&gt;
+      &lt;ContactName&gt;Maria Anders&lt;/ContactName&gt;
+      &lt;City&gt;Berlin&lt;/City&gt;
+      &lt;Country&gt;Germany&lt;/Country&gt;
+    &lt;/Customer&gt;
+  &lt;/Order&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000102&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;ShipTo&gt;BLAUS&lt;/ShipTo&gt;
+    &lt;Country&gt;DE&lt;/Country&gt;
+    &lt;Item&gt;...FG100...&lt;/Item&gt;
+    &lt;Item&gt;...PACK01...&lt;/Item&gt;
+    &lt;Customer&gt;
+      &lt;CustomerID&gt;BLAUS&lt;/CustomerID&gt;
+      &lt;CompanyName&gt;Blauer See Delikatessen&lt;/CompanyName&gt;
+      &lt;ContactName&gt;Hanna Moos&lt;/ContactName&gt;
+      &lt;City&gt;Mannheim&lt;/City&gt;
+      &lt;Country&gt;Germany&lt;/Country&gt;
+    &lt;/Customer&gt;
+  &lt;/Order&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000103&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;ShipTo&gt;AROUT&lt;/ShipTo&gt;
+    &lt;Country&gt;GB&lt;/Country&gt;
+    &lt;Item&gt;...FG100...&lt;/Item&gt;
+    &lt;Customer&gt;
+      &lt;CustomerID&gt;AROUT&lt;/CustomerID&gt;
+      &lt;CompanyName&gt;Around the Horn&lt;/CompanyName&gt;
+      &lt;ContactName&gt;Thomas Hardy&lt;/ContactName&gt;
+      &lt;City&gt;London&lt;/City&gt;
+      &lt;Country&gt;UK&lt;/Country&gt;
+    &lt;/Customer&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <div class="callout warn"><span class="c-title">Notice the name clash</span>Each order now has two children called <code>Customer</code>: the ABC customer number <code>500000</code> and the enriched Northwind node. XPath <code>/Orders/Order/Customer</code> returns both. Use <code>/Orders/Order/Customer/CompanyName</code> or <code>/Orders/Order/Customer[CustomerID]</code> to address the enriched one, or rename it in the next mapping (Topic 16). In real projects choose a lookup <code>$select</code> and a mapping that avoid such clashes.</div>
+
+    <h3>Part H: Switch to Combine and compare</h3>
+    <ol class="steps" start="25">
+      <li><strong>Edit</strong> Open the iFlow, click <strong>Edit</strong>, select the Content Enricher, set <strong>Aggregation Algorithm</strong> to <code>Combine</code>. The path and key fields disappear.</li>
+      <li><strong>Save as version and deploy</strong> Click <strong>Save as version</strong> (comment <code>Combine test</code>), then <strong>Deploy</strong>, and call it again with the same curl command.</li>
+      <li><strong>Compare</strong> The output is the multimap envelope below. Switch back to Enrich afterwards (or keep Combine and add the XSLT from Chapter 5, Variation 3).</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · response body after Combine</span></div><pre><code>&lt;multimap:Messages xmlns:multimap="http://sap.com/xi/XI/SplitAndMerge"&gt;
+  &lt;message1&gt;
+    &lt;Orders&gt;
+      &lt;Order&gt;
+        &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+        &lt;Customer&gt;500000&lt;/Customer&gt;
+        &lt;ShipTo&gt;ALFKI&lt;/ShipTo&gt;
+        ...
+      &lt;/Order&gt;
+      &lt;Order&gt;...4500000102 BLAUS...&lt;/Order&gt;
+      &lt;Order&gt;...4500000103 AROUT...&lt;/Order&gt;
+    &lt;/Orders&gt;
+  &lt;/message1&gt;
+  &lt;message2&gt;
+    &lt;Customers&gt;
+      &lt;Customer&gt;
+        &lt;CustomerID&gt;ALFKI&lt;/CustomerID&gt;
+        &lt;CompanyName&gt;Alfreds Futterkiste&lt;/CompanyName&gt;
+        &lt;ContactName&gt;Maria Anders&lt;/ContactName&gt;
+        &lt;City&gt;Berlin&lt;/City&gt;
+        &lt;Country&gt;Germany&lt;/Country&gt;
+      &lt;/Customer&gt;
+      &lt;Customer&gt;...AROUT, Around the Horn, Thomas Hardy, London, UK...&lt;/Customer&gt;
+      &lt;Customer&gt;...BLAUS, Blauer See Delikatessen, Hanna Moos, Mannheim, Germany...&lt;/Customer&gt;
+    &lt;/Customers&gt;
+  &lt;/message2&gt;
+&lt;/multimap:Messages&gt;</code></pre></div>
+    <div class="callout warn"><span class="c-title">Envelope spelling differs between steps</span>SAP documents the Content Enricher's Combine output with lowercase, unprefixed <code>message1</code> and <code>message2</code>, while Gather (Topic 13) and multi-mappings (Topic 16) use <code>multimap:Message1</code>. Always copy the exact wrapper from your trace before writing XPath, XSLT or a mapping on it.</div>
+    <table>
+      <thead><tr><th>Aspect</th><th>Combine</th><th>Enrich</th></tr></thead>
+      <tbody>
+        <tr><td>Output shape</td><td>Envelope with message1 (original) and message2 (lookup)</td><td>Original structure, matching lookup node inserted into each record</td></tr>
+        <tr><td>Configuration</td><td>None beyond the algorithm</td><td>Two paths and two keys</td></tr>
+        <tr><td>Unmatched lookup rows</td><td>Kept in message2</td><td>Ignored</td></tr>
+        <tr><td>Original record without match</td><td>Unchanged in message1</td><td>Unchanged, no lookup node added</td></tr>
+        <tr><td>Next step usually</td><td>XSLT or multi-mapping (Topic 16) to merge</td><td>Mapping or direct use</td></tr>
+        <tr><td>Namespaces</td><td>Robust</td><td>Test carefully</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 The Groovy script line by line</h3>
+    <table>
+      <thead><tr><th>Line(s)</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>import com.sap.gateway.ip.core.customdev.util.Message</code></td><td>The CPI message class; mandatory for every script.</td></tr>
+        <tr><td><code>message.getBody(String)</code></td><td>Reads the body as text. Fine for small order files; for very large bodies use a stream (Topic 22).</td></tr>
+        <tr><td><code>new XmlSlurper().parseText(body)</code></td><td>Parses XML; the returned object is the root <code>Orders</code>, so <code>orders.Order</code> are its children.</td></tr>
+        <tr><td><code>collect { it.ShipTo.text().trim() }</code></td><td>One string per order.</td></tr>
+        <tr><td><code>findAll { it }</code></td><td>Drops empty strings (Groovy truth).</td></tr>
+        <tr><td><code>unique()</code></td><td>One lookup row per customer even if ten orders share it.</td></tr>
+        <tr><td><code>id ==~ /[A-Z0-9]{1,10}/</code></td><td>Whitelist check. Without it a value like <code>X' or 1 eq 1 or CustomerID eq 'Y</code> would change the query.</td></tr>
+        <tr><td><code>join(" or ")</code></td><td>Builds <code>CustomerID eq 'A' or CustomerID eq 'B'</code>.</td></tr>
+        <tr><td><code>setProperty("customerFilter", ...)</code></td><td>Property, not header: it never leaves CPI.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">URL length</span>Each ID adds about 25 characters. Hundreds of IDs produce a URL that servers reject (many limit URLs to a few kilobytes). Split the orders (Topic 12) or batch the lookup in chunks of, for example, 50 IDs.</div>
+
+    <h3>5.2 Query option recipes</h3>
+    <div class="code"><div class="code-head"><span>OData query options · recipes for the Query Options field</span></div><pre><code># one customer field set
+$select=CustomerID,CompanyName,City
+
+# filter by a header (header must be in Allowed Header(s) if it comes from the sender)
+$filter=Country eq '${header.Country}'
+
+# text functions (OData V2)
+$filter=startswith(CompanyName,'A') eq true
+$filter=substringof('Delikatessen',CompanyName) eq true
+
+# numbers and dates on Orders
+$filter=Freight gt 100 and ShipCountry eq 'Germany'
+$filter=OrderDate ge datetime'1998-01-01T00:00:00'
+
+# paging driven by properties
+$orderby=CustomerID&amp;$top=${property.top}&amp;$skip=${property.skip}
+
+# expand with a narrow select
+$expand=Orders&amp;$select=CustomerID,CompanyName,Orders/OrderID,Orders/ShipCity
+
+# total count along with the first page (V2)
+$inlinecount=allpages&amp;$top=10</code></pre></div>
+    <table>
+      <thead><tr><th>Recipe</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>startswith(...) eq true</code></td><td>V2 function syntax; Northwind also accepts it without <code>eq true</code>, but the explicit form works on more services.</td></tr>
+        <tr><td><code>substringof('x',Field)</code></td><td>V2 "contains"; in V4 it is <code>contains(Field,'x')</code>.</td></tr>
+        <tr><td><code>datetime'...'</code></td><td>V2 date literal. V4 uses plain ISO dates.</td></tr>
+        <tr><td><code>${property.top}</code></td><td>Camel Simple is evaluated before the URL is built, so the service sees numbers.</td></tr>
+        <tr><td><code>Orders/OrderID</code> in <code>$select</code></td><td>Selects fields of the expanded entity; keeps the payload small.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Variation 1: Request Reply per order with a dynamic Resource Path</h3>
+    <p>When orders arrive one by one (or after a splitter), a Request Reply that reads one entity is simpler. Because Request Reply replaces the body, save the order first.</p>
+    <ol class="steps">
+      <li><strong>Content Modifier "Save order"</strong> Exchange Property <code>OriginalOrder</code> = Expression <code>${in.body}</code>; property <code>shipTo</code> = XPath <code>/Orders/Order/ShipTo</code>, java.lang.String.</li>
+      <li><strong>Request Reply "Get customer"</strong> OData V2, Operation <code>Read (GET)</code> (or Query), Resource Path <code>Customers('${property.shipTo}')</code>, Query Options <code>$select=CustomerID,CompanyName,City,Country</code>.</li>
+      <li><strong>Content Modifier "Pick fields"</strong> Properties <code>companyName</code> = XPath <code>//Customer/CompanyName</code>, <code>city</code> = XPath <code>//Customer/City</code>.</li>
+      <li><strong>Content Modifier "Rebuild body"</strong> Body Expression below.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Content Modifier · Message Body (Expression)</span></div><pre><code>&lt;EnrichedOrder&gt;
+  &lt;ShipToName&gt;${property.companyName}&lt;/ShipToName&gt;
+  &lt;ShipToCity&gt;${property.city}&lt;/ShipToCity&gt;
+  &lt;Original&gt;${property.OriginalOrder}&lt;/Original&gt;
+&lt;/EnrichedOrder&gt;</code></pre></div>
+    <div class="callout warn"><span class="c-title">Watch out</span>Embedding <code>${property.OriginalOrder}</code> works only if the saved text has no XML declaration (<code>&lt;?xml ...?&gt;</code>), otherwise the result is invalid XML. A company name with <code>&amp;</code> would also break it, because Simple does not escape. For production prefer the Content Enricher or a mapping.</div>
+
+    <h3>Variation 2: HTTP adapter with JSON</h3>
+    <p>The HTTP receiver gives you the raw service answer. Use it for any REST API, and for OData when you want the exact JSON.</p>
+    <table>
+      <thead><tr><th>Field</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Address</td><td><code>https://services.odata.org/V2/Northwind/Northwind.svc/Customers</code></td></tr>
+        <tr><td>Query</td><td><code>$select=CustomerID,CompanyName,City&amp;$format=json&amp;$filter=Country%20eq%20'${header.Country}'</code></td></tr>
+        <tr><td>Method</td><td>GET</td></tr>
+        <tr><td>Authentication</td><td>None</td></tr>
+        <tr><td>Response Headers</td><td><code>Content-Type</code></td></tr>
+      </tbody>
+    </table>
+    <p>The body after the call is <code>{"d":{"results":[...]}}</code>. Add a JSON to XML Converter (Topic 10) if later steps need XML. Without <code>$format=json</code> Northwind answers with Atom XML whose properties sit under <code>m:properties</code> with the namespaces <code>d</code> = <code>http://schemas.microsoft.com/ado/2007/08/dataservices</code> and <code>m</code> = <code>http://schemas.microsoft.com/ado/2007/08/dataservices/metadata</code>.</p>
+    <div class="code"><div class="code-head"><span>XML · fragment of the Atom answer (HTTP adapter, no $format)</span></div><pre><code>&lt;entry&gt;
+  &lt;id&gt;https://services.odata.org/V2/Northwind/Northwind.svc/Customers('ALFKI')&lt;/id&gt;
+  &lt;title type="text" /&gt;
+  &lt;content type="application/xml"&gt;
+    &lt;m:properties&gt;
+      &lt;d:CustomerID&gt;ALFKI&lt;/d:CustomerID&gt;
+      &lt;d:CompanyName&gt;Alfreds Futterkiste&lt;/d:CompanyName&gt;
+      &lt;d:City&gt;Berlin&lt;/d:City&gt;
+    &lt;/m:properties&gt;
+  &lt;/content&gt;
+&lt;/entry&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>HTTP adapter vs OData adapter for OData services</th><th>HTTP</th><th>OData</th></tr></thead>
+      <tbody>
+        <tr><td>Body you get</td><td>Raw JSON or Atom</td><td>Simplified XML</td></tr>
+        <tr><td>Metadata wizard</td><td>No</td><td>Yes</td></tr>
+        <tr><td>CSRF token for writes</td><td>Manual or newer option</td><td>Built in</td></tr>
+        <tr><td>URL encoding</td><td>Your responsibility (test it)</td><td>Handled by the adapter</td></tr>
+        <tr><td>Batch requests</td><td>Manual multipart</td><td>Supported</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Variation 3: Combine, then merge with XSLT (test locally with Saxon-HE)</h3>
+    <p>Combine is robust with namespaces and gives you full control of the merged format. This XSLT 2.0 turns the Combine output into a flat, clash-free order format. Use it in an XSLT Mapping step after the Content Enricher (Topic 19).</p>
+    <div class="code"><div class="code-head"><span>XSLT · merge-combined.xsl</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="2.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:multimap="http://sap.com/xi/XI/SplitAndMerge"
+    exclude-result-prefixes="multimap"&gt;
+
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+
+  &lt;!-- index lookup customers by their ID --&gt;
+  &lt;xsl:key name="cust"
+           match="/multimap:Messages/message2/Customers/Customer"
+           use="CustomerID"/&gt;
+
+  &lt;xsl:template match="/"&gt;
+    &lt;Orders&gt;
+      &lt;xsl:for-each select="/multimap:Messages/message1/Orders/Order"&gt;
+        &lt;xsl:variable name="c" select="key('cust', ShipTo)"/&gt;
+        &lt;Order&gt;
+          &lt;xsl:copy-of select="OrderID, Customer, ShipTo, Country"/&gt;
+          &lt;ShipToName&gt;&lt;xsl:value-of select="$c/CompanyName"/&gt;&lt;/ShipToName&gt;
+          &lt;ShipToContact&gt;&lt;xsl:value-of select="$c/ContactName"/&gt;&lt;/ShipToContact&gt;
+          &lt;ShipToCity&gt;&lt;xsl:value-of select="$c/City"/&gt;&lt;/ShipToCity&gt;
+          &lt;ShipToFound&gt;&lt;xsl:value-of select="exists($c)"/&gt;&lt;/ShipToFound&gt;
+          &lt;xsl:copy-of select="Item"/&gt;
+        &lt;/Order&gt;
+      &lt;/xsl:for-each&gt;
+    &lt;/Orders&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>Part</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>xmlns:multimap=...</code></td><td>Same URI as the Combine envelope; the prefix name could be anything.</td></tr>
+        <tr><td><code>message1</code>, <code>message2</code></td><td>Have no namespace, so they are written without prefix.</td></tr>
+        <tr><td><code>xsl:key</code> / <code>key('cust', ShipTo)</code></td><td>Index for fast lookup: one pass instead of searching all customers for every order.</td></tr>
+        <tr><td><code>copy-of select="OrderID, Customer, ShipTo, Country"</code></td><td>XPath 2.0 sequence: copies the four elements in this order.</td></tr>
+        <tr><td><code>exists($c)</code></td><td>Writes <code>true</code> or <code>false</code>: easy to route orders whose ShipTo is unknown.</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · run it locally with Saxon-HE</span></div><pre><code># save the Combine output from the trace as combined.xml, then:
+java -jar saxon-he-12.5.jar -s:combined.xml -xsl:merge-combined.xsl -o:enriched.xml
+# use the jar name of the version you downloaded; keep its lib folder next to the jar</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · enriched.xml (first order)</span></div><pre><code>&lt;Orders&gt;
+   &lt;Order&gt;
+      &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+      &lt;Customer&gt;500000&lt;/Customer&gt;
+      &lt;ShipTo&gt;ALFKI&lt;/ShipTo&gt;
+      &lt;Country&gt;DE&lt;/Country&gt;
+      &lt;ShipToName&gt;Alfreds Futterkiste&lt;/ShipToName&gt;
+      &lt;ShipToContact&gt;Maria Anders&lt;/ShipToContact&gt;
+      &lt;ShipToCity&gt;Berlin&lt;/ShipToCity&gt;
+      &lt;ShipToFound&gt;true&lt;/ShipToFound&gt;
+      &lt;Item&gt;
+         &lt;Material&gt;FG100&lt;/Material&gt;
+         &lt;Quantity&gt;2&lt;/Quantity&gt;
+         &lt;Price&gt;15000&lt;/Price&gt;
+      &lt;/Item&gt;
+   &lt;/Order&gt;
+   ...
+&lt;/Orders&gt;</code></pre></div>
+
+    <h3>Variation 4: Fully dynamic query from headers (paging API for planners)</h3>
+    <p>ABC planners call <code>/abc/customers/search</code> with headers <code>Country</code>, <code>PageSize</code> and <code>Page</code>. A script validates them and computes <code>$skip</code>; the OData receiver uses only properties.</p>
+    <div class="code"><div class="code-head"><span>Groovy · script/PrepareCustomerQuery.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    def country  = (message.getHeader("Country", String) ?: "Germany").trim()
+    def pageSize = (message.getHeader("PageSize", String) ?: "5").trim()
+    def page     = (message.getHeader("Page", String) ?: "1").trim()
+
+    if (!(country ==~ /[A-Za-z .]{2,30}/)) throw new IllegalArgumentException("Bad Country: " + country)
+    if (!(pageSize ==~ /\d{1,3}/))        throw new IllegalArgumentException("Bad PageSize: " + pageSize)
+    if (!(page ==~ /\d{1,4}/))            throw new IllegalArgumentException("Bad Page: " + page)
+
+    int top  = Math.min(Integer.parseInt(pageSize), 50)          // cap the page size
+    int skip = (Math.max(Integer.parseInt(page), 1) - 1) * top
+
+    message.setProperty("country", country)
+    message.setProperty("top", top.toString())
+    message.setProperty("skip", skip.toString())
+    return message
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>OData Query Options · dynamic</span></div><pre><code>$select=CustomerID,CompanyName,City,Orders/OrderID&amp;$expand=Orders&amp;$filter=Country eq '${property.country}'&amp;$orderby=CustomerID&amp;$top=${property.top}&amp;$skip=${property.skip}</code></pre></div>
+    <p>Runtime Configuration → <strong>Allowed Header(s)</strong>: <code>Country|PageSize|Page</code>. Call: <code>curl -i -X GET "$ENDPOINT" -H "Authorization: Bearer $TOKEN" -H "Country: Germany" -H "PageSize: 3" -H "Page: 2"</code> returns FRANK, KOENE, LEHMS with their order numbers.</p>
+
+    <h3>Variation 5: Poll Enricher with SFTP (conceptual, practise with SFTPGo)</h3>
+    <p>Requirement: before mapping orders, read today's freight surcharge file <code>surcharge_YYYYMMDD.csv</code> that the warehouse drops on <code>sftp.abc-warehouse.example.com</code> in <code>/inbound/rates</code>.</p>
+    <ol class="steps">
+      <li><strong>Save the order</strong> Content Modifier: property <code>OriginalOrder</code> = <code>${in.body}</code> (the Poll Enricher replaces the body).</li>
+      <li><strong>Add the step</strong> <span class="path">Call → External Call → Poll Enricher</span>, name <code>Read Surcharge File</code>.</li>
+      <li><strong>Connect</strong> Draw the connection between the Poll Enricher and a participant (in current editors a Sender participant, because SFTP acts as a consumer here; label may differ by release) and choose <strong>SFTP</strong>.</li>
+      <li><strong>Configure</strong> Directory <code>/inbound/rates</code>, File Name <code>surcharge_${date:now:yyyyMMdd}.csv</code>, Address <code>sftp.abc-warehouse.example.com:22</code>, Proxy On-Premise with Location ID <code>ABC_PUNE</code> if the server is internal, Credential Name of the SFTP user, post-processing "Move File" to <code>/archive</code> (option names may differ).</li>
+      <li><strong>After the step</strong> Router: if body is empty, raise an error or use a default rate; otherwise CSV to XML (Topic 10) and a property for the rate; restore the order body.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Text · surcharge_20261202.csv</span></div><pre><code>Country,SurchargePercent
+DE,2.5
+GB,3.0
+IN,1.0</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · local practice server with SFTPGo (Docker)</span></div><pre><code>docker run --name sftpgo -p 8080:8080 -p 2022:2022 -d drakkan/sftpgo
+# open http://localhost:8080/web/admin, create an admin and a user "abcwh",
+# upload surcharge_20261202.csv into /inbound/rates, then test with any SFTP client:
+sftp -P 2022 abcwh@localhost</code></pre></div>
+
+    <h3>Variation 6: Mock a slow or failing receiver with WireMock</h3>
+    <p>Use WireMock to learn how timeouts and errors behave before touching a real partner. Locally you test with curl; from CPI you reach it through Cloud Connector (Topic 31).</p>
+    <div class="code"><div class="code-head"><span>JSON · mappings/wiremock-slow.json</span></div><pre><code>{
+  "request": { "method": "GET", "urlPath": "/odata/Customers" },
+  "response": {
+    "status": 200,
+    "fixedDelayMilliseconds": 70000,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": { "d": { "results": [ { "CustomerID": "ALFKI", "CompanyName": "Alfreds Futterkiste" } ] } }
+  }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · mappings/wiremock-500.json</span></div><pre><code>{
+  "request": { "method": "GET", "urlPath": "/odata/Broken" },
+  "response": { "status": 500, "body": "Internal error in pricing engine" }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · run and test WireMock</span></div><pre><code>java -jar wiremock-standalone-3.9.1.jar --port 8089     # reads ./mappings
+curl -i --max-time 65 http://localhost:8089/odata/Customers   # gives up after 65 s
+curl -i http://localhost:8089/odata/Broken                   # HTTP 500</code></pre></div>
+    <p>With an HTTP receiver timeout of 60000 ms the slow mapping makes the Request Reply fail; the 500 mapping fails with Throw Exception on Failure selected and continues with <code>CamelHttpResponseCode</code> = 500 when cleared.</p>
+
+    <h3>Variation 7: The same patterns in Apache Camel</h3>
+    <div class="code"><div class="code-head"><span>Java · Camel route (camel-main, camel-http, camel-file)</span></div><pre><code>import org.apache.camel.builder.RouteBuilder;
+
+public class EnrichRoute extends RouteBuilder {
+    @Override
+    public void configure() {
+        from("timer:demo?repeatCount=1")
+            .setBody(constant("&lt;Orders&gt;&lt;Order&gt;&lt;ShipTo&gt;ALFKI&lt;/ShipTo&gt;&lt;/Order&gt;&lt;/Orders&gt;"))
+            // Content Enricher: call and merge with an aggregation strategy (here: Combine-like)
+            .enrich("https://services.odata.org/V2/Northwind/Northwind.svc/Customers?$top=1&amp;$format=json",
+                (oldEx, newEx) -&gt; {
+                    String merged = "&lt;Combined&gt;" + oldEx.getIn().getBody(String.class)
+                                  + "&lt;Lookup&gt;&lt;![CDATA[" + newEx.getIn().getBody(String.class) + "]]&gt;&lt;/Lookup&gt;&lt;/Combined&gt;";
+                    oldEx.getIn().setBody(merged);
+                    return oldEx;
+                })
+            // Poll Enricher: read one file now, wait at most 5 seconds
+            .pollEnrich("file:rates?fileName=surcharge.csv&amp;noop=true", 5000)
+            .log("${body}");
+    }
+}</code></pre></div>
+    <p><code>enrich</code> and <code>pollEnrich</code> are the Camel EIPs behind CPI's Content Enricher and Poll Enricher. Note how <code>pollEnrich</code> without an aggregation strategy simply replaces the body, exactly like CPI's Poll Enricher. If your Camel version rejects the <code>$</code> characters in the URI, wrap the query in <code>RAW(...)</code>.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>ABC's export desk releases sales orders in S/4HANA (<code>S4D</code>, client 100). Every order goes to the warehouse partner as XML on SFTP (<code>/inbound/orders</code>). The partner complained that delivery notes show only the ShipTo code. Requirement from logistics:</p>
+    <ul>
+      <li>Add the distributor's company name, contact and city to every order.</li>
+      <li>Check the current price of each material against the pricing API; flag differences above 2 percent.</li>
+      <li>Archive the outgoing file and mail the support mailbox when a ShipTo is unknown.</li>
+      <li>The S/4HANA side must get an HTTP 200 only if the file was written.</li>
+    </ul>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant S4 as S4D
+  participant CPI as CPI iFlow
+  participant NW as Distributor master OData
+  participant PR as Pricing API
+  participant WH as Warehouse SFTP
+  participant ML as Support mail
+  S4->>CPI: POST order XML
+  CPI->>NW: Content Enricher GET Customers filter by ShipTo
+  NW-->>CPI: Customer rows
+  CPI->>PR: Request Reply POST materials JSON
+  PR-->>CPI: Current prices
+  CPI->>WH: Send order file
+  CPI->>ML: Send mail if ShipTo unknown
+  CPI-->>S4: HTTP 200 with file name
+</pre>
+      <div class="diagram-caption">Figure: Two synchronous lookups (enricher and request reply), then two asynchronous deliveries with Send.</div>
+    </div>
+
+    <h3>Configuration decisions and reasons</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Customer lookup step</td><td>Content Enricher, Combine, then XSLT merge</td><td>Keeps the order body; XSLT handles namespaces and flags unknown ShipTo with <code>ShipToFound</code></td></tr>
+        <tr><td>One lookup per message</td><td>Groovy builds one <code>$filter</code> for all ShipTo codes</td><td>1 call instead of N; Northwind-style services handle <code>or</code> filters well</td></tr>
+        <tr><td>Pricing call</td><td>Request Reply, HTTP POST, Throw Exception on Failure selected</td><td>The response is needed; a pricing outage must stop the order</td></tr>
+        <tr><td>Keep order during pricing call</td><td>Property <code>EnrichedOrder</code> = <code>${in.body}</code> before, restored after</td><td>Request Reply replaces the body</td></tr>
+        <tr><td>Timeouts</td><td>Pricing 20000 ms, OData default</td><td>S/4HANA caller waits; the sum of timeouts must stay below the caller's timeout</td></tr>
+        <tr><td>SFTP delivery</td><td>Send with SFTP adapter</td><td>No business reply; adapter error still fails the flow</td></tr>
+        <tr><td>Alert mail</td><td>Send with Mail adapter via ProcessDirect to <code>ABC_Common_Alert_Mail</code> (Topic 14)</td><td>Reuse; mail outage must not block the order (inside its own exception handling)</td></tr>
+        <tr><td>Hosts and credentials</td><td>Externalized parameters, security material <code>ABC_PRICING_OAUTH</code></td><td>Differ between dev, QA and prod</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build summary</h3>
+    <ol>
+      <li>HTTPS sender <code>/abc/s4/orders/warehouse</code>.</li>
+      <li>Groovy <code>BuildCustomerFilter</code> (Chapter 4).</li>
+      <li>Content Enricher Combine → distributor OData (Northwind in the lab).</li>
+      <li>XSLT Mapping <code>merge-combined.xsl</code>.</li>
+      <li>Content Modifier: property <code>EnrichedOrder</code>, property <code>unknownCount</code> = XPath <code>count(//Order[ShipToFound='false'])</code>.</li>
+      <li>Content Modifier body: JSON list of materials; Request Reply to pricing API; Groovy compares prices and writes flags into properties.</li>
+      <li>Content Modifier: body = <code>${property.EnrichedOrder}</code>, header <code>CamelFileName</code> = <code>ORD_${date:now:yyyyMMddHHmmss}.xml</code>.</li>
+      <li>Send → SFTP <code>/inbound/orders</code>.</li>
+      <li>Router: <code>${property.unknownCount} != '0'</code> → Send via ProcessDirect to the alert iFlow.</li>
+      <li>Content Modifier reply body: <code>&lt;Result&gt;&lt;File&gt;${header.CamelFileName}&lt;/File&gt;&lt;/Result&gt;</code>.</li>
+    </ol>
+
+    <h3>Test data in and result out</h3>
+    <table>
+      <thead><tr><th>Input</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td>3 orders, ShipTo ALFKI, BLAUS, AROUT</td><td>File with 3 enriched orders, ShipToFound true, no mail, HTTP 200</td></tr>
+        <tr><td>2 orders, ShipTo ALFKI and ZZZZZ</td><td>File with 2 orders, second has ShipToFound false, mail to <code>integration-support@abc-manufacturing.example.com</code>, HTTP 200</td></tr>
+        <tr><td>Pricing API returns 503</td><td>Exception, no file, HTTP 500 to S/4HANA, alert via exception subprocess (Topic 27)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Monitoring in production</h3>
+    <ul>
+      <li><code>SAP_ApplicationID</code> = first order number, so support searches by order in <span class="path">Monitor → Integrations and APIs → Monitor Message Processing</span>.</li>
+      <li>Custom header properties (Topic 8) for ShipTo codes and the generated file name.</li>
+      <li>MPL step durations show how long the enricher and pricing calls take; trend them weekly.</li>
+      <li>An alert rule on failed messages for this iFlow (Topic 27 / Topic 39).</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>How to test</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Method</td><td>POST</td></tr>
+        <tr><td>URL</td><td><code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/orders/enrich</code> (exact host in your Endpoints tab)</td></tr>
+        <tr><td>Headers</td><td><code>Authorization: Bearer &lt;token&gt;</code>, <code>Content-Type: application/xml</code></td></tr>
+        <tr><td>Auth</td><td>OAuth2 client credentials from the service key (Topic 7)</td></tr>
+        <tr><td>Body</td><td><code>abc-orders-shipto.xml</code></td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · negative test with an unknown and an invalid ShipTo</span></div><pre><code>curl -i -X POST "$ENDPOINT" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" \
+  --data-binary '&lt;Orders&gt;&lt;Order&gt;&lt;OrderID&gt;4500000104&lt;/OrderID&gt;&lt;ShipTo&gt;ZZZZZ&lt;/ShipTo&gt;&lt;/Order&gt;&lt;/Orders&gt;'
+
+curl -i -X POST "$ENDPOINT" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" \
+  --data-binary "&lt;Orders&gt;&lt;Order&gt;&lt;OrderID&gt;4500000105&lt;/OrderID&gt;&lt;ShipTo&gt;X' or 1 eq 1&lt;/ShipTo&gt;&lt;/Order&gt;&lt;/Orders&gt;"</code></pre></div>
+
+    <h3>What to check in Monitor</h3>
+    <ol>
+      <li><span class="path">Monitor → Integrations and APIs → Monitor Message Processing</span>: status Completed, duration (Northwind adds a few hundred milliseconds or more).</li>
+      <li>Open the MPL: step <strong>Enrich with Customers</strong> appears; if trace is on, open <strong>Trace</strong> and click the step to see the body before and after.</li>
+      <li>In trace, look at the receiver call: the outgoing URL with the resolved <code>$filter</code> shows whether the property was substituted and encoded.</li>
+      <li>Check properties <code>customerFilter</code> and <code>shipToCount</code> in the trace's Properties tab.</li>
+    </ol>
+
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1. Happy path</td><td>3 orders ALFKI, BLAUS, AROUT</td><td>HTTP 200, each order has a Customer node</td><td>Response body; trace after Content Enricher</td></tr>
+        <tr><td>2. Duplicate ShipTo</td><td>2 orders both ALFKI</td><td>Filter has one ALFKI; both orders enriched</td><td>Property customerFilter; response</td></tr>
+        <tr><td>3. Unknown ShipTo</td><td>ShipTo ZZZZZ</td><td>HTTP 200, order returned without Customer node (Enrich) or ShipToFound false (Combine plus XSLT)</td><td>Response body</td></tr>
+        <tr><td>4. Injection attempt</td><td><code>X' or 1 eq 1</code></td><td>Failed message, script exception "Invalid ShipTo value"; HTTP 500 to caller</td><td>MPL error text</td></tr>
+        <tr><td>5. No ShipTo at all</td><td>Order without ShipTo</td><td>Failed message "No ShipTo codes found in the payload"</td><td>MPL error text</td></tr>
+        <tr><td>6. Combine mode</td><td>Same as 1 after switching</td><td>multimap envelope with message1 and message2</td><td>Response body</td></tr>
+        <tr><td>7. Receiver unreachable</td><td>Change Address to <code>https://services.odata.example.com/x.svc</code></td><td>Failed message with a connection or host error</td><td>MPL error; restore address afterwards</td></tr>
+        <tr><td>8. Wrong entity set</td><td>Resource Path <code>Customer</code> (singular)</td><td>Failed message: the service answers 404 for an unknown resource</td><td>MPL error details</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Simulation</span>The iFlow simulation (Topic 8) cannot call real receivers, but you can simulate from the Groovy step to the Content Enricher's input to test the filter script, and from after the enricher to End by pasting a recorded Combine output as input.</div>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h3>Problem 1: Enrich adds nothing</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Message Completed, output equals input, no Customer nodes</td><td>Response / trace after the enricher</td><td>Path to Node or Key Element does not match the real structure (case, root name, namespace), or the key field is missing from <code>$select</code></td><td>Open trace, copy the actual lookup body, correct <span class="path">Content Enricher → Processing</span> paths; add the key to <code>$select</code></td><td>Always look at a real lookup response before configuring Enrich</td></tr></tbody>
+    </table>
+
+    <h3>Problem 2: Filter sent literally</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Service returns a syntax error mentioning <code>${property...}</code> or returns nothing</td><td>MPL error, trace URL</td><td>Property name typo (case-sensitive) or the property is created after the call; older adapter version not resolving expressions</td><td>Check the name in the script and Query Options; move the script before the call; migrate the adapter version or use the HTTP adapter</td><td>Copy-paste property names; trace once after every change</td></tr></tbody>
+    </table>
+
+    <h3>Problem 3: Request Reply "lost" the payload</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Mapping after the call fails or produces empty output; XPath returns empty</td><td>MPL error in the mapping; trace shows the body is the receiver response</td><td>Request Reply replaces the body</td><td>Save <code>${in.body}</code> in a property before, restore after; or use Content Enricher</td><td>Draw body states on your design sketch</td></tr></tbody>
+    </table>
+
+    <h3>Problem 4: HTTP error from the receiver</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Failed message; error mentions the HTTP status (for example 401, 404, 500) and often includes the response body</td><td>MPL error details</td><td>Wrong URL, missing credentials, receiver bug</td><td>Reproduce with curl using the URL from trace; fix Address, Query or Credential Name. To handle it in the flow, clear Throw Exception on Failure and route on <code>${header.CamelHttpResponseCode}</code>, or catch it in an exception subprocess</td><td>Exception subprocess with alerts (Topic 27)</td></tr></tbody>
+    </table>
+
+    <h3>Problem 5: Timeouts</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Failed message after roughly the configured timeout; error mentions a timeout or read timed out; or the caller receives a gateway timeout while CPI still processes</td><td>MPL duration and error; caller logs</td><td>Slow receiver; huge <code>$expand</code>; adapter timeout too short or caller timeout shorter than the sum of CPI calls</td><td>Narrow the query (<code>$select</code>, <code>$top</code>), raise the adapter timeout moderately, make long processes asynchronous (JMS, Topic 27)</td><td>Budget timeouts end to end; test with WireMock delays</td></tr></tbody>
+    </table>
+
+    <h3>Problem 6: Out of memory or very slow with large lookups</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Long durations, memory errors, worker restarts in extreme cases</td><td>MPL, tenant health</td><td>Lookup returns the whole entity set (no filter), Content Enricher holds both payloads, <code>$expand</code> of large navigations</td><td>Filter by the keys you need; select few fields; split the input</td><td>Never look up "everything"; cap with <code>$top</code></td></tr></tbody>
+    </table>
+
+    <h3>Problem 7: Poll Enricher returns an empty body</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Completed, but later steps fail on empty input</td><td>Trace after Poll Enricher</td><td>File not there yet, wrong directory, date pattern mismatch, file already moved by a previous run</td><td>Check the server with an SFTP client; fix directory and name; add a Router for empty body</td><td>Agree file naming and delivery times with the partner</td></tr></tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Call step problem"] --> B{"Message failed"}
+  B -->|"yes"| C{"Error mentions HTTP status"}
+  C -->|"yes"| D["Reproduce URL from trace with curl, fix address, query or credentials"]
+  C -->|"no"| E{"Timeout or connection error"}
+  E -->|"yes"| F["Check proxy type, host, timeout budget"]
+  E -->|"no"| G["Read stack trace: script, mapping after the call"]
+  B -->|"no, wrong output"| H{"Body is the response only"}
+  H -->|"yes"| I["Save body before Request Reply or use Content Enricher"]
+  H -->|"no"| J{"Enrich added nothing"}
+  J -->|"yes"| K["Compare paths and keys with real lookup body"]
+  J -->|"no"| L["Check property values and resolved query in trace"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshooting decision tree for call steps.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>N+1 calls are the silent killer.</strong> A lookup inside a splitter for 2,000 items means 2,000 HTTP round trips. Build one filtered query (in chunks) or cache master data (Data Store, Topic 24).</li>
+      <li><strong>Timeout budget.</strong> A synchronous sender (S/4HANA, API Management, a browser) has its own timeout. If the iFlow makes three calls with 60-second timeouts each, the caller has long given up while CPI keeps working, and a retry may create a duplicate. Keep synchronous flows short; move heavy work behind JMS.</li>
+      <li><strong>GET is not always side-effect free.</strong> Some partner APIs create records on GET or rate-limit aggressively. Read the API documentation and respect rate limits (HTTP 429).</li>
+      <li><strong>Header leakage.</strong> <code>Request Headers = *</code> sends every message header, including <code>Authorization</code> copies, internal IDs and SAP headers, to the partner. Whitelist.</li>
+      <li><strong>Response headers can overwrite yours.</strong> <code>Response Headers = *</code> brings back <code>Content-Type</code>, cookies and more. A later Send may then use the partner's Content-Type. Whitelist again.</li>
+      <li><strong>Encoding.</strong> Company names with <code>&amp;</code>, umlauts (München) and apostrophes break hand-built XML and OData filters. Escape quotes in filter values by doubling them (<code>'O''Brien'</code>) and build XML with mappings or XSLT, not string concatenation.</li>
+      <li><strong>Enrich is simple by design.</strong> It matches one key element and inserts the whole lookup node. For composite keys, renaming, or "first match only" rules use Combine plus XSLT or a multi-mapping.</li>
+      <li><strong>Error body is gold.</strong> With Throw Exception on Failure selected, the receiver's error body is often available in the exception (for example <code>${exception.responseBody}</code> for HTTP errors on many releases; verify in your tenant). Log it as an attachment in the exception subprocess.</li>
+      <li><strong>Send is not a queue.</strong> A Send to SFTP fails the whole message if SFTP is down. If the order must not be lost, put it on JMS first and deliver from a second iFlow with retries.</li>
+    </ul>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Use <code>$select</code> and <code>$filter</code> on every lookup</td><td>Fetch whole entity sets "to be safe"</td></tr>
+        <tr><td>Validate values before putting them into a query</td><td>Concatenate raw payload values into <code>$filter</code></td></tr>
+        <tr><td>Save the body before Request Reply when you still need it</td><td>Rely on the body after a call without checking trace</td></tr>
+        <tr><td>Whitelist request and response headers</td><td>Use <code>*</code> towards external partners</td></tr>
+        <tr><td>Externalize hosts, credentials, timeouts</td><td>Hard-code partner URLs in dev and transport them</td></tr>
+        <tr><td>Name steps after their business purpose</td><td>Leave "Request Reply 1" and "Content Enricher 2"</td></tr>
+        <tr><td>Use Send for fire-and-forget, JMS for guaranteed delivery</td><td>Use Request Reply to SFTP or mail</td></tr>
+        <tr><td>Sort when paging (<code>$orderby</code>)</td><td>Page with <code>$top</code>/<code>$skip</code> without a stable order</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story 1: the lookup that grew</span>An order flow enriched customer data with a Content Enricher whose OData query had no filter: in the test system the customer set had 300 rows. In production it had 180,000. Each order message pulled the full set, memory spiked and the tenant slowed down for every other interface. Fix: Groovy-built <code>$filter</code> on the needed keys and <code>$select</code> of four fields. Lesson: test lookups with production-sized master data.</div>
+    <div class="callout warn"><span class="c-title">War story 2: the double invoice</span>A synchronous billing flow called three services with 60-second timeouts. The calling system timed out at 30 seconds and retried automatically. CPI finished the first run anyway, so two invoices were created. Fix: shorter timeouts, idempotency check on the invoice reference (Topic 26), and later an asynchronous design with JMS.</div>
+    <div class="callout warn"><span class="c-title">War story 3: the apostrophe customer</span>A filter <code>CompanyName eq '${property.name}'</code> worked for months until a customer named "O'Neill Hardware" arrived and the service answered with a syntax error. Fix: escape single quotes by doubling them in a script, and prefer lookups by technical key rather than by name.</div>
+
+    <h3>Naming and transport</h3>
+    <table>
+      <thead><tr><th>Object</th><th>Convention</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td>Receiver participant</td><td>System name in capitals</td><td><code>NORTHWIND</code>, <code>S4D</code>, <code>WAREHOUSE_SFTP</code></td></tr>
+        <tr><td>Call step</td><td>Verb plus object</td><td><code>Get Customer</code>, <code>Enrich with Customers</code>, <code>Archive to SFTP</code></td></tr>
+        <tr><td>Externalized parameter</td><td>System_Purpose</td><td><code>{{NORTHWIND_Address}}</code>, <code>{{PRICING_TimeoutMs}}</code></td></tr>
+        <tr><td>Property for saved body</td><td>Original plus object</td><td><code>OriginalOrder</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is the difference between Request Reply and Send?</summary><div class="answer"><p>Request Reply is synchronous: it sends the message, waits and replaces the body with the response. Send is one-way: it delivers the message through an asynchronous-capable adapter (SFTP, Mail, JMS ...) and the body stays unchanged.</p></div></details>
+    <details class="qa"><summary>Q2. What does a Content Enricher do that a Request Reply does not?</summary><div class="answer"><p>It keeps the original body and merges the lookup response into it, using Combine (both payloads side by side in a multimap envelope) or Enrich (matching lookup nodes inserted into original records by key).</p></div></details>
+    <details class="qa"><summary>Q3. Name five OData V2 system query options and their purpose.</summary><div class="answer"><p><code>$filter</code> restricts rows, <code>$select</code> chooses fields, <code>$orderby</code> sorts, <code>$top</code> limits the number of rows, <code>$skip</code> skips rows, <code>$expand</code> includes related entities, <code>$inlinecount=allpages</code> adds the total count.</p></div></details>
+    <details class="qa"><summary>Q4. Where do you see the HTTP status of a call?</summary><div class="answer"><p>In header <code>CamelHttpResponseCode</code> after the HTTP receiver, and in the MPL error when Throw Exception on Failure raises an exception.</p></div></details>
+    <details class="qa"><summary>Q5. What is a Poll Enricher used for?</summary><div class="answer"><p>To read one file from a server such as SFTP in the middle of a message's processing and put its content into the body, for example a rate table needed for mapping.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. You need customer name and city for 500 orders in one message. How do you design the lookup?</summary><div class="answer"><p>Collect the distinct keys with a script, build an <code>or</code>-filter in chunks (for example 50 keys per call) with <code>$select</code> of the needed fields, call via Content Enricher (Enrich if keys are simple, otherwise Combine plus XSLT). Avoid one call per order.</p></div></details>
+    <details class="qa"><summary>Q7. After a Request Reply the next mapping fails. What do you check first?</summary><div class="answer"><p>The body in trace after the call: it is the receiver's response, not the original. Save and restore the original body or switch to Content Enricher.</p></div></details>
+    <details class="qa"><summary>Q8. The partner returns HTTP 404 for unknown materials and the business wants the order to continue with a flag. How?</summary><div class="answer"><p>Clear Throw Exception on Failure on the HTTP receiver, then a Router on <code>${header.CamelHttpResponseCode}</code>: 200 continues normally, 404 sets a flag property and restores the saved body, anything else raises an error (Error End or a script).</p></div></details>
+    <details class="qa"><summary>Q9. The query must use a value from an incoming HTTP header. What is needed?</summary><div class="answer"><p>Add the header to Allowed Header(s) in Runtime Configuration, validate it (script or Router), then reference <code>${header.Name}</code> or a property in Query Options, Resource Path or Address.</p></div></details>
+    <details class="qa"><summary>Q10. Why would you archive with Send but deliver business orders through JMS?</summary><div class="answer"><p>Send fails the message when the receiver is down and has no built-in retry; JMS stores the message and allows retries with a separate consumer flow, which is what guaranteed delivery requires.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. Enrich is configured but no data is added. Causes?</summary><div class="answer"><p>Path to Node or Key Element wrong (case, root, namespaces), key field not in <code>$select</code>, values differ (spaces, case), or the lookup returned no rows because the filter was wrong. Compare with the trace bodies.</p></div></details>
+    <details class="qa"><summary>Q12. The calling system gets a timeout but CPI shows the message as Completed minutes later. Why and what is the risk?</summary><div class="answer"><p>The caller's timeout is shorter than the processing time of the iFlow's calls. CPI continues anyway; the caller may retry and create duplicates. Shorten timeouts, optimise calls, add idempotency, or go asynchronous.</p></div></details>
+    <details class="qa"><summary>Q13. The OData filter works in the browser but the iFlow gets a 400. How do you debug?</summary><div class="answer"><p>Enable trace, read the actual outgoing URL, check property substitution, quotes and encoding of spaces and special characters; reproduce exactly that URL with curl.</p></div></details>
+
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. When would you cache lookup data instead of calling the service per message?</summary><div class="answer"><p>When master data changes rarely, the service is slow or rate-limited, and volume is high. Cache in a Data Store or value mapping refreshed by a scheduled iFlow, with a fallback live call for cache misses and a clear refresh strategy.</p></div></details>
+    <details class="qa"><summary>Q15. Combine or Enrich for a namespaced SuccessFactors lookup with a composite key?</summary><div class="answer"><p>Combine, then XSLT or a multi-mapping. Enrich supports a single simple key element and plain paths; composite keys and namespaces are cleaner in XSLT with <code>xsl:key</code> on a concatenated value.</p></div></details>
+
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw an iFlow that receives a sales order, adds customer master data from S/4HANA OData, checks stock via a REST API, writes the order to SFTP and replies with the file name.</summary><div class="answer"><p>HTTPS sender → Content Modifier (properties OrderID, SoldTo; SAP_ApplicationID) → Content Enricher (Combine) to S/4HANA OData via Cloud Connector (<code>A_Customer</code>-style entity, <code>$filter</code> on key, <code>$select</code>) → XSLT merge → Content Modifier save body → Request Reply HTTP POST stock API (whitelisted headers, timeout 20 s, Throw Exception on Failure) → Groovy evaluate stock → restore body → Send SFTP with <code>CamelFileName</code> → Content Modifier reply. Exception subprocess: log error body as attachment, alert via ProcessDirect, Error End. Mention timeout budget and externalized parameters.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">R-S-C-P</div>
+      <p><strong>"Reply Swaps, Send Stays, Content Combines, Poll Picks"</strong>: Request Reply swaps the body for the response, Send keeps the body, Content Enricher combines both, Poll Enricher picks up a file.</p>
+      <p><strong>One-line trick:</strong> phone call (Request Reply), letter (Send), stapler (Content Enricher), pick-up shelf (Poll Enricher).</p>
+      <p><strong>Real-life analogy:</strong> OData query options are the filters in an online shop: <code>$filter</code> is the category filter, <code>$select</code> the columns you show, <code>$orderby</code> the sort drop-down, <code>$top</code> and <code>$skip</code> the page buttons, <code>$expand</code> "show order history too".</p>
+      <div class="flow-line"><span>Validate keys</span><i>→</i><span>Build $filter</span><i>→</i><span>Call</span><i>→</i><span>Merge</span><i>→</i><span>Verify in trace</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Remember</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Palette group</td><td>Call → External Call</td></tr>
+        <tr><td>Body after Request Reply</td><td>Response</td></tr>
+        <tr><td>Body after Send</td><td>Unchanged</td></tr>
+        <tr><td>Combine envelope</td><td><code>multimap:Messages</code> / <code>message1</code> / <code>message2</code>, namespace <code>http://sap.com/xi/XI/SplitAndMerge</code></td></tr>
+        <tr><td>Enrich settings</td><td>Path to Node + Key Element, for original and lookup</td></tr>
+        <tr><td>HTTP status header</td><td><code>CamelHttpResponseCode</code></td></tr>
+        <tr><td>HTTP header lists</td><td>Names separated by <code>|</code>; <code>*</code> = all</td></tr>
+        <tr><td>HTTP timeout unit</td><td>Milliseconds</td></tr>
+        <tr><td>Northwind V2 root</td><td><code>https://services.odata.org/V2/Northwind/Northwind.svc</code></td></tr>
+        <tr><td>V2 count</td><td><code>$inlinecount=allpages</code> or <code>/$count</code></td></tr>
+        <tr><td>V2 contains</td><td><code>substringof('x',Field)</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Request-Reply and Enrichers: 3-minute revision</span><span>Topic 15</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Call steps reach external systems mid-flow: Request Reply (sync, body replaced), Content Enricher (sync, merged), Poll Enricher (read a file), Send (one-way).</td></tr>
+          <tr><td>Why it exists</td><td>Messages rarely carry all data the target needs; lookups, validations and side deliveries are part of almost every flow.</td></tr>
+          <tr><td>Key settings</td><td>HTTP: Address, Query, Method, Authentication, Timeout (ms), Throw Exception on Failure, Request/Response Headers. OData: Address, Operation, Resource Path, Query Options. Enricher: Combine or Enrich with Path to Node and Key Element.</td></tr>
+          <tr><td>Expressions to remember</td><td><code>$filter=CustomerID eq '${property.id}'</code>, <code>$select</code>, <code>$orderby</code>, <code>$top=${property.top}</code>, <code>$skip</code>, <code>$expand=Orders</code>, <code>${header.CamelHttpResponseCode}</code>, <code>${in.body}</code> to save the body.</td></tr>
+          <tr><td>Typical errors</td><td>Lost body after Request Reply, Enrich adds nothing, unresolved or unencoded filter, HTTP 4xx/5xx, timeouts, empty poll result.</td></tr>
+          <tr><td>Performance tip</td><td>One filtered call instead of N; <code>$select</code> few fields; never fetch whole sets; budget timeouts.</td></tr>
+          <tr><td>Security tip</td><td>Validate values before building queries; whitelist request/response headers; credentials only in security material.</td></tr>
+          <tr><td>Interview one-liner</td><td>"Request Reply swaps the body, Content Enricher staples the answer to it, Send fires and forgets."</td></tr>
+          <tr><td>Memory trick</td><td>R-S-C-P: Reply Swaps, Send Stays, Content Combines, Poll Picks.</td></tr>
+          <tr><td>Senior tip</td><td>Design synchronous flows for the caller's timeout and add idempotency; move slow work behind JMS.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. Which step would you use to add Northwind customer data to each order while keeping the orders?</summary><div class="answer"><p>Content Enricher with Enrich (Path to Node <code>Orders/Order</code>, key <code>ShipTo</code>; lookup <code>Customers/Customer</code>, key <code>CustomerID</code>) or Combine plus XSLT.</p></div></details>
+    <details class="qa"><summary>2. What query returns German customers 4 to 6 sorted by ID?</summary><div class="answer"><p><code>Customers?$filter=Country eq 'Germany'&amp;$orderby=CustomerID&amp;$skip=3&amp;$top=3</code>.</p></div></details>
+    <details class="qa"><summary>3. What does the body look like after a Content Enricher with Combine?</summary><div class="answer"><p><code>multimap:Messages</code> (namespace <code>http://sap.com/xi/XI/SplitAndMerge</code>) with <code>message1</code> holding the original and <code>message2</code> holding the lookup response.</p></div></details>
+    <details class="qa"><summary>4. Throw Exception on Failure is cleared and the receiver returns 500. What happens?</summary><div class="answer"><p>The flow continues; the body is the error response and <code>CamelHttpResponseCode</code> is 500. You must check it yourself, for example with a Router.</p></div></details>
+    <details class="qa"><summary>5. Why validate ShipTo values before putting them into <code>$filter</code>?</summary><div class="answer"><p>To prevent query injection and syntax errors from quotes or unexpected characters, which could return wrong data or fail the call.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Product availability enrichment</span>
+      <p><strong>Goal:</strong> Build <code>ABC_Order_to_Northwind_ProductEnrich</code> that receives order lines referencing Northwind product IDs, enriches them with product name, unit price and units in stock, and flags lines where the requested quantity exceeds stock.</p>
+      <p><strong>Input file:</strong></p>
+      <div class="code"><div class="code-head"><span>XML · product-lines.xml</span></div><pre><code>&lt;Lines&gt;
+  &lt;Line&gt;&lt;OrderID&gt;4500000106&lt;/OrderID&gt;&lt;ProductID&gt;1&lt;/ProductID&gt;&lt;Qty&gt;10&lt;/Qty&gt;&lt;/Line&gt;
+  &lt;Line&gt;&lt;OrderID&gt;4500000106&lt;/OrderID&gt;&lt;ProductID&gt;2&lt;/ProductID&gt;&lt;Qty&gt;500&lt;/Qty&gt;&lt;/Line&gt;
+  &lt;Line&gt;&lt;OrderID&gt;4500000107&lt;/OrderID&gt;&lt;ProductID&gt;11&lt;/ProductID&gt;&lt;Qty&gt;5&lt;/Qty&gt;&lt;/Line&gt;
+&lt;/Lines&gt;</code></pre></div>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>HTTPS address <code>/abc/lines/enrich</code>.</li>
+        <li>Groovy builds <code>ProductID eq 1 or ProductID eq 2 or ProductID eq 11</code> (numbers without quotes; only digits allowed).</li>
+        <li>Content Enricher, Combine, OData V2 <code>Products</code> with <code>$select=ProductID,ProductName,UnitPrice,UnitsInStock</code>.</li>
+        <li>XSLT merges into <code>&lt;Line&gt;</code> elements with ProductName, UnitPrice, UnitsInStock and <code>StockOK</code> (true if Qty is less than or equal to UnitsInStock).</li>
+        <li>Reply as XML; <code>SAP_ApplicationID</code> = first OrderID.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> three enriched lines; product 1 is Chai; at least one line has <code>StockOK</code> false (500 units requested); an invalid ProductID such as <code>1 or 1 eq 1</code> fails the message with a clear error.</p>
+      <p><strong>Stretch goal:</strong> replace Combine with Enrich and compare; then add a Request Reply with the HTTP adapter and <code>$format=json</code> that reads <code>Products/$count</code> and returns it in a reply header <code>X-Total-Products</code>.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Groovy: parse with XmlSlurper, collect <code>Line.ProductID</code>, check <code>==~ /\d{1,6}/</code>, unique, join with <code>" or "</code> as <code>"ProductID eq " + id</code>, set property <code>productFilter</code>.</li>
+          <li>Content Enricher Combine → OData V2 receiver, Address Northwind root, Query (GET), Resource Path <code>Products</code>, Query Options <code>$select=ProductID,ProductName,UnitPrice,UnitsInStock&amp;$filter=${property.productFilter}</code>.</li>
+          <li>XSLT: <code>xsl:key name="p" match="/multimap:Messages/message2/Products/Product" use="ProductID"</code>; for each <code>message1/Lines/Line</code> copy fields, add product fields, <code>StockOK</code> = <code>number(Qty) le number($p/UnitsInStock)</code>. Test locally with Saxon-HE using a saved Combine output.</li>
+          <li>Content Modifier headers: <code>SAP_ApplicationID</code> XPath <code>/Lines/Line[1]/OrderID</code> (before the enricher, into a property, then into the header), <code>Content-Type</code> application/xml.</li>
+          <li>Deploy, call with curl, verify Chai and stock flags; send the invalid ID and check the MPL error.</li>
+          <li>Stretch: Content Modifier saves body, Request Reply HTTP GET <code>.../Products/$count</code> with Response Headers empty, Content Modifier header <code>X-Total-Products</code> = <code>${in.body}</code>, restore body.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

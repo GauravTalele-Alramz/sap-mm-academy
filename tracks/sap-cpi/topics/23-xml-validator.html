@@ -1,0 +1,1269 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XML Validator &amp; Data Quality · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="23-xml-validator.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 23 · Phase 2 · Production Readiness</div>
+    <h1>XML Validator &amp; Data Quality</h1>
+    <p>Reject bad data at the door: write an XSD for ABC orders, validate payloads with the XML Validator step, decide between failing the whole message and routing invalid records to an error branch, validate a batch record by record with a splitter or a loop, handle JSON and EDI, and test everything locally with xmllint, Java and Saxon-HE before you deploy.</p>
+    <div class="hero-chips"><span>XML Validator</span><span>XSD</span><span>xs:pattern</span><span>xs:enumeration</span><span>Prevent Exception on Failure</span><span>SAP_XmlValidationResult</span><span>Iterating Splitter</span><span>Gather</span><span>xmllint</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>The <strong>XML Validator</strong> is a processing step that checks the current message body against an <strong>XML Schema Definition (XSD)</strong>. If the body follows every rule in the schema (right elements, right order, right data types, allowed values, mandatory fields present) the message continues unchanged. If it breaks a rule, the step either raises an error (the default) or, when you tell it to, records the problem in a header and lets your iFlow decide what to do.</p>
+    <p>Why does it exist? Because every system downstream of CPI trusts what CPI sends. If a partner sends an order with country <code>XX</code>, a quantity of <code>0</code> or no customer number, and CPI happily maps it and posts it to S/4HANA, you get one of three outcomes, all bad: the posting fails deep inside S/4HANA with an error the partner never sees, the posting succeeds with wrong data that someone must clean up later, or a mapping produces an empty field that silently breaks a report. Validating at the entry point turns all of those into one clear, early, explainable rejection: "your order 4500000103 has country XX, allowed values are IN, NZ, US, DE".</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Think of the goods receipt dock at ABC's Pune plant (the SAP MM track). Before material goes into stock, quality inspection checks it against the specification: right part number, right quantity format, certificate attached. A pallet that fails is not quietly put on the shelf; it goes to a blocked area with a note saying why. The XSD is the specification sheet, the XML Validator is the inspector, and your error branch is the blocked-stock area.</div>
+
+    <h3>What projects use it for</h3>
+    <div class="card-grid">
+      <div class="card"><h4>Contract enforcement</h4><p>Partner and ABC agree an XSD. CPI enforces it so disputes are about the contract, not about guesses.</p></div>
+      <div class="card"><h4>Fail fast</h4><p>Reject at the HTTPS sender with HTTP 400 before any mapping, lookup or S/4HANA call is spent on garbage.</p></div>
+      <div class="card"><h4>Protect mappings</h4><p>Message mappings and XSLT assume structure. Validation removes a whole class of "works in test, breaks in prod" bugs.</p></div>
+      <div class="card"><h4>Partial acceptance</h4><p>Validate a batch record by record, pass the good orders on, park the bad ones with a reason.</p></div>
+      <div class="card"><h4>Audit and quality KPIs</h4><p>Count rejected records per partner per day and show it to the business owner.</p></div>
+      <div class="card"><h4>Outbound safety net</h4><p>Validate what CPI produces before sending it to a strict receiver (bank, customs, EDI partner).</p></div>
+    </div>
+
+    <h3>Where it sits</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["HTTPS sender: partner posts orders"] --> V["XML Validator: ABC_Orders.xsd"]
+  V -->|"valid"| M["Mapping and enrichment"]
+  M --> R["Receiver: S/4HANA or SFTP"]
+  V -.->|"invalid: exception"| X["Exception Subprocess: HTTP 400 with reason"]
+  V -.->|"invalid: prevent exception"| Q["Error branch: park record and alert"]
+</pre>
+      <div class="diagram-caption">Figure 23.1: Validate as early as possible, right after the sender adapter, and before any expensive work. The two dotted arrows are the two ways to react to an invalid payload.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Well-formed XML</td><td>XML that obeys the syntax rules: one root, every tag closed, correct nesting, escaped <code>&amp;</code> and <code>&lt;</code>. Any XML parser checks this. A non-well-formed body fails before schema rules are even looked at.</td></tr>
+        <tr><td>Valid XML</td><td>Well-formed XML that also follows a schema. Only a validator with an XSD can check this.</td></tr>
+        <tr><td>XSD (XML Schema Definition)</td><td>An XML file (W3C standard) that describes which elements and attributes are allowed, in which order, how often, with which data types and values. File extension <code>.xsd</code>.</td></tr>
+        <tr><td>Simple type</td><td>A type for text-only content (no child elements), for example a 10-digit order number. Built from a base type such as <code>xs:string</code> plus restrictions.</td></tr>
+        <tr><td>Complex type</td><td>A type for an element that has child elements and/or attributes, for example <code>Order</code>.</td></tr>
+        <tr><td>Restriction / facet</td><td>A rule that narrows a base type: <code>xs:pattern</code>, <code>xs:enumeration</code>, <code>xs:minLength</code>, <code>xs:maxInclusive</code>, <code>xs:fractionDigits</code> and others.</td></tr>
+        <tr><td>xs:pattern</td><td>A regular expression the whole value must match, for example <code>45[0-9]{8}</code>. It is implicitly anchored: the pattern must match the entire value.</td></tr>
+        <tr><td>xs:enumeration</td><td>A fixed list of allowed values, for example the countries IN, NZ, US, DE.</td></tr>
+        <tr><td>minOccurs / maxOccurs</td><td>How often an element may appear. Both default to <code>1</code>. <code>minOccurs="0"</code> makes it optional, <code>maxOccurs="unbounded"</code> allows any number.</td></tr>
+        <tr><td>xs:sequence</td><td>Child elements must appear in exactly this order. The most common source of "element not expected" errors.</td></tr>
+        <tr><td>Global element</td><td>An element declared directly under <code>xs:schema</code>. Only global elements can be the root of a validated document. Important when you validate single split records.</td></tr>
+        <tr><td>targetNamespace</td><td>The XML namespace the schema describes. The payload's namespace must match it exactly, or nothing validates.</td></tr>
+        <tr><td>xs:unique</td><td>An identity constraint: a value (for example OrderID) must not repeat inside a scope (for example one batch).</td></tr>
+        <tr><td>cvc- error code</td><td>"Constraint validation" code in messages from the Java validator (Apache Xerces), for example <code>cvc-enumeration-valid</code> or <code>cvc-complex-type.2.4.a</code>. Learn to read them; they tell you exactly which rule broke.</td></tr>
+        <tr><td>Prevent Exception on Failure</td><td>XML Validator option. When selected, a failed validation does not raise an error; the result is written to a header so the flow can continue and decide.</td></tr>
+        <tr><td><code>SAP_XmlValidationResult</code></td><td>The header in which SAP documents the validation result when Prevent Exception on Failure is selected (name and content may differ by release; check SAP Help and your trace).</td></tr>
+        <tr><td>Exception Subprocess</td><td>The error handler of an integration process (<a href="14-process-call-local-process.html">Topic 14</a>). Catches the validator's exception and builds a rejection reply.</td></tr>
+        <tr><td>Iterating Splitter</td><td>Splits a batch into one message per node, keeping each node as the root (<a href="12-splitters.html">Topic 12</a>).</td></tr>
+        <tr><td>Gather</td><td>Recombines the split messages into one body (<a href="13-multicast-join-gather.html">Topic 13</a>).</td></tr>
+        <tr><td>Data quality rule</td><td>A business check that a schema cannot express well, for example "orders for IN must be in INR". Implemented in XSLT, Groovy or a Router.</td></tr>
+        <tr><td>Quarantine / parking</td><td>Keeping rejected records somewhere safe (Data Store, JMS queue, SFTP error folder) so they can be fixed and resent.</td></tr>
+        <tr><td>EDI Validator</td><td>A separate step for EDI formats (EDIFACT, ANSI X12 and similar), used in B2B scenarios with Trading Partner Management. Mentioned in Chapter 5.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC's distributors send sales orders to CPI in ABC's own XML format (the practice payload). Last quarter, 3% of orders failed in S/4HANA because of unknown country codes, zero quantities and missing customer numbers, and each failure cost the support team about 20 minutes to diagnose. The integration lead decides: every order entering CPI is validated against <code>ABC_Orders.xsd</code>. Single orders are rejected with HTTP 400 and a clear reason. Nightly batches are validated record by record: good orders continue, bad ones are reported back to the distributor in the same response.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Strict iFlow</div><div class="v">ABC_Partner_to_CPI_OrderValidation</div></div>
+      <div class="data-card"><div class="k">Address</div><div class="v">/abc/validate/orders</div></div>
+      <div class="data-card"><div class="k">Batch iFlow</div><div class="v">ABC_Partner_to_CPI_OrderBatchValidation</div></div>
+      <div class="data-card"><div class="k">Address</div><div class="v">/abc/validate/orders/batch</div></div>
+      <div class="data-card"><div class="k">Schema</div><div class="v">ABC_Orders.xsd</div></div>
+      <div class="data-card"><div class="k">Allowed countries</div><div class="v">IN, NZ, US, DE</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Tenant to build and run both labs</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite with Cloud Integration activated (<a href="05-integration-suite-setup.html">Topic 5</a>)</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Same labs on a project account</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>EDI Validator needs the B2B capabilities of your edition</td></tr>
+        <tr><td>Postman</td><td>Send valid and invalid payloads</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a> (open source)</td><td>Reuse the OAuth setup from <a href="07-first-iflow.html">Topic 7</a></td></tr>
+        <tr><td>curl</td><td>Every call on this page</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td>Type <code>curl.exe</code> in Windows PowerShell</td></tr>
+        <tr><td>xmllint (libxml2)</td><td>Validate payloads against the XSD locally, see <em>all</em> errors at once</td><td><a href="https://gitlab.gnome.org/GNOME/libxml2" target="_blank" rel="noopener">libxml2</a></td><td>Open source</td><td>Itself open source</td><td>macOS: preinstalled. Debian/Ubuntu/WSL: <code>sudo apt install libxml2-utils</code>. Windows without WSL: MSYS2 package of libxml2, or the Java/Groovy validator in Chapter 5</td></tr>
+        <tr><td>JDK</td><td>Runs Saxon-HE, Groovy and the Java validator (the same validator family CPI uses)</td><td><a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td><td>Open source</td><td>Also any OpenJDK build</td><td>Java 17 or newer; check with <code>java -version</code></td></tr>
+        <tr><td>Saxon-HE</td><td>Run XSLT data quality rules and the validation report XSLT locally</td><td><a href="https://www.saxonica.com/download/java.xml" target="_blank" rel="noopener">saxonica.com</a></td><td>Open source (MPL 2.0)</td><td>Itself open source</td><td>Important: Saxon-HE does <strong>not</strong> do XSD schema validation (that needs the commercial Saxon-EE). Use it for XSLT rules; use xmllint or Java for XSD</td></tr>
+        <tr><td>Apache Groovy</td><td>Run the local "list every error" validator and test the CPI scripts</td><td><a href="https://groovy-lang.org/download.html" target="_blank" rel="noopener">groovy-lang.org</a></td><td>Open source</td><td>Itself open source</td><td>Needs a JDK; <code>groovy --version</code></td></tr>
+        <tr><td>Code editor</td><td>Write the XSD with auto-completion and live validation</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>The open-source "XML" extension by Red Hat validates XML against an XSD while you type</td></tr>
+        <tr><td>SAP Help Portal</td><td>Reference for the XML Validator and EDI Validator steps</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Define XML Validator" and "EDI Validator"</td></tr>
+        <tr><td>W3C XML Schema spec (reference)</td><td>Exact meaning of every facet and type</td><td><a href="https://www.w3.org/TR/xmlschema-2/" target="_blank" rel="noopener">w3.org/TR/xmlschema-2</a></td><td>Free</td><td>None needed</td><td>Part 2 (Datatypes) is the one you will look up most</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout tip"><span class="c-title">Which local tool for what</span><strong>xmllint</strong>: quickest XSD check, reports all errors. <strong>Java / Groovy validator</strong>: closest to CPI's own behaviour and wording (cvc- messages). <strong>Saxon-HE</strong>: XSLT 2.0/3.0 business rules and reports, not XSD. Use at least one XSD tool before every upload of a changed schema.</div>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Build, upload the XSD and deploy</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Same as <a href="07-first-iflow.html">Topic 7</a></td></tr>
+        <tr><td>Read MPL errors and trace payloads</td><td><code>PI_Business_Expert</code> or <code>PI_Administrator</code></td><td>Trace shows the split records and headers (<a href="08-monitoring-debugging.html">Topic 8</a>)</td></tr>
+        <tr><td>Call the endpoints</td><td>Service key of a Process Integration Runtime <code>integration-flow</code> instance with <code>ESBMessaging.send</code></td><td>Reuse <code>abc-iflow-client</code> from Topic 7</td></tr>
+        <tr><td>EDI Validator (optional)</td><td>Same developer roles</td><td>Requires an Integration Suite edition that includes the B2B / Trading Partner Management capabilities (check your entitlement)</td></tr>
+      </tbody>
+    </table>
+    <p>The XML Validator is a standard step and works in the BTP trial. No capability must be activated beyond Cloud Integration itself.</p>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="03-data-formats-xml-json-csv.html">Topic 3</a>: XML, XPath and XSD basics (this page goes much deeper into XSD).</li>
+      <li><a href="07-first-iflow.html">Topic 7</a>: build, deploy and call an HTTPS iFlow with OAuth.</li>
+      <li><a href="08-monitoring-debugging.html">Topic 8</a>: MPL, log level Trace, error details.</li>
+      <li><a href="11-router-filter.html">Topic 11</a>: Router conditions.</li>
+      <li><a href="12-splitters.html">Topic 12</a> and <a href="13-multicast-join-gather.html">Topic 13</a>: Iterating Splitter and Gather.</li>
+      <li><a href="14-process-call-local-process.html">Topic 14</a>: Exception Subprocess, Looping Process Call.</li>
+      <li><a href="21-groovy-basics.html">Topic 21</a>: a small Groovy script reads a header and sets properties.</li>
+    </ul>
+
+    <h3>4. Sample files you will use</h3>
+    <table>
+      <thead><tr><th>File</th><th>Content</th><th>Shown in</th></tr></thead>
+      <tbody>
+        <tr><td><code>ABC_Orders.xsd</code></td><td>The schema for ABC orders (types, patterns, enumeration, minOccurs, unique OrderID)</td><td>Chapter 3.5</td></tr>
+        <tr><td><code>orders-valid.xml</code></td><td>Two correct orders (one with optional fields, one without)</td><td>Chapter 4</td></tr>
+        <tr><td><code>orders-invalid.xml</code></td><td>One order with country XX and quantity 0</td><td>Chapter 4</td></tr>
+        <tr><td><code>orders-batch.xml</code></td><td>Four orders: two valid, one with country FR, one without Customer</td><td>Chapter 4 Part B</td></tr>
+        <tr><td><code>SetValidationStatus.groovy</code>, <code>BuildValidationReport.xsl</code></td><td>Script and XSLT for the batch lab</td><td>Chapter 4 Part B</td></tr>
+      </tbody>
+    </table>
+    <p>Create a folder <code>abc-cpi-lab/topic23</code> on your machine and save every file there exactly as shown. The local commands in this topic assume you run them from that folder.</p>
+
+    <h3>5. Checklist before you start</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Need</th></tr></thead>
+      <tbody>
+        <tr><td>Tenant reachable, package <code>ABC_Order_Integration</code> exists</td><td>Design → Integrations and APIs shows the package</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>OAuth client for calling iFlows</td><td>Topic 7 token request returns <code>access_token</code></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>curl or Postman/Bruno</td><td><code>curl.exe --version</code></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Sample files saved locally</td><td>Folder contains the four XML/XSD files</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>xmllint or JDK + Groovy</td><td><code>xmllint --version</code> or <code>groovy --version</code></td><td><span class="badge optional">Optional</span> (strongly recommended)</td></tr>
+        <tr><td>Saxon-HE jar</td><td><code>java -jar saxon-he-12.x.jar -?</code> prints usage (the exact jar name depends on the version you download)</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 What happens at runtime</h3>
+    <ol>
+      <li><strong>Schema loading.</strong> The XSD you referenced is part of the iFlow's resources (it is deployed with the iFlow). The runtime compiles it into a schema object; you do not pay that cost per message in a way you need to manage.</li>
+      <li><strong>Parsing.</strong> The step reads the current body as XML. If the body is not XML (JSON, CSV, empty) or not well-formed, validation fails with a parse error before any schema rule is checked. A typical Java parser message for text before the root element is <code>Content is not allowed in prolog.</code></li>
+      <li><strong>Validation.</strong> The parser walks the document and checks every element against the schema: is it allowed here, in this order, with this type, these facets, this occurrence count, and are identity constraints (xs:unique, xs:key) satisfied.</li>
+      <li><strong>Valid.</strong> The body, headers and properties are left exactly as they were. The step is a pure check, so you can place it anywhere without changing the payload.</li>
+      <li><strong>Invalid, default behaviour.</strong> The step throws an exception. Processing of the current route stops. If the integration process has an Exception Subprocess, it runs; otherwise the message ends with status <strong>Failed</strong> and a synchronous HTTPS caller receives an error response (HTTP 500 unless you build your own reply).</li>
+      <li><strong>Invalid, Prevent Exception on Failure.</strong> No exception. The message continues to the next step and the validation result is placed in a message header (SAP documents <code>SAP_XmlValidationResult</code>; check SAP Help and look at the trace in your release). The MPL status will be Completed unless your flow decides otherwise.</li>
+    </ol>
+    <div class="callout warn"><span class="c-title">First error only</span>CPI reports the validation failure from the Java validator, and in practice you see one error per run (usually the first one found). xmllint, by contrast, continues and lists every error. That is why local validation is so valuable when a partner sends a file with ten problems: you can tell them all ten at once instead of ten round trips.</div>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  B["Body arrives at XML Validator"] --> P{"Well-formed XML?"}
+  P -->|"no"| E1["Parse error"]
+  P -->|"yes"| S{"Matches XSD?"}
+  S -->|"yes"| OK["Continue, body unchanged"]
+  S -->|"no"| F{"Prevent Exception on Failure?"}
+  E1 --> F
+  F -->|"not selected"| EX["Exception: Exception Subprocess or status Failed"]
+  F -->|"selected"| H["Set validation result header and continue"]
+  H --> R["Your Router or script decides"]
+</pre>
+      <div class="diagram-caption">Figure 23.2: Internal flow of the XML Validator. Whether a parse error is also turned into the header when Prevent Exception is selected is worth testing in your release with a non-XML body.</div>
+    </div>
+
+    <h3>3.2 Configuration reference: XML Validator</h3>
+    <p>Add it from the palette under <strong>Validator</strong> (icon with a check mark) and choose <strong>XML Validator</strong>. Labels below are from current Cloud Foundry tenants; the tab name and the exact wording may differ by release (check SAP Help, "Define XML Validator").</p>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Label on the canvas and in the MPL step list</td><td><code>Validate ABC Order</code></td><td>Name it after the schema; "XML Validator 1" tells operations nothing</td></tr>
+        <tr><td>Processing (Validation)</td><td><strong>XML Schema</strong></td><td>Reference to an <code>.xsd</code> resource of the iFlow</td><td>The schema the body is checked against. Click <strong>Select</strong>, then pick an existing XSD of the iFlow or upload one from your file system</td><td><code>/xsd/ABC_Orders.xsd</code></td><td>Mandatory. The XSD is copied into the iFlow; editing your local file later changes nothing until you upload again</td></tr>
+        <tr><td>Processing (Validation)</td><td><strong>Prevent Exception on Failure</strong></td><td>Checkbox (default: not selected)</td><td>Not selected: invalid payload raises an exception. Selected: no exception, the result is written to a header</td><td>Selected inside a splitter</td><td>If you select it and do not check the header afterwards, invalid data passes silently. Always pair it with a Router or script</td></tr>
+        <tr><td>Version (step properties)</td><td>Component version</td><td>Shown in the step's technical details</td><td>Newer versions of the step can add options</td><td>1.x</td><td>When an option described here is missing, check whether a newer step version exists in your tenant</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 Where the XSD lives: iFlow resources</h3>
+    <table>
+      <thead><tr><th>Topic</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Resources tab</td><td>Open the iFlow, click on an empty area of the canvas, then the <strong>Resources</strong> tab (label may differ by release). XSD files appear with type XSD. You can upload, download, rename and delete them there.</td></tr>
+        <tr><td>Folder</td><td>Uploaded schemas are stored in the iFlow's <code>src/main/resources/xsd</code> folder in the downloaded iFlow archive (look at a downloaded zip to see it).</td></tr>
+        <tr><td>Imported and included schemas</td><td>If your XSD uses <code>xs:import</code> or <code>xs:include</code> with a relative <code>schemaLocation</code>, upload all referenced files so the relative paths resolve. Test it by deploying; SAP Help describes the supported cases.</td></tr>
+        <tr><td>Sharing one XSD across iFlows</td><td>Each iFlow has its own copy. Keep the master in Git, and update every iFlow that uses it when the contract changes. Some teams put the XSD into a shared artifact; check what your release supports before designing on it.</td></tr>
+        <tr><td>XSD version</td><td>Assume XSD 1.0. Do not rely on XSD 1.1 features such as <code>xs:assert</code>; express cross-field rules in XSLT or Groovy instead (Chapter 5).</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 XSD crash course for integration work</h3>
+    <h4>Built-in types you will actually use</h4>
+    <table>
+      <thead><tr><th>Type</th><th>Accepts</th><th>Rejects</th><th>Use for</th></tr></thead>
+      <tbody>
+        <tr><td><code>xs:string</code></td><td>Any text, including empty</td><td>Nothing on its own</td><td>Base for patterns and enumerations</td></tr>
+        <tr><td><code>xs:token</code></td><td>Text with whitespace collapsed</td><td>Nothing on its own</td><td>Codes where stray spaces should not matter</td></tr>
+        <tr><td><code>xs:decimal</code></td><td><code>15000</code>, <code>120.50</code>, <code>-3.2</code></td><td><code>abc</code>, <code>1,5</code>, <code>1e3</code></td><td>Prices, amounts</td></tr>
+        <tr><td><code>xs:integer</code></td><td><code>0</code>, <code>-7</code>, <code>42</code></td><td><code>2.0</code>, <code>two</code></td><td>Counts</td></tr>
+        <tr><td><code>xs:positiveInteger</code></td><td><code>1</code> and higher</td><td><code>0</code>, negatives</td><td>Quantities</td></tr>
+        <tr><td><code>xs:date</code></td><td><code>2026-12-01</code> (optionally with time zone)</td><td><code>01.12.2026</code>, <code>2026-12-1</code></td><td>Order dates</td></tr>
+        <tr><td><code>xs:dateTime</code></td><td><code>2026-12-01T10:15:00Z</code></td><td>Missing <code>T</code>, missing seconds</td><td>Timestamps</td></tr>
+        <tr><td><code>xs:boolean</code></td><td><code>true</code>, <code>false</code>, <code>1</code>, <code>0</code></td><td><code>yes</code>, <code>X</code></td><td>Flags</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Facets (restrictions)</h4>
+    <table>
+      <thead><tr><th>Facet</th><th>Applies to</th><th>Example</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>xs:pattern</code></td><td>Strings, numbers (lexical form)</td><td><code>45[0-9]{8}</code></td><td>Whole value must match the regex (no <code>^</code> or <code>$</code> needed)</td></tr>
+        <tr><td><code>xs:enumeration</code></td><td>Most types</td><td><code>IN</code>, <code>NZ</code>, <code>US</code>, <code>DE</code></td><td>Value must be one of the list; case-sensitive</td></tr>
+        <tr><td><code>xs:length</code> / <code>xs:minLength</code> / <code>xs:maxLength</code></td><td>Strings</td><td><code>maxLength 18</code></td><td>Character count limits</td></tr>
+        <tr><td><code>xs:minInclusive</code> / <code>xs:maxInclusive</code></td><td>Numbers, dates</td><td><code>maxInclusive 99999</code></td><td>Value range including the limit</td></tr>
+        <tr><td><code>xs:minExclusive</code> / <code>xs:maxExclusive</code></td><td>Numbers, dates</td><td><code>minExclusive 0</code></td><td>Value range excluding the limit (price must be greater than 0)</td></tr>
+        <tr><td><code>xs:totalDigits</code> / <code>xs:fractionDigits</code></td><td>Decimals</td><td><code>fractionDigits 2</code></td><td>Maximum digits overall / after the decimal point</td></tr>
+        <tr><td><code>xs:whiteSpace</code></td><td>Strings</td><td><code>collapse</code></td><td>How whitespace is normalised before other facets are checked</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Occurrence and structure</h4>
+    <table>
+      <thead><tr><th>Construct</th><th>Effect</th><th>ABC use</th></tr></thead>
+      <tbody>
+        <tr><td><code>minOccurs="1"</code> (default)</td><td>Element is mandatory</td><td>OrderID, Customer, Country</td></tr>
+        <tr><td><code>minOccurs="0"</code></td><td>Element is optional</td><td>OrderDate, Currency</td></tr>
+        <tr><td><code>maxOccurs="unbounded"</code></td><td>Any number of repetitions</td><td>Order inside Orders</td></tr>
+        <tr><td><code>maxOccurs="999"</code></td><td>Upper limit</td><td>Item inside Order (S/4HANA item number limits make a cap sensible)</td></tr>
+        <tr><td><code>xs:sequence</code></td><td>Fixed order</td><td>Order children</td></tr>
+        <tr><td><code>xs:all</code></td><td>Any order, each at most once (XSD 1.0)</td><td>Rarely used in integration contracts</td></tr>
+        <tr><td><code>xs:choice</code></td><td>Exactly one of several alternatives</td><td>Either <code>Customer</code> or <code>OneTimeCustomer</code></td></tr>
+        <tr><td><code>nillable="true"</code></td><td>Allows <code>xsi:nil="true"</code> for an explicitly empty value</td><td>Avoid unless the partner needs it</td></tr>
+        <tr><td><code>xs:unique</code> / <code>xs:key</code></td><td>No duplicate values within a scope</td><td>OrderID unique in a batch</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 The ABC order schema</h3>
+    <p>This is the schema used in every lab on this page. It has no target namespace because the ABC practice payload has none. Two elements are global: <code>Orders</code> (the batch) and <code>Order</code> (a single record). Declaring <code>Order</code> globally is what lets you validate one split record on its own in Part B of the lab.</p>
+    <div class="code"><div class="code-head"><span>XSD · ABC_Orders.xsd</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"&gt;
+
+  &lt;!-- Root of a batch: one or more orders, OrderID unique inside the batch --&gt;
+  &lt;xs:element name="Orders"&gt;
+    &lt;xs:complexType&gt;
+      &lt;xs:sequence&gt;
+        &lt;xs:element ref="Order" minOccurs="1" maxOccurs="unbounded"/&gt;
+      &lt;/xs:sequence&gt;
+    &lt;/xs:complexType&gt;
+    &lt;xs:unique name="UniqueOrderID"&gt;
+      &lt;xs:selector xpath="Order"/&gt;
+      &lt;xs:field xpath="OrderID"/&gt;
+    &lt;/xs:unique&gt;
+  &lt;/xs:element&gt;
+
+  &lt;!-- Global element so a single split record can be validated on its own --&gt;
+  &lt;xs:element name="Order"&gt;
+    &lt;xs:complexType&gt;
+      &lt;xs:sequence&gt;
+        &lt;xs:element name="OrderID"   type="OrderIDType"/&gt;
+        &lt;xs:element name="Customer"  type="CustomerType"/&gt;
+        &lt;xs:element name="Country"   type="CountryType"/&gt;
+        &lt;xs:element name="OrderDate" type="xs:date"     minOccurs="0"/&gt;
+        &lt;xs:element name="Currency"  type="CurrencyType" minOccurs="0"/&gt;
+        &lt;xs:element name="Item"      type="ItemType"    minOccurs="1" maxOccurs="999"/&gt;
+      &lt;/xs:sequence&gt;
+    &lt;/xs:complexType&gt;
+  &lt;/xs:element&gt;
+
+  &lt;xs:complexType name="ItemType"&gt;
+    &lt;xs:sequence&gt;
+      &lt;xs:element name="Material" type="MaterialType"/&gt;
+      &lt;xs:element name="Quantity" type="QuantityType"/&gt;
+      &lt;xs:element name="Price"    type="PriceType"/&gt;
+    &lt;/xs:sequence&gt;
+  &lt;/xs:complexType&gt;
+
+  &lt;xs:simpleType name="OrderIDType"&gt;
+    &lt;xs:restriction base="xs:string"&gt;
+      &lt;xs:pattern value="45[0-9]{8}"/&gt;
+    &lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+
+  &lt;xs:simpleType name="CustomerType"&gt;
+    &lt;xs:restriction base="xs:string"&gt;
+      &lt;xs:pattern value="[0-9]{6}"/&gt;
+    &lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+
+  &lt;xs:simpleType name="CountryType"&gt;
+    &lt;xs:restriction base="xs:string"&gt;
+      &lt;xs:enumeration value="IN"/&gt;
+      &lt;xs:enumeration value="NZ"/&gt;
+      &lt;xs:enumeration value="US"/&gt;
+      &lt;xs:enumeration value="DE"/&gt;
+    &lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+
+  &lt;xs:simpleType name="CurrencyType"&gt;
+    &lt;xs:restriction base="xs:string"&gt;
+      &lt;xs:pattern value="[A-Z]{3}"/&gt;
+    &lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+
+  &lt;xs:simpleType name="MaterialType"&gt;
+    &lt;xs:restriction base="xs:string"&gt;
+      &lt;xs:minLength value="3"/&gt;
+      &lt;xs:maxLength value="18"/&gt;
+      &lt;xs:pattern value="[A-Z0-9]+"/&gt;
+    &lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+
+  &lt;xs:simpleType name="QuantityType"&gt;
+    &lt;xs:restriction base="xs:positiveInteger"&gt;
+      &lt;xs:maxInclusive value="99999"/&gt;
+    &lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+
+  &lt;xs:simpleType name="PriceType"&gt;
+    &lt;xs:restriction base="xs:decimal"&gt;
+      &lt;xs:minExclusive value="0"/&gt;
+      &lt;xs:totalDigits value="15"/&gt;
+      &lt;xs:fractionDigits value="2"/&gt;
+    &lt;/xs:restriction&gt;
+  &lt;/xs:simpleType&gt;
+&lt;/xs:schema&gt;</code></pre></div>
+    <p>A line-by-line explanation follows in Chapter 5.1. Before you go on, check it locally (Chapter 5.4): a schema with a typo is rejected at deployment or at the first message, and the error is harder to read in CPI than on your laptop.</p>
+
+    <div class="callout s4"><span class="c-title">Release and environment differences</span>The XML Validator exists on Neo and Cloud Foundry with the same purpose. Newer step versions can add options, and the Resources handling has changed over time (upload dialogs, shared artifacts). The EDI Validator is part of the B2B capabilities and depends on your Integration Suite edition; it is not something you can assume on a trial. When a label on this page does not match your screen, check SAP Help for your release.</div>
+
+    <h3>3.6 Two ways to react to an invalid payload</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Default (exception)</th><th>Prevent Exception on Failure</th></tr></thead>
+      <tbody>
+        <tr><td>Flow after failure</td><td>Jumps to Exception Subprocess, or message fails</td><td>Continues to the next step</td></tr>
+        <tr><td>Where the error text is</td><td><code>${exception.message}</code> in the Exception Subprocess; MPL error details</td><td>The validation result header</td></tr>
+        <tr><td>MPL status</td><td>Failed (or whatever the Exception Subprocess end event produces)</td><td>Completed unless you end with Error End or Escalation End</td></tr>
+        <tr><td>Good for</td><td>Whole-document contracts, synchronous rejection, alerting on Failed</td><td>Per-record validation in splitters, partial acceptance, quality reports</td></tr>
+        <tr><td>Risk</td><td>One bad record rejects the whole batch</td><td>Invalid data slips through if nobody checks the header</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>You build two iFlows. <strong>Part A</strong> validates a whole document and rejects it with HTTP 400 and a readable reason. <strong>Part B</strong> validates a batch record by record and answers with a report of accepted and rejected orders. Do Part A first: Part B reuses the XSD and the habits you build there.</p>
+
+    <h3>Lab design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  subgraph A["Part A: ABC_Partner_to_CPI_OrderValidation"]
+    A1["HTTPS /abc/validate/orders"] --> A2["XML Validator"]
+    A2 --> A3["CM: Build Accepted Reply"]
+    A2 -.->|"invalid"| A4["Exception Subprocess: CM 400 Rejection"]
+  end
+  subgraph B["Part B: ABC_Partner_to_CPI_OrderBatchValidation"]
+    B1["HTTPS /abc/validate/orders/batch"] --> B2["Iterating Splitter /Orders/Order"]
+    B2 --> B3["XML Validator, prevent exception"]
+    B3 --> B4["Groovy: status and wrap"]
+    B4 --> B5["Gather: Combine at XPath"]
+    B5 --> B6["XSLT: Validation Report"]
+  end
+</pre>
+      <div class="diagram-caption">Figure 23.3: The two lab iFlows. Part A is all-or-nothing, Part B is per record.</div>
+    </div>
+
+    <h3>Input payloads</h3>
+    <div class="code"><div class="code-head"><span>XML · orders-valid.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;OrderDate&gt;2026-12-01&lt;/OrderDate&gt;
+    &lt;Currency&gt;INR&lt;/Currency&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Price&gt;15000.00&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Price&gt;120.50&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000102&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;DE&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Quantity&gt;50&lt;/Quantity&gt;&lt;Price&gt;850&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · orders-invalid.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000103&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;XX&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;0&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · orders-batch.xml (Part B)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000104&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;1&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000105&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;FR&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Quantity&gt;10&lt;/Quantity&gt;&lt;Price&gt;850&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000106&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;US&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;100&lt;/Quantity&gt;&lt;Price&gt;12.5&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000107&lt;/OrderID&gt;
+    &lt;Country&gt;NZ&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;3&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+
+    <h3>Part A: strict validation with HTTP 400 rejection</h3>
+    <ol class="steps">
+      <li><strong>Check the XSD locally first</strong> In your <code>topic23</code> folder run <code>xmllint --noout --schema ABC_Orders.xsd orders-valid.xml</code>. It must print <code>orders-valid.xml validates</code>. Without xmllint, use the Groovy validator from Chapter 5.4. Never upload a schema you have not run once.</li>
+      <li><strong>Open the package</strong> <span class="path">Integration Suite → Design → Integrations and APIs → ABC_Order_Integration</span>, click <strong>Edit</strong>.</li>
+      <li><strong>Create the iFlow</strong> On the <strong>Artifacts</strong> tab choose <span class="path">Add → Integration Flow</span>. Name <code>ABC_Partner_to_CPI_OrderValidation</code>, ID the same, description "Validates ABC orders against ABC_Orders.xsd, rejects with HTTP 400". Click <strong>OK</strong>, open the iFlow and click <strong>Edit</strong>.</li>
+      <li><strong>Connect the sender</strong> Drag a connection from the <strong>Sender</strong> pool to the <strong>Start</strong> event, choose <strong>HTTPS</strong>. On the <strong>Connection</strong> tab set <strong>Address</strong> <code>/abc/validate/orders</code>, leave <strong>Authorization</strong> as User Role with <code>ESBMessaging.send</code>, and clear <strong>CSRF Protected</strong> (exactly as in Topic 7).</li>
+      <li><strong>Add the XML Validator</strong> In the palette open <strong>Validator</strong> and click <strong>XML Validator</strong>, then click on the connection between Start and End to drop it there. Name it <code>Validate ABC Order</code>.</li>
+      <li><strong>Upload the schema</strong> With the validator selected, open the <strong>Processing</strong> tab (label may differ by release). Next to <strong>XML Schema</strong> click <strong>Select</strong>, choose <strong>Upload from File System</strong> and pick <code>ABC_Orders.xsd</code>. The field now shows a path such as <code>/xsd/ABC_Orders.xsd</code>.
+        <div class="callout tip"><span class="c-title">What you should see</span>The XML Schema field is filled, and when you click on an empty area of the canvas and open the <strong>Resources</strong> tab, <code>ABC_Orders.xsd</code> is listed with type XSD.</div></li>
+      <li><strong>Keep the default</strong> Leave <strong>Prevent Exception on Failure</strong> <em>not selected</em>. In Part A an invalid order must raise an exception.</li>
+      <li><strong>Add the success reply</strong> From the palette choose <span class="path">Transformation → Content Modifier</span> and drop it after the validator. Name <code>Build Accepted Reply</code>. On <strong>Message Header</strong> add: Action Create, Name <code>Content-Type</code>, Source Type Constant, Source Value <code>application/xml</code>.</li>
+      <li><strong>Accepted body</strong> On the <strong>Message Body</strong> tab, Type Expression, paste the body below. It does not echo the order back; it confirms receipt with the MPL ID the partner can quote to support.
+        <div class="code"><div class="code-head"><span>Content Modifier body · Build Accepted Reply</span></div><pre><code>&lt;OrderAck&gt;
+  &lt;Status&gt;ACCEPTED&lt;/Status&gt;
+  &lt;ReceivedAt&gt;${date:now:yyyy-MM-dd'T'HH:mm:ss}&lt;/ReceivedAt&gt;
+  &lt;MessageID&gt;${header.SAP_MessageProcessingLogID}&lt;/MessageID&gt;
+&lt;/OrderAck&gt;</code></pre></div></li>
+      <li><strong>Add an Exception Subprocess</strong> From the palette choose <span class="path">Process → Exception Subprocess</span> and click inside the <strong>Integration Process</strong> pool, below the main flow. It appears with an <strong>Error Start</strong> and an <strong>End</strong> event already inside.</li>
+      <li><strong>Add the rejection Content Modifier</strong> Drop a Content Modifier between Error Start and End inside the subprocess. Name <code>Build 400 Rejection</code>.</li>
+      <li><strong>Rejection headers</strong> On <strong>Message Header</strong> add two rows: <code>CamelHttpResponseCode</code>, Constant, <code>400</code>; and <code>Content-Type</code>, Constant, <code>application/xml</code>.</li>
+      <li><strong>Rejection body</strong> On <strong>Message Body</strong>, Type Expression. The CDATA section protects the XML from quotes and brackets in the error text.
+        <div class="code"><div class="code-head"><span>Content Modifier body · Build 400 Rejection</span></div><pre><code>&lt;OrderAck&gt;
+  &lt;Status&gt;REJECTED&lt;/Status&gt;
+  &lt;Reason&gt;&lt;![CDATA[${exception.message}]]&gt;&lt;/Reason&gt;
+  &lt;MessageID&gt;${header.SAP_MessageProcessingLogID}&lt;/MessageID&gt;
+&lt;/OrderAck&gt;</code></pre></div></li>
+      <li><strong>Make sure the End event in the subprocess is an End Message</strong> Select it; it should be the message end event so that the body you built is returned to the caller. (An Error End would mark the message Failed and the caller gets a generic error response instead of your body; behaviour may differ by release, test it.)</li>
+      <li><strong>Save and deploy</strong> Click <strong>Save</strong>, then <strong>Deploy</strong>, confirm the runtime. Watch <span class="path">Monitor → Integrations and APIs → Manage Integration Content</span> until the status is <strong>Started</strong>. Copy the endpoint URL shown there.
+        <div class="callout tip"><span class="c-title">What you should see</span>Status Started and an endpoint ending in <code>/http/abc/validate/orders</code>. If deployment fails with a schema-related message, open the XSD locally again: a typo in the schema surfaces here.</div></li>
+      <li><strong>Call with the valid file</strong> Use the token flow from Topic 7, then send the file.
+        <div class="code"><div class="code-head"><span>Bash · valid order</span></div><pre><code>ENDPOINT='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/validate/orders'
+TOKEN=$(curl -s -X POST "$TOKEN_URL" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d grant_type=client_credentials | jq -r .access_token)
+
+curl -i -X POST "$ENDPOINT" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" \
+  --data-binary @orders-valid.xml</code></pre></div>
+        <div class="code"><div class="code-head"><span>HTTP · expected response</span></div><pre><code>HTTP/1.1 200 OK
+Content-Type: application/xml
+
+&lt;OrderAck&gt;
+  &lt;Status&gt;ACCEPTED&lt;/Status&gt;
+  &lt;ReceivedAt&gt;2026-12-02T09:41:07&lt;/ReceivedAt&gt;
+  &lt;MessageID&gt;AGlWm3kq...&lt;/MessageID&gt;
+&lt;/OrderAck&gt;</code></pre></div></li>
+      <li><strong>Call with the invalid file</strong> Same command with <code>--data-binary @orders-invalid.xml</code>.
+        <div class="code"><div class="code-head"><span>HTTP · expected response (error wording may differ slightly)</span></div><pre><code>HTTP/1.1 400 Bad Request
+Content-Type: application/xml
+
+&lt;OrderAck&gt;
+  &lt;Status&gt;REJECTED&lt;/Status&gt;
+  &lt;Reason&gt;&lt;![CDATA[... cvc-enumeration-valid: Value 'XX' is not facet-valid with respect to enumeration '[IN, NZ, US, DE]'. It must be a value from the enumeration. ...]]&gt;&lt;/Reason&gt;
+  &lt;MessageID&gt;AGlWm4Rz...&lt;/MessageID&gt;
+&lt;/OrderAck&gt;</code></pre></div>
+        <div class="callout tip"><span class="c-title">What you should see</span>HTTP 400 and only the <em>first</em> error (country XX). The zero quantity in the same order is not mentioned. Fix the country, send again, and now the quantity error appears. This is the "first error only" behaviour from Chapter 3.1; the exact prefix CPI adds around the cvc- text depends on the release.</div></li>
+      <li><strong>Look at the MPL</strong> Open <span class="path">Monitor → Integrations and APIs → Monitor Message Processing</span>, filter on the iFlow. You see two messages. Open the rejected one: the step list shows the validator, then the Exception Subprocess. The status depends on the end event (see Chapter 7).</li>
+      <li><strong>Optional: trace</strong> In Manage Integration Content set <strong>Log Level</strong> to <strong>Trace</strong>, send the invalid file again, then open the trace and click the validator step to see the body that was checked (<a href="08-monitoring-debugging.html">Topic 8</a>).</li>
+    </ol>
+
+    <h3>Part B: per-record validation with a report</h3>
+    <ol class="steps">
+      <li><strong>Create the second iFlow</strong> In the package choose <span class="path">Add → Integration Flow</span>, name <code>ABC_Partner_to_CPI_OrderBatchValidation</code>. Connect an HTTPS sender with Address <code>/abc/validate/orders/batch</code>, CSRF Protected cleared.</li>
+      <li><strong>Batch context</strong> After Start add a Content Modifier <code>Set Batch Context</code>. On <strong>Exchange Property</strong> add: Name <code>BatchID</code>, Source Type Expression, Source Value <code>B-${date:now:yyyyMMdd-HHmmss}</code>, Data Type <code>java.lang.String</code>.</li>
+      <li><strong>Add the Iterating Splitter</strong> <span class="path">Routing → Splitter → Iterating Splitter</span>, name <code>Split Orders</code>. <strong>Expression Type</strong> XPath, <strong>XPath Expression</strong> <code>/Orders/Order</code>, <strong>Grouping</strong> empty (one order per split), <strong>Streaming</strong> selected, <strong>Parallel Processing</strong> not selected, <strong>Stop On Exception</strong> selected (no exception is expected inside, so any exception is a real technical error).</li>
+      <li><strong>Read the order number</strong> Add a Content Modifier <code>Set OrderID</code> after the splitter. Exchange Property <code>OrderID</code>, Source Type XPath, Source Value <code>/Order/OrderID</code>, Data Type <code>java.lang.String</code>. The split body has <code>Order</code> as its root, which is why the XPath starts with <code>/Order</code>.</li>
+      <li><strong>Validate each record</strong> Add an XML Validator <code>Validate Single Order</code>. Click <strong>Select</strong> next to XML Schema and pick the existing <code>ABC_Orders.xsd</code> if you copied it into this iFlow, or upload it again. This time <strong>select Prevent Exception on Failure</strong>.
+        <div class="callout warn"><span class="c-title">Why the global Order element matters</span>The validator checks the root element of the body against the global elements of the schema. Because <code>ABC_Orders.xsd</code> declares <code>Order</code> globally, a body whose root is <code>Order</code> is validated against the Order rules. If Order were only declared locally inside Orders, every split record would fail with a "cannot find the declaration of element" style error.</div></li>
+      <li><strong>Add the status script</strong> Add <span class="path">Script → Groovy Script</span>, name <code>Set Validation Status</code>, click the <strong>+</strong> (Create) icon and paste the script below. Save the script with <strong>OK</strong>.
+        <div class="code"><div class="code-head"><span>Groovy · script/SetValidationStatus.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    // Set by XML Validator when "Prevent Exception on Failure" is selected and validation fails
+    def result = message.getHeaders().get("SAP_XmlValidationResult")
+    def text = (result == null) ? "" : result.toString().trim()
+    message.setProperty("ValidationStatus", text ? "INVALID" : "VALID")
+    message.setProperty("ValidationError", text)
+    return message
+}</code></pre></div></li>
+      <li><strong>Wrap each record</strong> Add a Content Modifier <code>Wrap Result</code>, Message Body Type Expression:
+        <div class="code"><div class="code-head"><span>Content Modifier body · Wrap Result</span></div><pre><code>&lt;Result&gt;&lt;Status&gt;${property.ValidationStatus}&lt;/Status&gt;&lt;OrderID&gt;${property.OrderID}&lt;/OrderID&gt;&lt;Error&gt;&lt;![CDATA[${property.ValidationError}]]&gt;&lt;/Error&gt;${in.body}&lt;/Result&gt;</code></pre></div>
+        <div class="callout tip"><span class="c-title">Check the split body in trace</span>If the split body in your release starts with an XML declaration (<code>&lt;?xml ...?&gt;</code>), embedding it inside <code>Result</code> would make the XML invalid. In that case use the variant script in Chapter 5 (CollectResult) that strips the declaration before wrapping.</div></li>
+      <li><strong>Add Gather</strong> <span class="path">Routing → Gather</span> after Wrap Result, name <code>Combine Results</code>. <strong>Incoming Format</strong> XML (Same Format), <strong>Aggregation Algorithm</strong> Combine at XPath, <strong>Combine from Source (XPath)</strong> <code>//Result</code>, <strong>Combine to Target (XPath)</strong> <code>/Results</code>.</li>
+      <li><strong>Add the report XSLT</strong> <span class="path">Mapping → XSLT Mapping</span> after Gather, name <code>Build Validation Report</code>. Create a new XSLT resource <code>BuildValidationReport.xsl</code> and paste the code below. The parameter <code>BatchID</code> is filled from the exchange property of the same name (<a href="20-xslt-advanced.html">Topic 20</a>).
+        <div class="code"><div class="code-head"><span>XSLT 2.0 · mapping/BuildValidationReport.xsl</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"&gt;
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+  &lt;xsl:param name="BatchID" select="'n/a'"/&gt;
+
+  &lt;xsl:template match="/"&gt;
+    &lt;xsl:variable name="all" select="//Result"/&gt;
+    &lt;ValidationReport batch="{$BatchID}"&gt;
+      &lt;Total&gt;&lt;xsl:value-of select="count($all)"/&gt;&lt;/Total&gt;
+      &lt;Valid&gt;&lt;xsl:value-of select="count($all[Status = 'VALID'])"/&gt;&lt;/Valid&gt;
+      &lt;Invalid&gt;&lt;xsl:value-of select="count($all[Status = 'INVALID'])"/&gt;&lt;/Invalid&gt;
+      &lt;AcceptedOrders&gt;
+        &lt;xsl:copy-of select="$all[Status = 'VALID']/Order"/&gt;
+      &lt;/AcceptedOrders&gt;
+      &lt;RejectedOrders&gt;
+        &lt;xsl:for-each select="$all[Status = 'INVALID']"&gt;
+          &lt;Rejected&gt;
+            &lt;OrderID&gt;&lt;xsl:value-of select="OrderID"/&gt;&lt;/OrderID&gt;
+            &lt;Reason&gt;&lt;xsl:value-of select="normalize-space(Error)"/&gt;&lt;/Reason&gt;
+          &lt;/Rejected&gt;
+        &lt;/xsl:for-each&gt;
+      &lt;/RejectedOrders&gt;
+    &lt;/ValidationReport&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div></li>
+      <li><strong>Response headers</strong> Add a final Content Modifier <code>Set Response Headers</code> with header <code>Content-Type</code> = <code>application/xml</code>.</li>
+      <li><strong>Save, deploy, wait for Started</strong> Same as Part A, steps 15 and 16.</li>
+      <li><strong>Send the batch</strong>
+        <div class="code"><div class="code-head"><span>Bash · batch with two good and two bad orders</span></div><pre><code>BATCH='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/validate/orders/batch'
+curl -i -X POST "$BATCH" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" \
+  --data-binary @orders-batch.xml</code></pre></div></li>
+      <li><strong>Read the result</strong> Expected body (tested locally with Saxon-HE on the gathered results; the BatchID is your timestamp and the error texts may carry an extra prefix in CPI):
+        <div class="code"><div class="code-head"><span>XML · expected response</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;ValidationReport batch="B-20261202-094512"&gt;
+   &lt;Total&gt;4&lt;/Total&gt;
+   &lt;Valid&gt;2&lt;/Valid&gt;
+   &lt;Invalid&gt;2&lt;/Invalid&gt;
+   &lt;AcceptedOrders&gt;
+      &lt;Order&gt;
+         &lt;OrderID&gt;4500000104&lt;/OrderID&gt;
+         &lt;Customer&gt;500000&lt;/Customer&gt;
+         &lt;Country&gt;IN&lt;/Country&gt;
+         &lt;Item&gt;
+            &lt;Material&gt;FG100&lt;/Material&gt;
+            &lt;Quantity&gt;1&lt;/Quantity&gt;
+            &lt;Price&gt;15000&lt;/Price&gt;
+         &lt;/Item&gt;
+      &lt;/Order&gt;
+      &lt;Order&gt;
+         &lt;OrderID&gt;4500000106&lt;/OrderID&gt;
+         &lt;Customer&gt;500000&lt;/Customer&gt;
+         &lt;Country&gt;US&lt;/Country&gt;
+         &lt;Item&gt;
+            &lt;Material&gt;PACK01&lt;/Material&gt;
+            &lt;Quantity&gt;100&lt;/Quantity&gt;
+            &lt;Price&gt;12.5&lt;/Price&gt;
+         &lt;/Item&gt;
+      &lt;/Order&gt;
+   &lt;/AcceptedOrders&gt;
+   &lt;RejectedOrders&gt;
+      &lt;Rejected&gt;
+         &lt;OrderID&gt;4500000105&lt;/OrderID&gt;
+         &lt;Reason&gt;cvc-enumeration-valid: Value 'FR' is not facet-valid with respect to enumeration '[IN, NZ, US, DE]'. It must be a value from the enumeration.&lt;/Reason&gt;
+      &lt;/Rejected&gt;
+      &lt;Rejected&gt;
+         &lt;OrderID&gt;4500000107&lt;/OrderID&gt;
+         &lt;Reason&gt;cvc-complex-type.2.4.a: Invalid content was found starting with element 'Country'. One of '{Customer}' is expected.&lt;/Reason&gt;
+      &lt;/Rejected&gt;
+   &lt;/RejectedOrders&gt;
+&lt;/ValidationReport&gt;</code></pre></div>
+        <div class="callout tip"><span class="c-title">What you should see</span>HTTP 200, four results, two rejected with the exact rule that failed. In Monitor the message is <strong>Completed</strong>: invalid records are a business outcome here, not a technical failure. With log level Trace you can click through four split executions.</div></li>
+      <li><strong>Verify the header name in your release</strong> In the trace, open the step after <code>Validate Single Order</code> for order 4500000105 and look at the headers. Confirm that the validation result header is present with the cvc- text. If your release uses a different header name, change the name in the Groovy script.</li>
+      <li><strong>Negative test: not XML at all</strong> Send <code>--data-binary 'hello'</code> with <code>Content-Type: text/plain</code>. The splitter cannot parse the body, the message fails, and the caller gets an error. Part A would have answered with your 400 rejection; Part B has no Exception Subprocess yet. Add one (copy the Part A subprocess) as the exercise in the Check chapter.</li>
+    </ol>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 ABC_Orders.xsd line by line</h3>
+    <table>
+      <thead><tr><th>Part of the schema</th><th>What it enforces</th><th>Error you get when broken</th></tr></thead>
+      <tbody>
+        <tr><td><code>xs:schema</code> without <code>targetNamespace</code></td><td>Elements have no namespace, matching the practice payload</td><td>If the payload has <code>xmlns="..."</code>: "Cannot find the declaration of element 'Orders'"</td></tr>
+        <tr><td>Global <code>Orders</code> with <code>ref="Order" minOccurs="1" maxOccurs="unbounded"</code></td><td>A batch has at least one order</td><td><code>&lt;Orders/&gt;</code> fails with a cvc-complex-type message that Order is expected</td></tr>
+        <tr><td><code>xs:unique name="UniqueOrderID"</code> on Orders</td><td>No OrderID twice in one batch</td><td><code>cvc-identity-constraint.4.1: Duplicate unique value [4500000101] declared for identity constraint "UniqueOrderID" of element "Orders".</code></td></tr>
+        <tr><td>Global <code>Order</code></td><td>Can be the root, so a split record validates alone</td><td>None; without it, single records cannot be validated</td></tr>
+        <tr><td><code>xs:sequence</code> OrderID, Customer, Country, OrderDate, Currency, Item</td><td>Fixed order of children</td><td><code>cvc-complex-type.2.4.a: Invalid content was found starting with element 'Country'. One of '{Customer}' is expected.</code></td></tr>
+        <tr><td><code>OrderIDType</code>: pattern <code>45[0-9]{8}</code></td><td>Exactly 10 digits starting with 45</td><td><code>cvc-pattern-valid: Value '450000010' is not facet-valid with respect to pattern '45[0-9]{8}' for type 'OrderIDType'.</code></td></tr>
+        <tr><td><code>CustomerType</code>: pattern <code>[0-9]{6}</code></td><td>6-digit customer number</td><td>cvc-pattern-valid</td></tr>
+        <tr><td><code>CountryType</code>: enumeration IN, NZ, US, DE</td><td>Only countries ABC sells to</td><td><code>cvc-enumeration-valid: Value 'FR' is not facet-valid with respect to enumeration '[IN, NZ, US, DE]'. It must be a value from the enumeration.</code></td></tr>
+        <tr><td><code>OrderDate</code> <code>xs:date</code>, <code>minOccurs="0"</code></td><td>Optional, but if present a real ISO date</td><td>cvc-datatype-valid for <code>01.12.2026</code></td></tr>
+        <tr><td><code>CurrencyType</code>: pattern <code>[A-Z]{3}</code></td><td>Three upper-case letters (ISO 4217 shape, not the actual list)</td><td>cvc-pattern-valid for <code>inr</code></td></tr>
+        <tr><td><code>Item</code> <code>minOccurs="1" maxOccurs="999"</code></td><td>At least one item, at most 999</td><td>cvc-complex-type when there is no Item</td></tr>
+        <tr><td><code>MaterialType</code>: length 3 to 18, pattern <code>[A-Z0-9]+</code></td><td>S/4HANA-style material numbers (18 characters classic length)</td><td>cvc-minLength-valid, cvc-pattern-valid</td></tr>
+        <tr><td><code>QuantityType</code>: <code>xs:positiveInteger</code> max 99999</td><td>Whole numbers 1 to 99999</td><td><code>cvc-minInclusive-valid: Value '0' is not facet-valid with respect to minInclusive '1' for type 'QuantityType'.</code></td></tr>
+        <tr><td><code>PriceType</code>: decimal, greater than 0, 2 decimals</td><td>Positive price with at most 2 decimals</td><td><code>cvc-datatype-valid.1.2.1: 'abc' is not a valid value for 'decimal'.</code></td></tr>
+      </tbody>
+    </table>
+    <p>Every error text in the last column was produced by the Java (Xerces-based) validator against this exact schema. CPI may add its own prefix or wrapper around it.</p>
+
+    <h3>5.2 Reading cvc- messages: a decoder</h3>
+    <table>
+      <thead><tr><th>Code</th><th>Meaning</th><th>Typical cause from partners</th></tr></thead>
+      <tbody>
+        <tr><td><code>cvc-complex-type.2.4.a</code></td><td>Unexpected element here; the message lists what was expected</td><td>Missing mandatory element, wrong order, typo in a tag name, wrong namespace</td></tr>
+        <tr><td><code>cvc-complex-type.2.4.b</code></td><td>Content incomplete: the element ended but a mandatory child is missing</td><td>Last mandatory child missing (for example an Item without Price)</td></tr>
+        <tr><td><code>cvc-complex-type.2.4.d</code></td><td>An element appears where no more content is allowed</td><td>Extra element at the end, element repeated beyond maxOccurs</td></tr>
+        <tr><td><code>cvc-enumeration-valid</code></td><td>Value not in the allowed list</td><td>New country, lower-case code, trailing space</td></tr>
+        <tr><td><code>cvc-pattern-valid</code></td><td>Value does not match the regex</td><td>Leading zeros missing, wrong length</td></tr>
+        <tr><td><code>cvc-datatype-valid.1.2.1</code></td><td>Not a valid value of the base type</td><td>Comma as decimal separator, text in a number, German date format</td></tr>
+        <tr><td><code>cvc-minInclusive-valid</code>, <code>cvc-maxInclusive-valid</code>, <code>cvc-minExclusive-valid</code></td><td>Value out of range</td><td>Zero or negative quantity or price</td></tr>
+        <tr><td><code>cvc-fractionDigits-valid</code>, <code>cvc-totalDigits-valid</code></td><td>Too many decimals or digits</td><td>Prices with 3 decimals from currency conversion</td></tr>
+        <tr><td><code>cvc-type.3.1.3</code></td><td>Follow-up message: "The value X of element Y is not valid"</td><td>Always appears together with the facet message; read the one before it</td></tr>
+        <tr><td><code>cvc-elt.1</code> (wording varies)</td><td>Cannot find the declaration of the root element</td><td>Namespace mismatch, or validating a fragment whose root is not global</td></tr>
+        <tr><td><code>cvc-identity-constraint.4.1</code></td><td>Duplicate value for xs:unique</td><td>Same order twice in a file</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.3 Routing on the result: Groovy vs Router</h3>
+    <table>
+      <thead><tr><th>Line in SetValidationStatus.groovy</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>message.getHeaders().get("SAP_XmlValidationResult")</code></td><td>Reads the header the validator sets on failure. Returns <code>null</code> when the header does not exist (valid record)</td></tr>
+        <tr><td><code>result.toString().trim()</code></td><td>The header value may be an object rather than a String; <code>toString()</code> makes it safe for text use</td></tr>
+        <tr><td><code>text ? "INVALID" : "VALID"</code></td><td>Groovy truth: an empty string is false. Treats "missing" and "empty" the same, which protects you against release differences</td></tr>
+        <tr><td><code>setProperty("ValidationError", text)</code></td><td>Properties stay inside the iFlow and are not sent to receivers</td></tr>
+      </tbody>
+    </table>
+    <p>If you prefer no code, put a Router after the validator. A common non-XML condition is <code>${header.SAP_XmlValidationResult} != null</code> for the invalid route, with the valid route as default. How the Router treats <code>null</code> and empty strings has varied; test both a valid and an invalid record in trace before you trust it. The Groovy approach above is deterministic, which is why the lab uses it. To send invalid records somewhere else (Data Store, JMS, mail), add a Router on <code>${property.ValidationStatus} = 'INVALID'</code> after the script.</p>
+
+    <h3>5.4 Local validation before you deploy</h3>
+    <h4>xmllint (libxml2): every error at once</h4>
+    <div class="code"><div class="code-head"><span>Bash · validate with xmllint</span></div><pre><code>xmllint --noout --schema ABC_Orders.xsd orders-valid.xml
+# orders-valid.xml validates
+
+xmllint --noout --schema ABC_Orders.xsd orders-batch.xml
+# orders-batch.xml:12: element Country: Schemas validity error : Element 'Country': [facet 'enumeration'] The value 'FR' is not an element of the set {'IN', 'NZ', 'US', 'DE'}.
+# orders-batch.xml:23: element Country: Schemas validity error : Element 'Country': This element is not expected. Expected is ( Customer ).
+# orders-batch.xml fails to validate
+
+# Validate many files and keep only the summary lines
+for f in *.xml; do xmllint --noout --schema ABC_Orders.xsd "$f" 2&gt;&amp;1 | tail -n 1; done</code></pre></div>
+    <table>
+      <thead><tr><th>Option</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>--noout</code></td><td>Do not print the document, only the result</td></tr>
+        <tr><td><code>--schema file.xsd</code></td><td>Validate against this W3C XML Schema</td></tr>
+        <tr><td>Exit code</td><td>0 when valid, non-zero when invalid: usable in scripts and CI pipelines</td></tr>
+        <tr><td><code>2&gt;&amp;1</code></td><td>Messages go to stderr; this merges them into the pipe</td></tr>
+      </tbody>
+    </table>
+    <p>Note that libxml2 words its messages differently from the Java validator CPI uses. The rule that failed is the same; the text is not. Give partners the libxml2 list for a complete picture, and expect the cvc- wording from CPI.</p>
+
+    <h4>Groovy with the Java validator: CPI-like wording, all errors</h4>
+    <div class="code"><div class="code-head"><span>Groovy · ValidateOrders.groovy (local tool, not a CPI script)</span></div><pre><code>// Local XSD validation that lists EVERY error (CPI's validator stops at the first one)
+// Usage: groovy ValidateOrders.groovy ABC_Orders.xsd orders-invalid.xml
+import javax.xml.XMLConstants
+import javax.xml.transform.stream.StreamSource
+import javax.xml.validation.SchemaFactory
+import org.xml.sax.ErrorHandler
+import org.xml.sax.SAXParseException
+
+if (args.length != 2) {
+    println "Usage: groovy ValidateOrders.groovy &lt;schema.xsd&gt; &lt;payload.xml&gt;"
+    System.exit(2)
+}
+def factory = SchemaFactory.newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI)
+def schema  = factory.newSchema(new File(args[0]))
+def validator = schema.newValidator()
+def errors = []
+validator.setErrorHandler([
+    warning   : { SAXParseException e -&gt; println "WARN  line ${e.lineNumber}: ${e.message}" },
+    error     : { SAXParseException e -&gt; errors &lt;&lt; "line ${e.lineNumber}: ${e.message}" },
+    fatalError: { SAXParseException e -&gt; throw e }
+] as ErrorHandler)
+validator.validate(new StreamSource(new File(args[1])))
+if (errors) {
+    errors.each { println "ERROR " + it }
+    println "${args[1]}: ${errors.size()} error(s)"
+    System.exit(1)
+}
+println "${args[1]}: valid"</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · run it</span></div><pre><code>groovy ValidateOrders.groovy ABC_Orders.xsd orders-batch.xml
+# ERROR line 12: cvc-enumeration-valid: Value 'FR' is not facet-valid with respect to enumeration '[IN, NZ, US, DE]'. It must be a value from the enumeration.
+# ERROR line 12: cvc-type.3.1.3: The value 'FR' of element 'Country' is not valid.
+# ERROR line 23: cvc-complex-type.2.4.a: Invalid content was found starting with element 'Country'. One of '{Customer}' is expected.
+# orders-batch.xml: 3 error(s)</code></pre></div>
+    <p>The custom <code>ErrorHandler</code> is the trick: by default the Java validator throws on the first error (which is what you see in CPI). Collecting errors instead of throwing lets it continue.</p>
+
+    <h4>Saxon-HE: business rules that XSD 1.0 cannot express</h4>
+    <p>XSD checks each field alone. Rules that compare fields ("if Country is IN then Currency must be INR"), compute values (order total) or compare with today need XSLT or Groovy. This XSLT 3.0 stylesheet runs in Saxon-HE locally and also in a CPI XSLT Mapping step (CPI uses Saxon for XSLT; check which XSLT version your release supports, 2.0 is safe, 3.0 is supported on current tenants per SAP Help).</p>
+    <div class="code"><div class="code-head"><span>XSLT 3.0 · ABC_Order_DQ_Rules.xsl</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="3.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    exclude-result-prefixes="xs"&gt;
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+
+  &lt;!-- Business rules that XSD 1.0 cannot express. Run AFTER XSD validation. --&gt;
+  &lt;xsl:template match="/Orders"&gt;
+    &lt;DataQualityReport&gt;
+      &lt;xsl:for-each select="Order"&gt;
+        &lt;xsl:variable name="total" select="sum(Item/(xs:decimal(Quantity) * xs:decimal(Price)))"/&gt;
+        &lt;xsl:variable name="issues" as="element(Issue)*"&gt;
+          &lt;xsl:if test="Country = 'IN' and Currency and Currency != 'INR'"&gt;
+            &lt;Issue rule="R1" severity="ERROR"&gt;Orders for IN must be in INR, found &lt;xsl:value-of select="Currency"/&gt;&lt;/Issue&gt;
+          &lt;/xsl:if&gt;
+          &lt;xsl:if test="$total gt 1000000"&gt;
+            &lt;Issue rule="R2" severity="WARN"&gt;Order value &lt;xsl:value-of select="$total"/&gt; exceeds 1000000, needs approval&lt;/Issue&gt;
+          &lt;/xsl:if&gt;
+          &lt;xsl:if test="OrderDate and xs:date(OrderDate) gt current-date()"&gt;
+            &lt;Issue rule="R3" severity="ERROR"&gt;OrderDate &lt;xsl:value-of select="OrderDate"/&gt; is in the future&lt;/Issue&gt;
+          &lt;/xsl:if&gt;
+          &lt;xsl:if test="count(Item/Material) ne count(distinct-values(Item/Material))"&gt;
+            &lt;Issue rule="R4" severity="WARN"&gt;Same material appears on more than one item&lt;/Issue&gt;
+          &lt;/xsl:if&gt;
+        &lt;/xsl:variable&gt;
+        &lt;Order id="{OrderID}" total="{$total}"
+               status="{if ($issues[@severity = 'ERROR']) then 'ERROR' else if ($issues) then 'WARN' else 'OK'}"&gt;
+          &lt;xsl:copy-of select="$issues"/&gt;
+        &lt;/Order&gt;
+      &lt;/xsl:for-each&gt;
+    &lt;/DataQualityReport&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · orders-dq.xml (valid against the XSD, but breaks business rules)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000108&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;OrderDate&gt;2099-01-15&lt;/OrderDate&gt;
+    &lt;Currency&gt;USD&lt;/Currency&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;80&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;1&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000109&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;NZ&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;10&lt;/Quantity&gt;&lt;Price&gt;120.50&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · run with Saxon-HE (jar name depends on your version)</span></div><pre><code>java -jar saxon-he-12.5.jar -s:orders-dq.xml -xsl:ABC_Order_DQ_Rules.xsl</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · output</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;DataQualityReport&gt;
+   &lt;Order id="4500000108" total="1215000" status="ERROR"&gt;
+      &lt;Issue rule="R1" severity="ERROR"&gt;Orders for IN must be in INR, found USD&lt;/Issue&gt;
+      &lt;Issue rule="R2" severity="WARN"&gt;Order value 1215000 exceeds 1000000, needs approval&lt;/Issue&gt;
+      &lt;Issue rule="R3" severity="ERROR"&gt;OrderDate 2099-01-15 is in the future&lt;/Issue&gt;
+      &lt;Issue rule="R4" severity="WARN"&gt;Same material appears on more than one item&lt;/Issue&gt;
+   &lt;/Order&gt;
+   &lt;Order id="4500000109" total="1205" status="OK"/&gt;
+&lt;/DataQualityReport&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>Expression</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>sum(Item/(xs:decimal(Quantity) * xs:decimal(Price)))</code></td><td>XPath 2.0 path with a computed step: one product per Item, then summed. Safe only after XSD validation, because <code>xs:decimal('abc')</code> would raise an error</td></tr>
+        <tr><td><code>as="element(Issue)*"</code></td><td>Typed variable holding zero or more Issue elements, so the status can be derived from them</td></tr>
+        <tr><td><code>xs:date(OrderDate) gt current-date()</code></td><td>Date comparison; <code>current-date()</code> is the transformation date</td></tr>
+        <tr><td><code>count(Item/Material) ne count(distinct-values(Item/Material))</code></td><td>Duplicate detection without grouping</td></tr>
+        <tr><td><code>if (...) then 'ERROR' else if (...) then 'WARN' else 'OK'</code></td><td>XPath 2.0 conditional inside an attribute value template</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Schematron</span>Schematron is an ISO standard for exactly this kind of rule ("assert that ..."). Open-source implementations compile Schematron to XSLT, which you could run in CPI's XSLT step. For a handful of rules, a plain XSLT like the one above is easier for the next consultant to maintain.</div>
+
+    <h3>Variation 1: namespaced payloads</h3>
+    <p>Real partner contracts usually have a namespace. The schema must declare the same <code>targetNamespace</code>, and with <code>elementFormDefault="qualified"</code> every child element is in that namespace too.</p>
+    <div class="code"><div class="code-head"><span>XSD · header of a namespaced schema</span></div><pre><code>&lt;xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:abc="http://abc-manufacturing.example.com/orders"
+           targetNamespace="http://abc-manufacturing.example.com/orders"
+           elementFormDefault="qualified"&gt;
+  &lt;xs:element name="Orders"&gt;
+    &lt;xs:complexType&gt;
+      &lt;xs:sequence&gt;
+        &lt;xs:element ref="abc:Order" maxOccurs="unbounded"/&gt;
+      &lt;/xs:sequence&gt;
+    &lt;/xs:complexType&gt;
+  &lt;/xs:element&gt;
+  &lt;!-- named types are referenced with the prefix too: type="abc:CountryType" --&gt;
+&lt;/xs:schema&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · matching payload</span></div><pre><code>&lt;Orders xmlns="http://abc-manufacturing.example.com/orders"&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <p>In the iFlow, the splitter XPath and the Content Modifier XPath then need a prefix declared in <strong>Runtime Configuration → Namespace Mapping</strong>, for example <code>xmlns:abc=http://abc-manufacturing.example.com/orders</code> and XPath <code>/abc:Orders/abc:Order</code> (<a href="09-content-modifier.html">Topic 9</a>).</p>
+
+    <h3>Variation 2: Looping Process Call instead of a splitter</h3>
+    <p>When you need to process records one at a time with full control (for example to stop after the first 10 errors, or to call a lookup between records) use a Looping Process Call (<a href="14-process-call-local-process.html">Topic 14</a>). Design: main process stores the batch in property <code>OriginalBatch</code> (Content Modifier, Expression <code>${in.body}</code>) and sets <code>Index</code> = <code>0</code>; the Looping Process Call runs the local process <code>Validate Next Order</code> while <code>${property.HasMore} = 'true'</code>, with Max. Number of Iterations above your largest batch (for example 1000). The local process is: Groovy PickNextOrder → XML Validator (Prevent Exception) → Groovy CollectResult. After the loop a Content Modifier sets the body to <code>&lt;Results&gt;${property.Results}&lt;/Results&gt;</code> and the same report XSLT runs.</p>
+    <div class="code"><div class="code-head"><span>Groovy · script/PickNextOrder.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.xml.XmlUtil
+// On the Groovy 4 script runtime also add: import groovy.xml.XmlSlurper
+
+def Message processData(Message message) {
+    def batch  = new XmlSlurper().parseText(message.getProperty("OriginalBatch") as String)
+    int index  = Integer.parseInt((message.getProperty("Index") ?: "0").toString())
+    def orders = batch.Order
+    def order  = orders[index]
+    // One order becomes the body, with Order as root, ready for the XML Validator
+    message.setBody(XmlUtil.serialize(order))
+    message.setProperty("CurrentOrderID", order.OrderID.text())
+    message.setProperty("Index", String.valueOf(index + 1))
+    message.setProperty("HasMore", (index + 1 &lt; orders.size()) ? "true" : "false")
+    return message
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · script/CollectResult.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.xml.XmlUtil
+
+def Message processData(Message message) {
+    def result = message.getHeaders().get("SAP_XmlValidationResult")
+    def text   = (result == null) ? "" : result.toString().trim()
+    def status = text ? "INVALID" : "VALID"
+    def order  = (message.getBody(String) ?: "").replaceFirst(/^\s*&lt;\?xml[^&gt;]*\?&gt;/, "").trim()
+    def id     = (message.getProperty("CurrentOrderID") ?: "") as String
+    def entry  = "&lt;Result&gt;&lt;Status&gt;" + status + "&lt;/Status&gt;&lt;OrderID&gt;" + XmlUtil.escapeXml(id) +
+                 "&lt;/OrderID&gt;&lt;Error&gt;" + XmlUtil.escapeXml(text) + "&lt;/Error&gt;" + order + "&lt;/Result&gt;"
+    message.setProperty("Results", ((message.getProperty("Results") ?: "") as String) + entry)
+    // The loop reuses the same exchange: reset the header so the next order starts clean
+    message.setHeader("SAP_XmlValidationResult", "")
+    return message
+}</code></pre></div>
+    <div class="callout warn"><span class="c-title">Trade-offs of the loop</span>(1) The loop reuses one exchange, so a header set in iteration 3 is still there in iteration 4. CollectResult resets the validation header for that reason. (2) PickNextOrder parses the whole batch on every iteration: fine for hundreds of orders, wasteful for tens of thousands, where the streaming Iterating Splitter wins. (3) The <code>Results</code> property grows with every record and lives in memory. (4) On the very first iteration the loop condition is evaluated after the local process ran once, so an empty batch needs a guard (Router before the loop on <code>count(/Orders/Order) = 0</code>). Check the condition semantics of your release in Topic 14.</div>
+
+    <h3>Variation 3: JSON payloads</h3>
+    <p>There is no general JSON Schema validation step in the standard palette at the time of writing (check the palette of your release; SAP adds steps over time). You have three options.</p>
+    <table>
+      <thead><tr><th>Option</th><th>How</th><th>Pros</th><th>Cons</th></tr></thead>
+      <tbody>
+        <tr><td>A. Convert, then validate</td><td>JSON to XML Converter (<a href="10-converters.html">Topic 10</a>), then XML Validator with an XSD for the converted shape</td><td>No code, reuses the XSD, same error handling</td><td>Converter quirks: a one-element array becomes a single element, numbers become text, the XSD describes the converted XML not the JSON contract</td></tr>
+        <tr><td>B. Groovy rule checks</td><td>JsonSlurper plus explicit checks (below)</td><td>Checks JSON types (number vs string), lists every error, no conversion</td><td>Code to maintain; the "schema" lives in a script</td></tr>
+        <tr><td>C. JSON Schema library</td><td>Upload an open-source JSON Schema validator JAR as an iFlow archive resource and call it from Groovy</td><td>Real JSON Schema contract</td><td>You own the dependency, its transitive JARs and compatibility with the CPI runtime; check SAP Help on custom libraries and your security policy first</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>JSON · order JSON sent by a web shop</span></div><pre><code>{
+  "Orders": {
+    "Order": [
+      {
+        "OrderID": "4500000101",
+        "Customer": "500000",
+        "Country": "IN",
+        "Item": [ { "Material": "FG100", "Quantity": 2, "Price": 15000 } ]
+      }
+    ]
+  }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · script/ValidateOrderJson.groovy (option B)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonSlurper
+
+def Message processData(Message message) {
+    def body = message.getBody(String)
+    def errors = []
+    def json = null
+    try {
+        json = new JsonSlurper().parseText(body ?: "")
+    } catch (Exception e) {
+        errors &lt;&lt; "Body is not valid JSON: " + e.getMessage()
+    }
+
+    def allowedCountries = ["IN", "NZ", "US", "DE"]
+    if (json != null) {
+        def orders = (json instanceof Map) ? json.Orders?.Order : null
+        if (!(orders instanceof List) || orders.isEmpty()) {
+            errors &lt;&lt; "Orders.Order must be a non-empty array"
+        } else {
+            orders.eachWithIndex { o, i -&gt;
+                def p = "Orders.Order[" + i + "]"
+                if (!(o instanceof Map)) { errors &lt;&lt; p + " must be an object"; return }
+                def id = o.OrderID?.toString() ?: ""
+                if (!(id ==~ /45\d{8}/)) errors &lt;&lt; p + ".OrderID '" + id + "' must be 45 followed by 8 digits"
+                def cust = o.Customer?.toString() ?: ""
+                if (!(cust ==~ /\d{6}/)) errors &lt;&lt; p + ".Customer is missing or not 6 digits"
+                if (!allowedCountries.contains(o.Country)) errors &lt;&lt; p + ".Country '" + o.Country + "' not in " + allowedCountries
+                def items = o.Item
+                if (!(items instanceof List) || items.isEmpty()) {
+                    errors &lt;&lt; p + ".Item must be a non-empty array"
+                } else {
+                    items.eachWithIndex { it2, j -&gt;
+                        def q = p + ".Item[" + j + "]"
+                        if (!(it2 instanceof Map)) { errors &lt;&lt; q + " must be an object"; return }
+                        if (!(it2.Quantity instanceof Integer || it2.Quantity instanceof Long) || it2.Quantity &lt; 1)
+                            errors &lt;&lt; q + ".Quantity must be a whole number of at least 1"
+                        if (!(it2.Price instanceof Number) || it2.Price &lt;= 0)
+                            errors &lt;&lt; q + ".Price must be a number greater than 0"
+                    }
+                }
+            }
+        }
+    }
+    message.setProperty("JsonValid", errors.isEmpty() ? "true" : "false")
+    message.setProperty("JsonValidationErrors", errors.join(" | "))
+    return message
+}</code></pre></div>
+    <p>Tested results: the JSON above gives <code>JsonValid=true</code>. The body <code>{"Orders":{"Order":[{"OrderID":"4500000199X","Country":"FR","Item":[{"Material":"FG100","Quantity":0,"Price":"abc"}]}, 5]}}</code> gives <code>JsonValid=false</code> with six messages joined by <code>|</code>: bad OrderID, missing Customer, country FR, quantity, price as a string, and the second array element not being an object. A Router on <code>${property.JsonValid} = 'false'</code> then sends the caller a 400 with <code>${property.JsonValidationErrors}</code>.</p>
+
+    <h3>Variation 4: EDI validation</h3>
+    <p>For B2B messages in EDIFACT or ANSI X12, the <strong>EDI Validator</strong> step (palette Validator group) checks interchanges against the EDI standard and message type, and can produce functional acknowledgements (CONTRL, 997) depending on configuration. It is used together with the B2B capabilities (Trading Partner Management, Integration Advisor type systems) and requires an edition that includes them. Its settings, supported versions and the headers it sets are release-specific; follow SAP Help "Define EDI Validator" rather than guessing. The architectural idea is the same as this page: validate at the edge, acknowledge or reject explicitly.</p>
+
+    <h3>Variation 5: validate your own output</h3>
+    <p>Place an XML Validator after a message mapping and before a strict receiver (bank file, customs authority). If the mapping produces something the receiver's XSD rejects, you learn it in CPI, with the payload in trace, not in a rejection letter a week later. Use the receiver's official XSD unchanged, so the check is truly the receiver's contract.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>XYZ Retail Ltd. (customer <code>500000</code>) and other distributors upload their daily orders to ABC as one XML batch. Requirements from the sales operations manager:</p>
+    <ul>
+      <li>Never lose a good order because of a bad one in the same file.</li>
+      <li>Tell the distributor, in the same HTTP response, which orders were rejected and why.</li>
+      <li>Keep rejected orders for 30 days so support can fix and resend them.</li>
+      <li>Send a daily summary to <code>integration-support@abc-manufacturing.example.com</code> only when something was rejected.</li>
+      <li>Business rules beyond the XSD: IN orders must be in INR; orders above INR 1,000,000 need approval (flagged, not rejected).</li>
+    </ul>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant D as Distributor
+  participant C as CPI batch iFlow
+  participant P as ProcessDirect order iFlow
+  participant S as Data Store REJECTED
+  participant M as Mail via ABC_GMAIL_SMTP
+  D->>C: POST /abc/validate/orders/batch
+  C->>C: Split, XSD check, XSLT rules per order
+  C->>P: Valid orders, one call per order
+  P-->>C: Accepted
+  C->>S: Write rejected order, entry ID OrderID
+  C->>M: Summary mail if rejected count above 0
+  C-->>D: 200 with ValidationReport
+</pre>
+      <div class="diagram-caption">Figure 23.4: Production design. Valid orders go to the existing order-processing iFlow over ProcessDirect; rejected ones are parked in a Data Store (Topic 24).</div>
+    </div>
+
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Strict or per record</td><td>Per record (Iterating Splitter, Prevent Exception)</td><td>"Never lose a good order because of a bad one"</td></tr>
+        <tr><td>Batch-level check first</td><td>Well-formedness and a size guard (reject files over an agreed size before splitting)</td><td>Protects the tenant from huge or broken files</td></tr>
+        <tr><td>Business rules</td><td>XSLT rule step per order after the XSD check</td><td>Readable rules, testable with Saxon-HE</td></tr>
+        <tr><td>Where valid orders go</td><td>ProcessDirect to <code>ABC_CPI_to_S4_SalesOrder</code></td><td>Reuse; one owner for S/4HANA posting logic</td></tr>
+        <tr><td>Where rejected orders go</td><td>Data Store <code>ABC_DS_REJECTED_ORDERS</code>, Global visibility, expiration 30 days, entry ID = OrderID</td><td>Support can inspect and download them; resend tool reads by ID (Topic 24)</td></tr>
+        <tr><td>Response</td><td>Always 200 with the report, 400 only when the file itself is unusable</td><td>Partial success is a success at transport level; agreed with distributors</td></tr>
+        <tr><td>Monitoring</td><td>Custom header properties <code>BatchID</code>, <code>RejectedCount</code> on the MPL</td><td>Ops can search by batch in Monitor (Topic 8)</td></tr>
+        <tr><td>Schema versioning</td><td><code>ABC_Orders_v2.xsd</code> in Git, change log in the package description</td><td>Every contract change is visible and reversible</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build summary</h3>
+    <ol class="steps">
+      <li><strong>Start from Part B</strong> Copy <code>ABC_Partner_to_CPI_OrderBatchValidation</code> to <code>ABC_Distributor_to_CPI_OrderBatch</code>.</li>
+      <li><strong>Add the rule XSLT</strong> After <code>Set Validation Status</code>, add a Router: valid records go to an XSLT Mapping running a single-order version of <code>ABC_Order_DQ_Rules.xsl</code>, then a Groovy line that turns <code>status="ERROR"</code> into <code>ValidationStatus=INVALID</code>.</li>
+      <li><strong>Forward valid orders</strong> Router on <code>${property.ValidationStatus} = 'VALID'</code> → Request Reply with ProcessDirect receiver address <code>/abc/order/process</code>.</li>
+      <li><strong>Park invalid orders</strong> Other route → Data Store Write <code>ABC_DS_REJECTED_ORDERS</code>, entry ID <code>${property.OrderID}</code>, overwrite selected (a corrected resend that fails again replaces the old entry).</li>
+      <li><strong>Wrap and Gather</strong> As in Part B; then the report XSLT.</li>
+      <li><strong>Summary mail</strong> After the report: Router on <code>number(/ValidationReport/Invalid) &gt; 0</code> → Send step with the Mail receiver (credential <code>ABC_GMAIL_SMTP</code>), body = report.</li>
+      <li><strong>Exception Subprocess</strong> For technical failures: 400 if the body is not XML, 500 with MPL ID otherwise, and an alert mail.</li>
+    </ol>
+
+    <h3>Test data in, result out</h3>
+    <table>
+      <thead><tr><th>Input</th><th>Outcome</th></tr></thead>
+      <tbody>
+        <tr><td><code>orders-batch.xml</code> (4 orders)</td><td>2 posted via ProcessDirect, 2 entries in <code>ABC_DS_REJECTED_ORDERS</code> (4500000105, 4500000107), 1 summary mail, response report with Invalid = 2</td></tr>
+        <tr><td><code>orders-dq.xml</code></td><td>4500000108 rejected by rules R1 and R3 (XSD-valid but business-invalid), 4500000109 posted</td></tr>
+        <tr><td>Clean batch of 10 orders 4500000101 to 4500000110</td><td>10 posted, no Data Store entries, no mail, Invalid = 0</td></tr>
+      </tbody>
+    </table>
+
+    <h3>How it is monitored in production</h3>
+    <ul>
+      <li><strong>Monitor Message Processing</strong> filtered on the iFlow and custom header <code>BatchID</code>: one MPL per batch, status Completed in normal operation.</li>
+      <li><strong>Manage Stores → Data Stores</strong> <code>ABC_DS_REJECTED_ORDERS</code>: the support backlog. Entries older than a few days mean nobody is fixing rejections.</li>
+      <li><strong>Quality KPI</strong>: weekly count of rejected orders per distributor and per rule, shared with the sales owner. The XSD is a business contract, so the business must see where it breaks.</li>
+      <li><strong>Alert</strong> only on Failed (technical), never on rejected records, to keep the on-call mailbox meaningful.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>How to test</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Method</td><td>POST</td></tr>
+        <tr><td>URL pattern</td><td><code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/validate/orders</code> and <code>.../orders/batch</code> (exact host in Manage Integration Content)</td></tr>
+        <tr><td>Headers</td><td><code>Content-Type: application/xml</code>, <code>Authorization: Bearer &lt;token&gt;</code></td></tr>
+        <tr><td>Auth</td><td>OAuth2 client credentials from the <code>abc-iflow-client</code> service key (or basic auth with clientid and clientsecret, Topic 7)</td></tr>
+        <tr><td>Body</td><td>Postman/Bruno: Body → raw → XML, or binary file; curl: <code>--data-binary @file.xml</code> (keeps line breaks, unlike <code>-d</code>)</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Test the schema before the iFlow</span>Build a small folder of test files: one valid file per optional-field combination and one invalid file per rule. Run all of them through xmllint (or the Groovy validator) in a loop. If the local results match your expectation table, CPI will agree on valid vs invalid; only the wording differs.</div>
+
+    <div class="code"><div class="code-head"><span>Bash · run all negative tests against the strict iFlow</span></div><pre><code>for f in orders-invalid.xml o7.xml o8.xml o9.xml dup.xml; do
+  code=$(curl -s -o "resp-$f" -w "%{http_code}" -X POST "$ENDPOINT" \
+    -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" \
+    --data-binary @"$f")
+  echo "$f -&gt; HTTP $code"
+done</code></pre></div>
+
+    <h3>What to check in Monitor</h3>
+    <ul>
+      <li><strong>Message status</strong>: Part A valid = Completed. Part A invalid = depends on the end event in the Exception Subprocess (End Message usually leaves the reply as you built it; Error End marks it Failed). Part B = Completed, even with rejected records.</li>
+      <li><strong>Error details</strong> (Part A without Exception Subprocess): the MPL shows the validator exception text with the cvc- message.</li>
+      <li><strong>Step list</strong>: in Part B the splitter shows each split; with Trace you can open each one and see the header set by the validator.</li>
+      <li><strong>Trace payloads</strong>: before and after the validator the body is identical. If you see a change, you are looking at the wrong step.</li>
+      <li><strong>Resources</strong>: confirm the deployed iFlow contains the XSD version you expect (download the iFlow and open <code>src/main/resources/xsd</code>).</li>
+    </ul>
+
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>T1 Valid single file</td><td><code>orders-valid.xml</code></td><td>200, Status ACCEPTED</td><td>curl output; MPL Completed</td></tr>
+        <tr><td>T2 Unknown country</td><td><code>orders-invalid.xml</code></td><td>400, reason cvc-enumeration-valid with XX</td><td>Response body; MPL step list shows Exception Subprocess</td></tr>
+        <tr><td>T3 Missing Customer</td><td><code>o7.xml</code> (Order root)</td><td>400, cvc-complex-type.2.4.a expecting Customer</td><td>Response body. Note: Part A accepts an Order root too, because Order is global</td></tr>
+        <tr><td>T4 Price not a number</td><td><code>o8.xml</code> with <code>&lt;Price&gt;abc&lt;/Price&gt;</code></td><td>400, cvc-datatype-valid.1.2.1</td><td>Response body</td></tr>
+        <tr><td>T5 Duplicate OrderID in batch</td><td><code>dup.xml</code></td><td>400, cvc-identity-constraint.4.1</td><td>Response body</td></tr>
+        <tr><td>T6 Wrong order ID length</td><td><code>o9.xml</code> with 9 digits</td><td>400, cvc-pattern-valid</td><td>Response body</td></tr>
+        <tr><td>T7 Batch, mixed</td><td><code>orders-batch.xml</code> to Part B</td><td>200, Total 4, Valid 2, Invalid 2</td><td>Report XML; MPL Completed</td></tr>
+        <tr><td>T8 Batch, all valid</td><td><code>orders-valid.xml</code> to Part B</td><td>200, Invalid 0, RejectedOrders empty</td><td>Report XML</td></tr>
+        <tr><td>T9 Not XML</td><td><code>hello</code></td><td>Part A: 400 with a parse error reason. Part B: technical failure until you add an Exception Subprocess</td><td>Response; MPL Failed for Part B</td></tr>
+        <tr><td>T10 Namespace added by partner</td><td><code>orders-valid.xml</code> with <code>xmlns="http://abc-manufacturing.example.com/orders"</code> on Orders</td><td>400, root element declaration not found</td><td>Shows why namespace changes are contract changes</td></tr>
+      </tbody>
+    </table>
+    <p>The test files <code>o7.xml</code>, <code>o8.xml</code>, <code>o9.xml</code> and <code>dup.xml</code> are small variants of the samples: copy <code>orders-valid.xml</code> and change one thing each time, exactly as described in the Input column. One change per file keeps each test meaningful.</p>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h3>Problem 1: every message fails, even the "valid" one</h3>
+    <table><thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Validator error saying the declaration of the root element cannot be found</td><td>MPL error details or your 400 reason</td><td>Namespace mismatch: payload has a default namespace, XSD has none (or a different <code>targetNamespace</code>)</td><td>Align the XSD <code>targetNamespace</code> with the payload, or agree with the partner to send without namespace; re-upload XSD and redeploy</td><td>Validate a real partner sample with xmllint before go-live</td></tr></tbody></table>
+
+    <h3>Problem 2: "element not expected" although the element exists</h3>
+    <table><thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td><code>cvc-complex-type.2.4.a: Invalid content was found starting with element 'Country'</code></td><td>Reason text</td><td>xs:sequence order differs (Country before Customer), or the element before it is missing</td><td>Read the "One of '{...}' is expected" part: it names what was expected at that position</td><td>Share an example file with the XSD; generate samples from the schema in your editor</td></tr></tbody></table>
+
+    <h3>Problem 3: invalid orders reach S/4HANA anyway</h3>
+    <table><thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Orders with country XX are posted; MPL Completed</td><td>S/4HANA errors or wrong data</td><td>Prevent Exception on Failure selected, but nothing checks the result header</td><td>Add the status script and a Router after the validator, or clear the checkbox</td><td>Code review rule: "Prevent Exception" always has a consumer in the next steps</td></tr></tbody></table>
+
+    <h3>Problem 4: all split records fail validation</h3>
+    <table><thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Every record INVALID with a "cannot find the declaration of element 'Order'" style message</td><td>Report or trace</td><td><code>Order</code> is declared only locally in the XSD, so it cannot be a root; or the General Splitter wrapped each record in the original root</td><td>Declare Order as a global element and reference it (<code>ref="Order"</code>); use the Iterating Splitter, or validate against the envelope</td><td>Design batch XSDs with a global record element from the start</td></tr></tbody></table>
+
+    <h3>Problem 5: deployment or first message fails after uploading a new XSD</h3>
+    <table><thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Deployment error or a schema compilation error at runtime</td><td>Manage Integration Content or MPL</td><td>Invalid XSD (typo in a type name, unresolved <code>xs:include</code>, XSD 1.1 construct such as <code>xs:assert</code>)</td><td>Compile the schema locally (xmllint or Groovy validator report schema errors first), upload all included files</td><td>XSD changes go through Git and a local validation script</td></tr></tbody></table>
+
+    <h3>Problem 6: the 400 reply is not well-formed XML</h3>
+    <table><thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Client cannot parse the rejection body</td><td>Client logs</td><td>Error text contains quotes, <code>&lt;</code> or <code>&amp;</code> and was inserted without CDATA or escaping</td><td>Wrap <code>${exception.message}</code> in CDATA (Part A step 13) or escape in Groovy with <code>XmlUtil.escapeXml</code></td><td>Include a T9-style test (non-XML body) whose error text contains special characters</td></tr></tbody></table>
+
+    <h3>Problem 7: valid decimal rejected</h3>
+    <table><thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td><code>cvc-datatype-valid.1.2.1: '1,5' is not a valid value for 'decimal'</code></td><td>Reason text</td><td>Partner sends a locale-formatted number (comma decimal, thousands separator)</td><td>Agree the XML lexical format (dot decimal, no grouping) or normalise in a pre-step with documented rules</td><td>State number and date formats explicitly in the interface specification</td></tr></tbody></table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  S["Validation problem"] --> Q1{"Does every message fail?"}
+  Q1 -->|"yes"| N["Check namespace and root element"]
+  Q1 -->|"no"| Q2{"Do bad messages pass?"}
+  Q2 -->|"yes"| P["Prevent Exception without a check: add Router or script"]
+  Q2 -->|"no"| Q3{"Only split records fail?"}
+  Q3 -->|"yes"| G["Make Order a global element, use Iterating Splitter"]
+  Q3 -->|"no"| Q4{"Message names a cvc code?"}
+  Q4 -->|"yes"| D["Decode with Chapter 5.2 and validate locally with xmllint"]
+  Q4 -->|"no"| X["Schema or parse problem: compile XSD locally, check body is XML"]
+</pre>
+      <div class="diagram-caption">Figure 23.5: Troubleshooting decision tree for validation issues.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>The XSD is a business contract, not a technical file.</strong> Adding a country to the enumeration is a business decision (can ABC actually ship to France?). Put the XSD under change control with an owner on the business side.</li>
+      <li><strong>Strict vs tolerant.</strong> A strict XSD on a field you do not use (for example a partner's internal comment) rejects orders for no business reason. Validate what you consume; allow the rest with optional elements or <code>xs:any processContents="lax"</code> in extension areas.</li>
+      <li><strong>Postel's law has limits.</strong> "Be liberal in what you accept" sounds friendly, but every tolerated deviation becomes a de-facto contract you must support forever. Agree the tolerance explicitly.</li>
+      <li><strong>Validation cost.</strong> Validation is a streaming parse, cheap compared with a mapping. The cost explodes when you validate the same large payload several times, or convert JSON to XML only to validate. Validate once, at the edge.</li>
+      <li><strong>Large files.</strong> For multi-megabyte batches, validate per record after a streaming Iterating Splitter, and keep the per-record result small (do not carry the whole order into Gather if you only need the ID and the reason).</li>
+      <li><strong>Error text exposure.</strong> Returning cvc- messages to external partners is usually fine; returning stack traces or internal hostnames is not. Build the reason text deliberately.</li>
+      <li><strong>Enumerations go stale.</strong> Country lists, plant codes and units change. When the list changes often, validate the shape in XSD (two letters) and the value against a Value Mapping (<a href="17-mapping-functions-value-mapping.html">Topic 17</a>) that the business can maintain without a transport.</li>
+      <li><strong>Version the schema in the file name.</strong> <code>ABC_Orders_v2.xsd</code>, never "ABC_Orders_new.xsd". Two versions may run in parallel during a partner migration (route on a version header to two validators).</li>
+    </ul>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Validate right after the sender adapter</td><td>Validate after an expensive lookup or mapping</td></tr>
+        <tr><td>Declare record elements globally in batch XSDs</td><td>Nest everything as anonymous local elements</td></tr>
+        <tr><td>Pair Prevent Exception with an explicit check</td><td>Select Prevent Exception "to make errors go away"</td></tr>
+        <tr><td>Return 400 with a readable reason for client errors</td><td>Let the caller receive a generic 500 for a bad payload</td></tr>
+        <tr><td>Keep XSDs in Git with local test files</td><td>Edit the XSD only inside the iFlow editor</td></tr>
+        <tr><td>Put cross-field rules in XSLT or Groovy, tested with Saxon/Groovy locally</td><td>Rely on XSD 1.1 assertions in CPI</td></tr>
+        <tr><td>Park rejected records with a reason and an owner</td><td>Drop invalid records silently</td></tr>
+        <tr><td>Alert on technical failures only</td><td>Alert on every rejected record</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story: the enumeration that stopped exports</span>A manufacturer added validation with a strict country enumeration. Six months later sales signed a customer in a new country, S/4HANA was configured, the first order arrived... and CPI rejected it. Nobody in sales knew an XSD existed. The fix took a transport through three tenants during a customer escalation. Lesson: business-maintained lists belong in a Value Mapping or a lookup, and the XSD owner must be a named person in the business.</div>
+    <div class="callout warn"><span class="c-title">War story: Prevent Exception, prevented nothing</span>A developer selected Prevent Exception on Failure during testing "to see the rest of the flow" and forgot to clear it. For three weeks invalid partner files were mapped and posted with empty fields. The MPL showed Completed for all of them. Lesson: treat the checkbox like an <code>if</code> without an <code>else</code>, and add a negative test (invalid payload must not reach the receiver) to the go-live checklist.</div>
+    <div class="callout warn"><span class="c-title">War story: one bad order, 4,000 good ones lost</span>A nightly batch of 4,000 orders was validated as a whole. One order had a three-decimal price; the whole file was rejected, the distributor's job did not retry, and the orders arrived a day late. Switching to per-record validation with a rejection report fixed it. Lesson: decide all-or-nothing vs per record with the business, explicitly, before you build.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What does the XML Validator step do?</summary><div class="answer"><p>It checks the current body against an XSD stored as an iFlow resource. A valid body passes unchanged. An invalid body raises an exception, or, with Prevent Exception on Failure, the result is written to a header and processing continues.</p></div></details>
+    <details class="qa"><summary>Q2. Difference between well-formed and valid XML?</summary><div class="answer"><p>Well-formed means syntactically correct XML (one root, tags closed and nested, characters escaped). Valid means well-formed and conforming to a schema. Every valid document is well-formed; not every well-formed document is valid.</p></div></details>
+    <details class="qa"><summary>Q3. How do you make an element optional and repeatable in an XSD?</summary><div class="answer"><p><code>minOccurs="0"</code> for optional, <code>maxOccurs="unbounded"</code> (or a number) for repeatable. Both default to 1.</p></div></details>
+    <details class="qa"><summary>Q4. How do you restrict Country to IN, NZ, US and DE?</summary><div class="answer"><p>A simple type with <code>xs:restriction base="xs:string"</code> and four <code>xs:enumeration</code> facets, then use that type for the Country element.</p></div></details>
+    <details class="qa"><summary>Q5. Where do you see why validation failed?</summary><div class="answer"><p>In the MPL error details (default mode), in <code>${exception.message}</code> inside an Exception Subprocess, or in the validation result header (SAP documents <code>SAP_XmlValidationResult</code>) when Prevent Exception on Failure is selected. Trace shows the payload that was checked.</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. A partner wants a 400 with a reason instead of a 500. How?</summary><div class="answer"><p>Add an Exception Subprocess with a Content Modifier that sets <code>CamelHttpResponseCode</code> to 400, <code>Content-Type</code>, and a body containing <code>${exception.message}</code> in CDATA plus the MPL ID; end with an End Message event so the body is returned.</p></div></details>
+    <details class="qa"><summary>Q7. A batch of 500 orders contains 3 bad ones. Business wants the 497 processed. Design?</summary><div class="answer"><p>Iterating Splitter on the record, XML Validator with Prevent Exception on Failure, a script or Router that reads the result header, valid records forwarded, invalid records parked (Data Store or JMS) with reason, Gather of small result elements, and a report back to the sender. Record element must be global in the XSD.</p></div></details>
+    <details class="qa"><summary>Q8. The partner sends JSON. How do you validate it?</summary><div class="answer"><p>No general JSON Schema step in the standard palette (check your release). Options: convert JSON to XML and validate with an XSD (mind array and number quirks), write Groovy checks with JsonSlurper, or use a JSON Schema library uploaded as an archive resource if your governance allows custom JARs.</p></div></details>
+    <details class="qa"><summary>Q9. Orders for India must be in INR. Can XSD enforce it?</summary><div class="answer"><p>Not in XSD 1.0, which validates fields independently. XSD 1.1 assertions could, but you should not rely on them in CPI. Implement it as a data quality rule in XSLT or Groovy after the XSD check, and test locally with Saxon-HE or Groovy.</p></div></details>
+    <details class="qa"><summary>Q10. A new distributor uses a namespace. What changes?</summary><div class="answer"><p>A schema with a matching <code>targetNamespace</code> and <code>elementFormDefault="qualified"</code>, type references with the prefix, and namespace mapping in Runtime Configuration for all XPaths (splitter, Content Modifier, Router). Probably a separate iFlow version or a version-based route if both formats must coexist.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. All messages fail with "cannot find the declaration of element Orders". Cause?</summary><div class="answer"><p>Namespace mismatch between payload and XSD (or a wrong XSD uploaded). Compare the payload's <code>xmlns</code> with the schema's <code>targetNamespace</code>.</p></div></details>
+    <details class="qa"><summary>Q12. Monitor shows only one validation error, the partner says there are more. Why?</summary><div class="answer"><p>The Java validator stops at the first error in CPI's default behaviour. Run xmllint or a Java validator with a collecting ErrorHandler locally to list all errors and send the full list to the partner.</p></div></details>
+    <details class="qa"><summary>Q13. Invalid data reached the receiver though a validator is in the flow. What do you check?</summary><div class="answer"><p>Whether Prevent Exception on Failure is selected without a subsequent check; whether the validator is on every route (a Router may bypass it); whether the right XSD version is deployed; whether the rule is in the XSD at all (business rule vs schema rule).</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. Where should validation live: in CPI, in the sender, or in S/4HANA?</summary><div class="answer"><p>Layered. The sender should validate before sending (shift left). CPI validates the contract at the integration boundary because it serves many senders and must protect receivers. S/4HANA validates business semantics it alone knows (credit limit, material status). Avoid duplicating S/4HANA logic in CPI; validate structure, formats and agreed static rules.</p></div></details>
+    <details class="qa"><summary>Q15. How do you manage XSD changes across dev, QA and prod?</summary><div class="answer"><p>XSD in Git with versioned file names and test files, local validation in a pipeline, upload into the iFlow in dev, transport via cTMS or Content Agent (<a href="38-ctms-transport.html">Topic 38</a>), and a regression test set run against QA. Contract changes are agreed with partners and dated.</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw an inbound order interface for 30 distributors with different quality levels.</summary><div class="answer"><p>HTTPS or SFTP entry per distributor (or one endpoint with partner ID), a batch guard (size, well-formedness), Iterating Splitter, XSD validation per record with Prevent Exception, business rules XSLT, Router: valid to a ProcessDirect order-processing iFlow (decoupled with JMS if S/4HANA is slow), invalid to a Data Store with partner ID and reason, Gather of small results, report to the partner, daily quality KPI per partner, alerts only on technical failures, and a resend iFlow that reads parked records by ID.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">S-P-E-E-D</div>
+      <p><strong>Memory trick:</strong> <strong>S</strong>chema first (write and test it locally), <strong>P</strong>lace the validator at the edge, <strong>E</strong>xception or <strong>E</strong>rror branch (choose deliberately), <strong>D</strong>ecode the cvc- message.</p>
+      <p><strong>One-line trick:</strong> "Prevent Exception is an <em>if</em>: no <em>if</em> without a check after it."</p>
+      <p><strong>Real-life analogy:</strong> goods receipt quality inspection: the spec sheet (XSD), the inspector (validator), blocked stock with a tag (parked record and reason).</p>
+      <div class="flow-line"><span>Receive</span><i>→</i><span>Validate</span><i>→</i><span>Valid: process</span><i>→</i><span>Invalid: 400 or park</span><i>→</i><span>Report</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Artifact / setting</th><th>Remember</th></tr></thead>
+      <tbody>
+        <tr><td>XML Validator</td><td>Palette Validator group; XML Schema + Prevent Exception on Failure</td></tr>
+        <tr><td>Result header</td><td><code>SAP_XmlValidationResult</code> (verify in your release)</td></tr>
+        <tr><td>Exception text</td><td><code>${exception.message}</code> in the Exception Subprocess</td></tr>
+        <tr><td>400 reply</td><td><code>CamelHttpResponseCode</code> = 400 plus CDATA reason</td></tr>
+        <tr><td>Facets</td><td>pattern, enumeration, min/maxLength, min/maxInclusive, fractionDigits</td></tr>
+        <tr><td>Occurrence</td><td>minOccurs/maxOccurs default 1</td></tr>
+        <tr><td>Per record</td><td>Global record element + Iterating Splitter + Gather</td></tr>
+        <tr><td>Local tools</td><td>xmllint (all errors), Java/Groovy (CPI wording), Saxon-HE (XSLT rules, not XSD)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>XML Validator &amp; Data Quality: 3-minute revision</span><span>Topic 23</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Check the body against an XSD; valid passes unchanged, invalid raises an exception or sets a result header</td></tr>
+          <tr><td>Why it exists</td><td>Reject bad data at the edge with a clear reason instead of failing deep in receivers</td></tr>
+          <tr><td>Key settings</td><td>XML Schema (iFlow resource), Prevent Exception on Failure</td></tr>
+          <tr><td>Expressions/code to remember</td><td><code>${exception.message}</code>, <code>${header.SAP_XmlValidationResult}</code>, <code>CamelHttpResponseCode</code>, <code>xs:pattern</code>, <code>xs:enumeration</code>, <code>minOccurs="0"</code></td></tr>
+          <tr><td>Typical errors</td><td>Namespace mismatch, sequence order, record element not global, Prevent Exception without check</td></tr>
+          <tr><td>Performance tip</td><td>Validate once, early; per record after a streaming Iterating Splitter for big batches; keep gathered results small</td></tr>
+          <tr><td>Security tip</td><td>Validation is input sanitising: it blocks malformed and oversized structures; do not leak internals in error replies</td></tr>
+          <tr><td>Interview one-liner</td><td>"XSD for structure and format, XSLT or Groovy for cross-field rules, S/4HANA for business semantics."</td></tr>
+          <tr><td>Memory trick</td><td>S-P-E-E-D: Schema, Place, Exception or Error branch, Decode</td></tr>
+          <tr><td>Senior tip</td><td>The XSD is a business contract with an owner; volatile code lists belong in Value Mapping, not enumerations</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. Why must Order be a global element for per-record validation?</summary><div class="answer"><p>Only global elements can be the root of a validated document. A split record has Order as its root, so without a global declaration the validator cannot find its rules.</p></div></details>
+    <details class="qa"><summary>2. What is the MPL status of Part B when two of four orders are invalid, and why?</summary><div class="answer"><p>Completed: Prevent Exception on Failure turns invalid records into data the flow handles, not into exceptions.</p></div></details>
+    <details class="qa"><summary>3. Which facet rejects a quantity of 0 in ABC_Orders.xsd?</summary><div class="answer"><p>The base type <code>xs:positiveInteger</code> (minimum 1), reported as cvc-minInclusive-valid with minInclusive 1.</p></div></details>
+    <details class="qa"><summary>4. Why is Saxon-HE not used for XSD validation in this topic?</summary><div class="answer"><p>Schema validation is a Saxon-EE (commercial) feature. Saxon-HE runs XSLT and XPath; xmllint or the Java validator handle XSD.</p></div></details>
+    <details class="qa"><summary>5. Why does the strict iFlow only report the country error in orders-invalid.xml, not the quantity?</summary><div class="answer"><p>The validator in CPI fails on the first error found. The quantity error appears after the country is fixed. xmllint shows both at once.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Mini-project: production-ready batch validation</span>
+      <p><strong>Goal:</strong> turn Part B into an interface you could hand to operations.</p>
+      <p><strong>Input file:</strong> <code>orders-batch.xml</code> plus your own file of 10 orders (4500000101 to 4500000110) with 3 deliberate errors of different kinds.</p>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>Exception Subprocess returning 400 with reason for non-XML bodies, 500 with MPL ID for anything else.</li>
+        <li>Business rule check (R1 IN requires INR) for XSD-valid records, reported like XSD errors.</li>
+        <li>Invalid records written to Data Store <code>ABC_DS_REJECTED_ORDERS</code> with entry ID = OrderID (Topic 24).</li>
+        <li>Custom header properties <code>BatchID</code> and <code>RejectedCount</code> on the MPL.</li>
+        <li>A local test script that runs every test file through xmllint and through the iFlow with curl.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> T1 to T10 of Chapter 7 behave as expected; rejected records are visible in Manage Stores; the MPL is searchable by BatchID; no record is lost or duplicated.</p>
+      <p><strong>Stretch goal:</strong> support a namespaced v2 format in parallel, selected by a header <code>X-Format-Version</code>.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer"><p>HTTPS → CM Set Batch Context → Iterating Splitter <code>/Orders/Order</code> → CM OrderID → XML Validator (prevent) → Groovy SetValidationStatus → Router: VALID → XSLT rules single order → Groovy maps ERROR to INVALID; INVALID → Data Store Write <code>ABC_DS_REJECTED_ORDERS</code> (entry ID <code>${property.OrderID}</code>, overwrite) → both routes → CM Wrap Result → Gather Combine at XPath <code>//Result</code> to <code>/Results</code> → XSLT report → Groovy counts Invalid and calls <code>messageLogFactory.getMessageLog(message).addCustomHeaderProperty("RejectedCount", n)</code> → CM response headers. Exception Subprocess: Groovy or Router decides 400 vs 500 by checking whether the exception text indicates a parse error. Stretch: Router on <code>${header.X-Format-Version}</code> (add it to Allowed Header(s)) to two validators with v1 and v2 schemas and namespace mapping for v2 XPaths.</p></div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

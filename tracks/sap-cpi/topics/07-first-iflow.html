@@ -1,0 +1,1001 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your First iFlow End to End · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="07-first-iflow.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 7 · Phase 1 · Foundations</div>
+    <h1>Your First iFlow End to End</h1>
+    <p>Build an integration package and an integration flow, expose it with the HTTPS sender adapter, shape the reply with a Content Modifier and Camel Simple, deploy it, and call it from Postman, Bruno and curl using OAuth client credentials and basic authentication.</p>
+    <div class="hero-chips"><span>Integration Package</span><span>HTTPS sender</span><span>CSRF Protected</span><span>ESBMessaging.send</span><span>Content Modifier</span><span>${property.OrderID}</span><span>Service key</span><span>OAuth client credentials</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>Until now you have looked at the landscape, the tenant and the Camel message model. In this topic you build something that actually runs. An <strong>integration flow</strong> (everyone says <strong>iFlow</strong>) is a graphical model of what should happen to a message: where it comes from, which steps change it, and where it goes. When you press <strong>Deploy</strong>, Cloud Integration turns that model into a running program on the tenant's runtime. From that moment, any client that knows the URL and has valid credentials can send a message to it.</p>
+    <p>Your first iFlow is deliberately small: it receives an order XML over HTTPS, reads the order number, adds a timestamp, and sends back an acknowledgement XML. That sounds trivial, but it exercises every piece you will use for the next 33 topics: packages, the editor, a sender adapter, a processing step, Camel Simple expressions, deployment, endpoint discovery, authentication with a service key, and monitoring.</p>
+
+    <h3>Why this matters</h3>
+    <div class="card-grid">
+      <div class="card"><h4>The "hello world" that is not a toy</h4><p>Real projects start with exactly this: a quick endpoint that partners can call to prove connectivity and credentials work before the real mapping exists.</p></div>
+      <div class="card"><h4>Authentication is the real lesson</h4><p>Most beginners lose hours on 401 and 403 errors, not on the iFlow. Understanding service instances, service keys and tokens solves that once and for all.</p></div>
+      <div class="card"><h4>Design time vs runtime</h4><p>You learn that the URL you work in (design) is different from the URL partners call (runtime), and that nothing runs until it is deployed.</p></div>
+      <div class="card"><h4>A pattern you will reuse</h4><p>HTTPS in, Content Modifier, reply out is the skeleton of every synchronous API you will build later.</p></div>
+    </div>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Think of the iFlow as a new reception desk in ABC Manufacturing's office. The <strong>package</strong> is the building wing, the <strong>iFlow</strong> is the desk, the <strong>HTTPS sender adapter</strong> is the front door with a security guard (it checks your badge, which is the OAuth token or client ID and secret), the <strong>Content Modifier</strong> is the receptionist who stamps your letter with a date and writes a receipt, and the <strong>reply</strong> is the receipt you take home. <strong>Deploy</strong> is opening the desk for business. Until then, the door is locked even though the furniture is there.</div>
+
+    <h3>Where the pieces sit</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  C["Client: Postman, Bruno or curl"] -->|"1 get token"| T["XSUAA token service"]
+  T -->|"2 access token"| C
+  C -->|"3 POST order XML with Bearer token"| H["HTTPS sender adapter"]
+  subgraph TEN["Cloud Integration runtime"]
+    H --> S["Start Message"]
+    S --> CM["Content Modifier: build acknowledgement"]
+    CM --> E["End Message"]
+  end
+  E -->|"4 HTTP 200 with ack XML"| C
+</pre>
+      <div class="diagram-caption">Figure: The client first gets a token from the BTP authorization service (XSUAA), then calls the runtime endpoint. The iFlow builds the reply, which is returned synchronously on the same HTTP connection.</div>
+    </div>
+
+    <h3>Terminology you will meet in this topic</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Integration package</td><td>A folder that groups related integration artifacts (iFlows, value mappings, script collections). It is also the unit you transport and version. Example: <code>ABC_Order_Integration</code>.</td></tr>
+        <tr><td>Integration flow (iFlow)</td><td>The design-time model of one integration. Stored in the package, edited in the graphical editor, deployed to run.</td></tr>
+        <tr><td>Artifact</td><td>Any object inside a package (iFlow, message mapping, value mapping, script collection, and so on).</td></tr>
+        <tr><td>Sender participant</td><td>The box on the left of the editor that represents the system calling your iFlow. It is only a label; the real technical work is done by the adapter on the arrow.</td></tr>
+        <tr><td>Receiver participant</td><td>The box on the right representing a target system. Your first iFlow has no receiver: it replies directly to the sender.</td></tr>
+        <tr><td>Integration Process</td><td>The main pool (rectangle) inside the iFlow where the processing steps live, between a Start event and an End event.</td></tr>
+        <tr><td>Start Message / End Message</td><td>Events that mark where the message enters and leaves the integration process.</td></tr>
+        <tr><td>Sender adapter</td><td>The technical connector on the arrow from the sender to the Start event. It decides protocol, address and authentication.</td></tr>
+        <tr><td>HTTPS adapter (sender)</td><td>The inbound adapter that exposes the iFlow as an HTTPS endpoint. Clients send any HTTP payload (XML, JSON, text) to it.</td></tr>
+        <tr><td>Address</td><td>The relative path you choose in the HTTPS adapter, for example <code>/abc/order/ack</code>. It must be unique on the tenant.</td></tr>
+        <tr><td>Endpoint URL</td><td>The full runtime URL: runtime host + <code>/http</code> + your address. Shown in Monitor after deployment.</td></tr>
+        <tr><td>Deploy</td><td>Compile the model and start it on the runtime. Status goes from Starting to Started (or Error).</td></tr>
+        <tr><td>Content Modifier</td><td>A step that creates or deletes headers and exchange properties, and sets the message body. Deep dive in <a href="09-content-modifier.html">Topic 9</a>.</td></tr>
+        <tr><td>Camel Simple</td><td>The small expression language of Apache Camel used inside CPI steps, for example <code>${header.OrderID}</code> or <code>${date:now:yyyy-MM-dd}</code>.</td></tr>
+        <tr><td>Header / Property / Body</td><td>The three parts of a message you work with. Headers can travel to receivers, exchange properties stay inside the iFlow, the body is the payload. See <a href="06-cpi-architecture-camel.html">Topic 6</a>.</td></tr>
+        <tr><td>CSRF token</td><td>Cross-Site Request Forgery protection. If <strong>CSRF Protected</strong> is selected, the client must first fetch a token and send it back on the POST.</td></tr>
+        <tr><td>User role</td><td>The role the caller must have to call the endpoint. Default for HTTPS sender is <code>ESBMessaging.send</code>.</td></tr>
+        <tr><td>Process Integration Runtime</td><td>The BTP service whose instance (plan <code>integration-flow</code>) gives a client technical credentials to call iFlows.</td></tr>
+        <tr><td>Service instance / service key</td><td>The instance is the technical client registration; the service key is the JSON containing <code>clientid</code>, <code>clientsecret</code>, <code>tokenurl</code> and <code>url</code>.</td></tr>
+        <tr><td>OAuth 2.0 client credentials</td><td>A machine-to-machine flow: the client exchanges its ID and secret for a short-lived access token, then sends <code>Authorization: Bearer &lt;token&gt;</code>.</td></tr>
+        <tr><td>Basic authentication</td><td>Sending <code>Authorization: Basic base64(id:secret)</code> on every call. With the integration-flow service key you use clientid and clientsecret as user and password.</td></tr>
+        <tr><td>Synchronous call</td><td>The caller waits on the same HTTP connection until the iFlow finishes and returns the reply.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC Manufacturing's warehouse partner wants to start testing order submissions next week, but the full S/4HANA to SFTP integration (Topic 40) is weeks away. The integration team builds <code>ABC_Partner_to_CPI_OrderAck</code>: an endpoint that accepts an order XML such as order <code>4500000101</code> for customer <code>500000</code> and immediately answers with an acknowledgement containing the order number, a timestamp and the CPI message ID. The partner can now test credentials, firewalls and payload format while the real logic is being built behind the same URL.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Package</div><div class="v">ABC_Order_Integration</div></div>
+      <div class="data-card"><div class="k">iFlow</div><div class="v">ABC_Partner_to_CPI_OrderAck</div></div>
+      <div class="data-card"><div class="k">Address</div><div class="v">/abc/order/ack</div></div>
+      <div class="data-card"><div class="k">Service instance</div><div class="v">abc-iflow-client</div></div>
+      <div class="data-card"><div class="k">Sample order</div><div class="v">4500000101</div></div>
+      <div class="data-card"><div class="k">Subaccount</div><div class="v">abc-dev (cf-eu10)</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+    <p>You need three things: a working Cloud Integration tenant (Topic 5), a way to send HTTP requests from your laptop, and a set of technical credentials that are allowed to call iFlows. Everything on your laptop can be open source.</p>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Hosts your Integration Suite tenant and the service instance for credentials</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">sap.com BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Use the trial "Boosters" to enable Integration Suite (Topic 5)</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Same lab on a productive-style account</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Plans and quotas differ from trial; check entitlements</td></tr>
+        <tr><td>Integration Suite with Cloud Integration capability</td><td>Design, deploy and monitor the iFlow</td><td>Subscribed inside your subaccount (Topic 5)</td><td>SAP service</td><td>None: SAP service. To practise the routing idea locally, try <a href="https://camel.apache.org" target="_blank" rel="noopener">Apache Camel</a></td><td>Capability "Design, Develop, and Operate Integration Scenarios" activated (label may differ by release)</td></tr>
+        <tr><td>Postman</td><td>Graphical API client with built-in OAuth 2.0 helper</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> (open source, offline, collections stored as files) or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a> (open source, browser)</td><td>Postman asks you to sign in; Bruno does not</td></tr>
+        <tr><td>Bruno</td><td>Open-source desktop API client; this page shows its steps next to Postman</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">usebruno.com</a></td><td>Open source (core)</td><td>Itself open source</td><td>Collections are plain files you can commit to Git</td></tr>
+        <tr><td>curl</td><td>Command-line HTTP client; every call on this page has a curl line</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td>Preinstalled on Windows 10/11 as <code>curl.exe</code>, macOS and most Linux</td></tr>
+        <tr><td>Code editor</td><td>Keep sample payloads and notes</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">Visual Studio Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>Optional: install an XML extension for formatting</td></tr>
+        <tr><td>Text editor (Windows)</td><td>Quick edits of payload files</td><td><a href="https://notepad-plus-plus.org" target="_blank" rel="noopener">Notepad++</a></td><td>Open source</td><td>Itself open source</td><td>Optional</td></tr>
+        <tr><td>Git</td><td>Version your Bruno collection and payloads</td><td><a href="https://git-scm.com" target="_blank" rel="noopener">git-scm.com</a></td><td>Open source</td><td>Itself open source</td><td>Optional</td></tr>
+        <tr><td>SAP Help Portal</td><td>Reference for the HTTPS adapter and Content Modifier</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "HTTPS sender adapter" and "Content Modifier"</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Windows PowerShell and curl</span>In Windows PowerShell 5.1, <code>curl</code> is an alias for <code>Invoke-WebRequest</code>, which uses different flags. Always type <code>curl.exe</code> in PowerShell, or run the commands in Git Bash or Command Prompt. Line continuations differ too: <code>\</code> in Bash, <code>^</code> in Command Prompt, a backtick in PowerShell. The commands on this page use Bash style.</div>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Who</th><th>What they need</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td>You (developer user)</td><td>Role collection <code>PI_Integration_Developer</code> (or <code>PI_Administrator</code>)</td><td>Create packages and iFlows, deploy, open Monitor</td></tr>
+        <tr><td>You (to read trace payloads later)</td><td><code>PI_Business_Expert</code> or <code>PI_Administrator</code></td><td>Payload access in Monitor is a separate permission (Topic 8)</td></tr>
+        <tr><td>You (to create the service instance)</td><td>Space Developer in the Cloud Foundry space</td><td>Creating service instances and keys is a Cloud Foundry space action</td></tr>
+        <tr><td>The client (Postman, partner)</td><td>A service instance of <strong>Process Integration Runtime</strong>, plan <code>integration-flow</code>, with role <code>ESBMessaging.send</code></td><td>The HTTPS sender checks that the caller has the role configured in the adapter</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">Role collection names</span>The names above are the classic Cloud Integration role collections. When you set up through the Integration Suite booster, the booster may create and assign them for you, and newer setups can use additional or renamed collections. If a menu is missing, check <span class="path">BTP cockpit → Subaccount → Security → Users → your user → Role Collections</span>.</div>
+
+    <h4>Trial vs enterprise: what differs for this lab</h4>
+    <table>
+      <thead><tr><th>Aspect</th><th>BTP trial</th><th>Enterprise / free tier</th></tr></thead>
+      <tbody>
+        <tr><td>Integration Suite</td><td>Enabled through the trial booster; limited lifetime and resources</td><td>Subscribed with your contract or free tier plan; check entitlements</td></tr>
+        <tr><td>Process Integration Runtime, plan integration-flow</td><td>Normally available after the booster; if missing, add it under <span class="path">Entitlements → Edit → Add Service Plans</span></td><td>Must be entitled by the global account admin</td></tr>
+        <tr><td>Region</td><td>Fixed by the trial (often a US or EU region); host names differ from the ABC examples</td><td><code>abc-dev</code> in cf-eu10 (Frankfurt)</td></tr>
+        <tr><td>Inactivity</td><td>Trial tenants may be stopped or deleted after inactivity; redeploy if your endpoint disappears</td><td>Permanent</td></tr>
+        <tr><td>Lab outcome</td><td>Fully possible</td><td>Fully possible</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="03-data-formats-xml-json-csv.html">Topic 3</a>: read an XML document and a simple XPath like <code>/Orders/Order/OrderID</code>.</li>
+      <li><a href="05-integration-suite-setup.html">Topic 5</a>: you can open Integration Suite and you know where the BTP cockpit is.</li>
+      <li><a href="06-cpi-architecture-camel.html">Topic 6</a>: you know the difference between headers, exchange properties and the body.</li>
+    </ul>
+
+    <h3>4. Sample files you will use</h3>
+    <p>Save the request payload as <code>order.xml</code> in a folder such as <code>C:\cpi-labs\topic07\</code>. The full file and the expected reply are shown in Chapter 4.</p>
+
+    <h3>5. Readiness checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Integration Suite opens and shows Design and Monitor</td><td>Left navigation has <strong>Design</strong> and <strong>Monitor</strong></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>You can create a package</td><td><strong>Create</strong> button is enabled in Integrations and APIs</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Process Integration Runtime service is entitled</td><td><span class="path">Subaccount → Entitlements</span> lists it with plan integration-flow</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Postman, Bruno or curl installed</td><td><code>curl.exe --version</code> prints a version</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>order.xml saved locally</td><td>Opens in your editor</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>PI_Business_Expert assigned</td><td>Needed only to view payloads in trace</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Git repository for your API collection</td><td><code>git init</code> in the lab folder</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>What happens at runtime, step by step</h3>
+    <ol>
+      <li><strong>Deployment.</strong> When you deploy, the tenant generates a runtime artifact from your model (internally an Apache Camel route packaged as a bundle) and starts it on the runtime worker nodes. The HTTPS adapter registers your address under the runtime host's <code>/http</code> path.</li>
+      <li><strong>Authentication before your iFlow.</strong> A request arriving at <code>https://&lt;runtime-host&gt;/http/abc/order/ack</code> is authenticated by the platform first (OAuth token, basic authentication with service key credentials, or client certificate). Your iFlow code never sees a request that failed authentication; the client simply gets HTTP 401.</li>
+      <li><strong>Authorization.</strong> The platform checks that the authenticated client has the role configured in the adapter (default <code>ESBMessaging.send</code>). Missing role means HTTP 403 and again no iFlow execution.</li>
+      <li><strong>CSRF check.</strong> If <strong>CSRF Protected</strong> is selected, a modifying request (POST, PUT, DELETE) without a valid token is rejected with 403.</li>
+      <li><strong>Exchange creation.</strong> Camel creates an exchange. The request body becomes the message body (as a stream), selected HTTP headers become message headers, and technical headers such as <code>CamelHttpMethod</code> and <code>CamelHttpQuery</code> are set. Only headers matching the iFlow's <strong>Allowed Header(s)</strong> setting are kept from the HTTP request (Topic 9).</li>
+      <li><strong>Steps execute.</strong> The Content Modifier evaluates its expressions in order: headers first, then exchange properties, then the body (this order matters, see Chapter 9).</li>
+      <li><strong>Reply.</strong> When the message reaches the End Message event, the current body is returned as the HTTP response with status 200, unless you set a different status via the header <code>CamelHttpResponseCode</code>. Headers that are allowed may be returned as HTTP response headers.</li>
+      <li><strong>Logging.</strong> A message processing log (MPL) is written with status Completed or Failed (Topic 8).</li>
+    </ol>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["HTTP request arrives at runtime host"] --> B{"Authenticated?"}
+  B -->|"No"| X1["HTTP 401, no MPL for the iFlow"]
+  B -->|"Yes"| C{"Has role ESBMessaging.send?"}
+  C -->|"No"| X2["HTTP 403"]
+  C -->|"Yes"| D{"CSRF Protected and token missing?"}
+  D -->|"Yes"| X3["HTTP 403 CSRF"]
+  D -->|"No"| E["Camel exchange created"]
+  E --> F["Content Modifier: headers, then properties, then body"]
+  F --> G["End Message: body returned"]
+  G --> H["HTTP 200 plus MPL Completed"]
+</pre>
+      <div class="diagram-caption">Figure: The security checks happen in front of your iFlow. That is why authentication errors do not appear as failed messages in Monitor.</div>
+    </div>
+
+    <h3>Memory and streaming note</h3>
+    <p>The request body arrives as a stream. The HTTPS sender accepts large bodies up to a configurable limit, but your steps decide how much is loaded into memory: a Content Modifier that writes <code>${in.body}</code> into the reply, or an XPath that parses the document, will load the payload. For a few KB order this is irrelevant; for 50 MB files it becomes a design question (Topic 39).</p>
+
+    <h3>Configuration reference: Integration package (Header tab)</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example value</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Header</td><td><strong>Name</strong></td><td>Free text</td><td>Display name in the package list</td><td>ABC_Order_Integration</td><td>Can be renamed later; the technical name cannot</td></tr>
+        <tr><td>Header</td><td><strong>Technical Name</strong> (ID)</td><td>Letters, digits, underscore (proposed from Name)</td><td>Unique key used by transport and APIs</td><td>ABCOrderIntegration</td><td>Fixed after saving. Decide your convention before the first Save</td></tr>
+        <tr><td>Header</td><td><strong>Short Description</strong></td><td>Free text, required</td><td>Shown in the package tile</td><td>Order interfaces between S/4HANA, partners and warehouse</td><td>Save is not possible while it is empty</td></tr>
+        <tr><td>Header</td><td><strong>Version</strong></td><td>Display</td><td>Package version, increases when you save a version</td><td>1.0.0</td><td>Package version and iFlow versions are separate</td></tr>
+        <tr><td>Header</td><td><strong>Vendor</strong>, <strong>Mode</strong></td><td>Display or optional</td><td>Origin of the package (your own or SAP standard content) and whether it is editable</td><td>Editable</td><td>Copied SAP standard packages may be "configure only" (labels may differ by release)</td></tr>
+        <tr><td>Overview</td><td>Long description</td><td>Rich text</td><td>Documentation for the package</td><td>Owner, contacts, interface list</td><td>Write it: auditors and support teams read it</td></tr>
+        <tr><td>Artifacts</td><td>List and <strong>Add</strong> menu</td><td>Integration Flow, Value Mapping, Message Mapping, Script Collection and more</td><td>Create artifacts inside the package</td><td>Add → Integration Flow</td><td>The Add button appears only in edit mode</td></tr>
+        <tr><td>Documents</td><td>Files and URLs</td><td>Upload or link</td><td>Attach specifications</td><td>Interface spec PDF</td><td>Do not upload credentials</td></tr>
+        <tr><td>Tags</td><td>Keywords and lines of business</td><td>Free text and value help</td><td>Filtering and discoverability</td><td>orders, warehouse</td><td>Optional</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Configuration reference: Create Integration Flow dialog</h3>
+    <table>
+      <thead><tr><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example value</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Name</strong></td><td>Free text</td><td>Display name</td><td>ABC_Partner_to_CPI_OrderAck</td><td>Follow the naming convention <code>ABC_&lt;Source&gt;_to_&lt;Target&gt;_&lt;Object&gt;</code></td></tr>
+        <tr><td><strong>ID</strong></td><td>Letters, digits, underscore, dot, hyphen (proposed from Name)</td><td>Technical ID, unique per tenant</td><td>ABC_Partner_to_CPI_OrderAck</td><td>Cannot be changed later; it identifies the deployed artifact in Monitor and APIs</td></tr>
+        <tr><td><strong>Runtime Profile</strong></td><td>Cloud Integration, or edge/other runtimes if available</td><td>Target runtime type</td><td>SAP Cloud Integration</td><td>Shown only in newer tenants or when Edge Integration Cell is available (label may differ by release)</td></tr>
+        <tr><td><strong>Description</strong></td><td>Free text</td><td>Shown in the artifact list</td><td>Acknowledges partner orders</td><td>Optional but useful</td></tr>
+        <tr><td>Sender, Receiver (older dialog)</td><td>Free text</td><td>Pre-names participants</td><td>Partner, none</td><td>Not present in all releases</td></tr>
+      </tbody>
+    </table>
+    <p>There is also an <strong>Upload</strong> mode in the same dialog to import an iFlow ZIP exported from another tenant. Use it later for practising transports manually.</p>
+
+    <h3>Configuration reference: HTTPS sender adapter</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example value</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Label on the arrow</td><td>HTTPS</td><td>Cosmetic only</td></tr>
+        <tr><td>Connection</td><td><strong>Address</strong></td><td>Relative path starting with <code>/</code>, letters, digits, <code>/ _ - .</code></td><td>Path under <code>/http</code> on the runtime host</td><td>/abc/order/ack</td><td>Must be unique on the tenant. Two deployed iFlows with the same address cause a deployment error. Case matters in the URL</td></tr>
+        <tr><td>Connection</td><td><strong>Authorization</strong></td><td>User Role, Client Certificate</td><td>How access is decided after authentication</td><td>User Role</td><td>Client Certificate requires certificate-to-user mapping or subject/issuer entries; covered in Topic 30</td></tr>
+        <tr><td>Connection</td><td><strong>User Role</strong></td><td>Value help listing <code>ESBMessaging.send</code> and custom roles</td><td>Role the caller must have</td><td>ESBMessaging.send</td><td>A custom role needs a matching role in the service instance (or role template) or callers get 403</td></tr>
+        <tr><td>Connection</td><td>Client certificate list (only with Client Certificate)</td><td>Upload certificate or subject/issuer</td><td>Which client certificates are accepted</td><td>CN=partner-client</td><td>Only visible for Client Certificate authorization</td></tr>
+        <tr><td>Connection</td><td><strong>CSRF Protected</strong></td><td>Checkbox, selected by default</td><td>Require an <code>X-CSRF-Token</code> on modifying requests</td><td>Cleared for this lab</td><td>Most 403 errors from first-time callers come from this box</td></tr>
+        <tr><td>Connection</td><td>Body size and attachment size limits</td><td>Number in MB</td><td>Rejects requests larger than the limit before processing</td><td>Default value proposed by the adapter</td><td>Present in newer adapter versions; exact labels and defaults may differ by release, check SAP Help</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">No host, no port, no protocol in the address</span>Type only the path, for example <code>/abc/order/ack</code>. Never paste a full URL into <strong>Address</strong>. The host is fixed by your tenant and the prefix <code>/http</code> is added automatically.</div>
+
+    <h3>A tour of the iFlow editor</h3>
+    <table>
+      <thead><tr><th>Area</th><th>What it is</th><th>What you do there in this lab</th></tr></thead>
+      <tbody>
+        <tr><td>Header bar</td><td>iFlow name, status (draft, version), buttons <strong>Edit</strong>, <strong>Save</strong>, <strong>Save as version</strong>, <strong>Deploy</strong>, <strong>Cancel</strong>, more actions menu</td><td>Switch to edit, save, deploy</td></tr>
+        <tr><td>Palette</td><td>Toolbar with groups: participants, process, events, call, routing, transformation, security, persistence and so on (group names and icons may differ by release)</td><td>Pick Content Modifier from the Transformation group</td></tr>
+        <tr><td>Canvas</td><td>The model: Sender, Integration Process pool, Receiver</td><td>Draw the sender arrow, drop the Content Modifier</td></tr>
+        <tr><td>Property sheet</td><td>Panel below the canvas showing tabs of the selected shape or arrow</td><td>Configure the HTTPS adapter and Content Modifier tabs</td></tr>
+        <tr><td>Context buttons</td><td>Small icons that appear next to a selected shape (connect, delete, information)</td><td>Connect Sender to Start, delete the unused Receiver</td></tr>
+        <tr><td>Empty canvas selected</td><td>Shows iFlow-level tabs such as <strong>Runtime Configuration</strong> and <strong>Error Configuration</strong> (labels may differ by release)</td><td>Look only; we use defaults</td></tr>
+      </tbody>
+    </table>
+
+    <h3>iFlow-level Runtime Configuration (defaults are fine here)</h3>
+    <table>
+      <thead><tr><th>Field</th><th>What it does</th><th>Default in a new iFlow</th><th>When you change it</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Namespace Mapping</strong></td><td>Declares XML namespace prefixes for XPath expressions in the iFlow</td><td>Empty</td><td>Payload with namespaces (Topic 9)</td></tr>
+        <tr><td><strong>Allowed Header(s)</strong></td><td>Which incoming HTTP headers become message headers (and are returned)</td><td>Empty</td><td>You need a header sent by the client (Topic 9)</td></tr>
+        <tr><td><strong>HTTP Session Reuse</strong></td><td>Reuse of HTTP sessions for receiver calls</td><td>None</td><td>Advanced receiver scenarios</td></tr>
+        <tr><td><strong>Return Exception to Sender</strong></td><td>Return error details of exceptions handled in an exception subprocess to the sender</td><td>Cleared</td><td>Topic 27</td></tr>
+        <tr><td><strong>Transaction Handling</strong> / <strong>Timeout</strong></td><td>Transaction scope for JMS or JDBC resources</td><td>Required for JDBC or similar (depends on version)</td><td>Topics 24 and 27</td></tr>
+      </tbody>
+    </table>
+    <p>Exact field names and defaults vary with the iFlow and adapter versions; the list above is for orientation, and SAP Help lists the current fields.</p>
+
+    <h3>Configuration reference: Content Modifier (just what this lab needs)</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>What we use</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Build Acknowledgement</td><td>Readable MPL and trace</td></tr>
+        <tr><td>Message Header</td><td>Action / Name / Source Type / Source Value</td><td><code>Content-Type</code> = Constant <code>application/xml</code></td><td>Tells the client what format the reply has</td></tr>
+        <tr><td>Exchange Property</td><td>Name / Source Type / Source Value / Data Type</td><td><code>OrderID</code> from XPath <code>/Orders/Order/OrderID</code> as <code>java.lang.String</code>; <code>ReceivedAt</code> from Expression</td><td>Read data for the reply without sending it to receivers</td></tr>
+        <tr><td>Message Body</td><td>Type / Body</td><td>Expression with an XML template containing Camel Simple</td><td>Replaces the request body with the acknowledgement</td></tr>
+      </tbody>
+    </table>
+    <p>Every tab, source type and data type is explained in <a href="09-content-modifier.html">Topic 9</a>. Here you only need to know that the Content Modifier processes headers, then properties, then the body, so the body can use values created on the other two tabs.</p>
+
+    <h3>Configuration reference: Process Integration Runtime instance (client credentials)</h3>
+    <table>
+      <thead><tr><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example value</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Service</strong></td><td>Process Integration Runtime</td><td>The Cloud Integration runtime service</td><td>Process Integration Runtime</td><td>Must be entitled in the subaccount</td></tr>
+        <tr><td><strong>Plan</strong></td><td><code>integration-flow</code>, <code>api</code></td><td><code>integration-flow</code> = calling iFlows; <code>api</code> = calling the CPI management OData APIs</td><td>integration-flow</td><td>Using the <code>api</code> plan key to call an iFlow fails with 403</td></tr>
+        <tr><td><strong>Instance Name</strong></td><td>Free text</td><td>Name of the technical client</td><td>abc-iflow-client</td><td>One instance per consumer makes revoking access easy</td></tr>
+        <tr><td><strong>Roles</strong></td><td><code>ESBMessaging.send</code> or custom roles</td><td>Roles granted to the client</td><td>ESBMessaging.send</td><td>Must match the adapter's User Role</td></tr>
+        <tr><td><strong>Grant-types</strong></td><td>Client Credentials, Authorization Code, Password and others (depends on release)</td><td>Which OAuth flows the client may use</td><td>Client Credentials</td><td>Client Credentials is the machine-to-machine choice</td></tr>
+        <tr><td>Key type (service key)</td><td>Client ID and secret, or certificate (newer releases)</td><td>What credential the key contains</td><td>ClientId/Secret</td><td>Certificate-based keys give mTLS without a secret; check availability in your release</td></tr>
+        <tr><td>Token validity</td><td>Seconds</td><td>Lifetime of tokens issued to this client</td><td>Default</td><td>Shown in some releases only; otherwise the default applies (often hours, check <code>expires_in</code> in the token response)</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout s4"><span class="c-title">Neo vs Cloud Foundry</span>In the old Neo environment, partners typically called iFlows with an SAP user (S-user or P-user) via basic authentication and the role was assigned to that user. On Cloud Foundry, which all new tenants use, the standard way is a Process Integration Runtime service instance and its service key (client ID and secret or certificate). The endpoint host also changed: Cloud Foundry runtime hosts contain <code>-rt</code> and <code>cfapps</code>. If you read an old blog with <code>hana.ondemand.com/cxf/...</code> URLs or S-user logins, it is Neo.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>Follow every step in order. Total time: about 45 minutes the first time. The design is:</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  P["Sender: Partner"] -->|"HTTPS, address abc order ack"| S["Start Message"]
+  subgraph IP["Integration Process"]
+    S --> CM["Content Modifier: Build Acknowledgement"]
+    CM --> E["End Message"]
+  end
+</pre>
+      <div class="diagram-caption">Figure: The iFlow you build. One sender, one HTTPS adapter, one Content Modifier, no receiver.</div>
+    </div>
+
+    <h3>Input payload: order.xml</h3>
+    <div class="code"><div class="code-head"><span>XML · C:\cpi-labs\topic07\order.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Item&gt;
+      &lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;Quantity&gt;2&lt;/Quantity&gt;
+      &lt;Price&gt;15000&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+
+    <h3>Part A: Package and iFlow</h3>
+    <ol class="steps">
+      <li><strong>Open Integration Suite</strong> In the BTP cockpit go to <span class="path">Subaccount → Services → Instances and Subscriptions → Integration Suite → Go to Application</span>. Bookmark the URL; it looks like <code>https://&lt;tenant&gt;.integrationsuite.cfapps.eu10.hana.ondemand.com</code> (the exact host is shown in your own tenant).</li>
+      <li><strong>Go to Design</strong> In the left navigation choose <span class="path">Design → Integrations and APIs</span>. You see a list of packages (empty on a new tenant).</li>
+      <li><strong>Create the package</strong> Click <strong>Create</strong> (top right). A new package opens in edit mode on the <strong>Header</strong> tab.</li>
+      <li><strong>Fill the header</strong> <strong>Name</strong>: <code>ABC_Order_Integration</code>. Look at <strong>Technical Name</strong>: it is proposed from the name; accept it. <strong>Short Description</strong>: <code>Order interfaces between S/4HANA, partners and the warehouse</code>.</li>
+      <li><strong>Save the package</strong> Click <strong>Save</strong>. The package now appears in the list. If Save is greyed out, the Short Description is missing.</li>
+      <li><strong>Add an iFlow</strong> Open the <strong>Artifacts</strong> tab. If you are not in edit mode, click <strong>Edit</strong>. Click <span class="path">Add → Integration Flow</span>.</li>
+      <li><strong>Name the iFlow</strong> Keep <strong>Create</strong> selected (not Upload). <strong>Name</strong>: <code>ABC_Partner_to_CPI_OrderAck</code>. <strong>ID</strong>: keep the proposal. <strong>Description</strong>: <code>Acknowledges partner orders (Topic 7 lab)</code>. Click <strong>OK</strong> (or <strong>Add</strong>, depending on release).</li>
+      <li><strong>Open the iFlow</strong> Click the iFlow name in the Artifacts list. The editor opens in display mode showing a <strong>Sender</strong> box, an <strong>Integration Process</strong> with <strong>Start</strong> and <strong>End</strong> events, and a <strong>Receiver</strong> box.</li>
+      <li><strong>Switch to edit mode</strong> Click <strong>Edit</strong> (top right). The palette (toolbar with step icons) becomes active.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>A canvas with the Sender on the left, a large rectangle labelled Integration Process in the middle containing a Start and an End event already connected by an arrow, and a Receiver on the right. Below the canvas, clicking on empty space shows the iFlow's own properties, including <strong>Runtime Configuration</strong>.</div>
+
+    <h3>Part B: HTTPS sender adapter</h3>
+    <ol class="steps" start="10">
+      <li><strong>Rename the sender</strong> Click the <strong>Sender</strong> box. In the property sheet, set <strong>Name</strong> to <code>Partner</code>.</li>
+      <li><strong>Draw the connection</strong> Hover over the Sender box; a small arrow (connector) icon appears. Drag from it onto the <strong>Start</strong> event. The <strong>Adapter Type</strong> dialog opens.</li>
+      <li><strong>Choose HTTPS</strong> Select <strong>HTTPS</strong> from the list. If a message type choice appears, accept the default.</li>
+      <li><strong>Configure the connection</strong> Click the new arrow. In the property sheet open the <strong>Connection</strong> tab. <strong>Address</strong>: <code>/abc/order/ack</code>. <strong>Authorization</strong>: <code>User Role</code>. <strong>User Role</strong>: <code>ESBMessaging.send</code> (default).</li>
+      <li><strong>Clear CSRF Protected for the lab</strong> Clear the <strong>CSRF Protected</strong> checkbox. You will switch it back on in Variation 4 and learn the token handshake. Leave the size limits at their defaults.</li>
+    </ol>
+    <div class="callout warn"><span class="c-title">Remove the unused receiver?</span>The empty <strong>Receiver</strong> box does no harm. You can delete it (select it, then the trash can icon) to keep the model clean. An unconnected receiver never causes a deployment error.</div>
+
+    <h3>Part C: Content Modifier</h3>
+    <ol class="steps" start="15">
+      <li><strong>Add the step</strong> In the palette, open the Transformation group (icon with crossed arrows; hover text shows the group name) and choose <strong>Content Modifier</strong>. Click on the arrow between Start and End to drop it there. The editor reconnects Start to Content Modifier to End.</li>
+      <li><strong>Name it</strong> On the <strong>General</strong> tab set <strong>Name</strong> to <code>Build Acknowledgement</code>.</li>
+      <li><strong>Add a header</strong> Open <strong>Message Header</strong>, click <strong>Add</strong>. Enter <strong>Action</strong> <code>Create</code>, <strong>Name</strong> <code>Content-Type</code>, <strong>Source Type</strong> <code>Constant</code>, <strong>Source Value</strong> <code>application/xml</code>. (Older versions have no Action column; a row added there is always a create.)</li>
+      <li><strong>Add property OrderID</strong> Open <strong>Exchange Property</strong>, click <strong>Add</strong>. <strong>Action</strong> <code>Create</code>, <strong>Name</strong> <code>OrderID</code>, <strong>Source Type</strong> <code>XPath</code>, <strong>Source Value</strong> <code>/Orders/Order/OrderID</code>, <strong>Data Type</strong> <code>java.lang.String</code>.</li>
+      <li><strong>Add property ReceivedAt</strong> Click <strong>Add</strong> again. <strong>Name</strong> <code>ReceivedAt</code>, <strong>Source Type</strong> <code>Expression</code>, <strong>Source Value</strong> <code>${date:now:yyyy-MM-dd'T'HH:mm:ss}</code>. Leave Data Type empty.</li>
+      <li><strong>Set the body</strong> Open <strong>Message Body</strong>. <strong>Type</strong>: <code>Expression</code>. Paste the template from the code block below into <strong>Body</strong>.</li>
+      <li><strong>Save</strong> Click <strong>Save</strong> (top right). If you prefer a version history entry, use <strong>Save as version</strong> and enter a comment like <code>Initial ack flow</code>.</li>
+    </ol>
+
+    <div class="code"><div class="code-head"><span>Content Modifier · Message Body (Type: Expression)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;OrderAck&gt;
+  &lt;OrderID&gt;${property.OrderID}&lt;/OrderID&gt;
+  &lt;Status&gt;RECEIVED&lt;/Status&gt;
+  &lt;ReceivedAt&gt;${property.ReceivedAt}&lt;/ReceivedAt&gt;
+  &lt;MessageID&gt;${property.SAP_MessageProcessingLogID}&lt;/MessageID&gt;
+  &lt;CamelContext&gt;${camelId}&lt;/CamelContext&gt;
+&lt;/OrderAck&gt;</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>The Content Modifier shape sits between Start and End, and the canvas shows no red error markers. If the XPath row shows a warning, check that Data Type is filled: for XPath it is required.</div>
+
+    <h3>Part D: Deploy and find the endpoint</h3>
+    <ol class="steps" start="22">
+      <li><strong>Deploy</strong> Click <strong>Deploy</strong>. Confirm the dialog (on some tenants you choose the runtime profile or confirm "Deploy integration flow?"). A message tells you deployment has been triggered.</li>
+      <li><strong>Watch the status</strong> Go to <span class="path">Monitor → Integrations and APIs → Manage Integration Content → All</span>. Find <code>ABC_Partner_to_CPI_OrderAck</code>. Status goes from <strong>Starting</strong> to <strong>Started</strong>, usually within a minute.</li>
+      <li><strong>Copy the endpoint</strong> Select the iFlow in the list. In the details area open the <strong>Endpoints</strong> tab and click the copy icon next to the URL. It has the shape <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/ack</code>.</li>
+    </ol>
+    <div class="callout warn"><span class="c-title">Design URL is not the runtime URL</span>The browser address bar shows the design host (<code>...integrationsuite...</code>). Posting to that host gives 404 or a login page. Always copy the runtime endpoint from the <strong>Endpoints</strong> tab. It contains <code>-rt</code>.</div>
+
+    <h3>Part E: Create client credentials (service instance and key)</h3>
+    <ol class="steps" start="25">
+      <li><strong>Open the subaccount</strong> In the BTP cockpit open your subaccount (trial: your trial subaccount; ABC: <code>abc-dev</code>).</li>
+      <li><strong>Create the instance</strong> Go to <span class="path">Services → Instances and Subscriptions → Create</span>. <strong>Service</strong>: <code>Process Integration Runtime</code>. <strong>Plan</strong>: <code>integration-flow</code>. <strong>Runtime Environment</strong>: <code>Cloud Foundry</code>, your space. <strong>Instance Name</strong>: <code>abc-iflow-client</code>. Click <strong>Next</strong>.</li>
+      <li><strong>Parameters</strong> In the form, set <strong>Roles</strong> to <code>ESBMessaging.send</code> and <strong>Grant-types</strong> to <code>Client Credentials</code>. Alternatively switch to JSON and paste the JSON below. Click <strong>Create</strong>.</li>
+      <li><strong>Create the key</strong> When the instance shows <strong>Created</strong>, open its <strong>...</strong> menu and choose <strong>Create Service Key</strong>. <strong>Name</strong>: <code>abc-iflow-key</code>. Click <strong>Create</strong>.</li>
+      <li><strong>View the key</strong> Click the key name (or <strong>View</strong>). Copy <code>clientid</code>, <code>clientsecret</code>, <code>tokenurl</code> and <code>url</code> into a local file that you will not commit to Git.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>JSON · instance parameters (optional JSON mode)</span></div><pre><code>{
+  "grant-types": [ "client_credentials" ],
+  "roles": [ "ESBMessaging.send" ]
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · shape of the service key (values shortened, structure may differ slightly by release)</span></div><pre><code>{
+  "oauth": {
+    "clientid": "sb-1a2b3c4d-....!b12345|it-rt-abc-dev!b67890",
+    "clientsecret": "x1Y2z3....",
+    "url": "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com",
+    "tokenurl": "https://&lt;subdomain&gt;.authentication.eu10.hana.ondemand.com/oauth/token"
+  }
+}</code></pre></div>
+    <div class="callout danger"><span class="c-title">Never do this</span>Never paste the client secret into a chat, a ticket, a screenshot or a Git repository. Anyone holding it can call every iFlow that accepts <code>ESBMessaging.send</code> on that tenant. If it leaks, delete the key and create a new one.</div>
+
+    <h3>Part F: Call the iFlow with OAuth client credentials</h3>
+    <h4>Postman</h4>
+    <ol class="steps" start="30">
+      <li><strong>New request</strong> Click <strong>New → HTTP</strong> (or the <strong>+</strong> tab). Method <code>POST</code>, URL = the endpoint you copied.</li>
+      <li><strong>Authorization tab</strong> <strong>Auth Type</strong>: <code>OAuth 2.0</code>. Under <strong>Configure New Token</strong>: <strong>Token Name</strong> <code>abc-dev</code>, <strong>Grant Type</strong> <code>Client Credentials</code>, <strong>Access Token URL</strong> = <code>tokenurl</code>, <strong>Client ID</strong> = <code>clientid</code>, <strong>Client Secret</strong> = <code>clientsecret</code>, <strong>Scope</strong> empty, <strong>Client Authentication</strong> <code>Send as Basic Auth header</code>.</li>
+      <li><strong>Get the token</strong> Click <strong>Get New Access Token</strong>, then <strong>Use Token</strong>. Postman will now send <code>Authorization: Bearer ...</code>.</li>
+      <li><strong>Body</strong> Open <strong>Body</strong>, choose <strong>raw</strong>, select <strong>XML</strong> in the format dropdown, paste <code>order.xml</code>. Postman adds <code>Content-Type: application/xml</code>.</li>
+      <li><strong>Send</strong> Click <strong>Send</strong>. Status <code>200 OK</code> and the acknowledgement XML appear in the response pane.</li>
+    </ol>
+    <h4>Bruno (open source)</h4>
+    <ol class="steps" start="35">
+      <li><strong>Create a collection</strong> <span class="path">Bruno → Create Collection</span>, name <code>ABC CPI Labs</code>, choose a folder such as <code>C:\cpi-labs\bruno</code>.</li>
+      <li><strong>Add the request</strong> <strong>New Request</strong>, type HTTP, name <code>OrderAck</code>, method <code>POST</code>, URL = endpoint.</li>
+      <li><strong>Auth</strong> On the <strong>Auth</strong> tab select <code>OAuth 2.0</code>, grant type <code>Client Credentials</code>, and fill <strong>Access Token URL</strong>, <strong>Client ID</strong>, <strong>Client Secret</strong>. Fetch the token with the button provided (labels vary between Bruno versions). Tip: store secrets as Bruno environment variables marked secret, so they stay out of the collection files.</li>
+      <li><strong>Body and send</strong> <strong>Body</strong> tab, choose <strong>XML</strong>, paste the payload, press <strong>Ctrl+Enter</strong> or click the arrow.</li>
+    </ol>
+    <h4>curl</h4>
+    <div class="code"><div class="code-head"><span>Bash · step 1: get an access token</span></div><pre><code>TOKEN_URL='https://&lt;subdomain&gt;.authentication.eu10.hana.ondemand.com/oauth/token'
+CLIENT_ID='&lt;clientid from service key&gt;'
+CLIENT_SECRET='&lt;clientsecret from service key&gt;'
+
+curl -s -X POST "$TOKEN_URL" \
+  -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  -d "grant_type=client_credentials"</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · token response (shortened)</span></div><pre><code>{
+  "access_token": "eyJhbGciOiJSUzI1NiIs...",
+  "token_type": "bearer",
+  "expires_in": 43199,
+  "scope": "it-rt-abc-dev!b67890.ESBMessaging.send uaa.resource",
+  "jti": "5f2c..."
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · step 2: call the iFlow with the token</span></div><pre><code>ENDPOINT='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/ack'
+TOKEN='&lt;access_token from step 1&gt;'
+
+curl -i -X POST "$ENDPOINT" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" \
+  --data-binary @order.xml</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · both steps in one go (needs jq, open source: jqlang.org)</span></div><pre><code>TOKEN=$(curl -s -X POST "$TOKEN_URL" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)
+
+curl -i -X POST "$ENDPOINT" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" --data-binary @order.xml</code></pre></div>
+    <p>The token is valid for <code>expires_in</code> seconds (the example shows about 12 hours; your value may differ). Reuse it until it expires instead of fetching a new one per call.</p>
+
+    <h3>Part G: Call the iFlow with basic authentication</h3>
+    <p>The same service key also works with basic authentication: user = <code>clientid</code>, password = <code>clientsecret</code>. No token request is needed.</p>
+    <ol class="steps" start="39">
+      <li><strong>Postman</strong> Duplicate the request (right-click → <strong>Duplicate</strong>). On <strong>Authorization</strong> choose <strong>Basic Auth</strong>, <strong>Username</strong> = clientid, <strong>Password</strong> = clientsecret. Send.</li>
+      <li><strong>Bruno</strong> Clone the request, set <strong>Auth</strong> to <code>Basic Auth</code> with the same values. Send.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · basic authentication with clientid and clientsecret</span></div><pre><code>curl -i -X POST "$ENDPOINT" \
+  -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -H "Content-Type: application/xml" \
+  --data-binary @order.xml</code></pre></div>
+    <div class="callout info"><span class="c-title">Why use quotes around -u</span>Client IDs contain <code>!</code> and <code>|</code>. In Bash, <code>!</code> inside double quotes can trigger history expansion in interactive shells, and <code>|</code> without quotes starts a pipe. Put the values in single-quoted variables as shown, or quote them with single quotes directly.</div>
+
+    <h3>Part H: Read the response</h3>
+    <div class="code"><div class="code-head"><span>HTTP · expected response (curl -i output, headers shortened)</span></div><pre><code>HTTP/1.1 200 OK
+content-type: application/xml
+...
+
+&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;OrderAck&gt;
+  &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+  &lt;Status&gt;RECEIVED&lt;/Status&gt;
+  &lt;ReceivedAt&gt;2026-12-02T10:15:42&lt;/ReceivedAt&gt;
+  &lt;MessageID&gt;AGeZ3kQx1b2c...&lt;/MessageID&gt;
+  &lt;CamelContext&gt;...&lt;/CamelContext&gt;
+&lt;/OrderAck&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>Part of response</th><th>Where it came from</th></tr></thead>
+      <tbody>
+        <tr><td>Status 200</td><td>Default for a successful synchronous HTTPS call</td></tr>
+        <tr><td><code>content-type: application/xml</code></td><td>The <code>Content-Type</code> header you created in the Content Modifier</td></tr>
+        <tr><td>OrderID 4500000101</td><td>XPath property <code>OrderID</code></td></tr>
+        <tr><td>ReceivedAt</td><td>Expression <code>${date:now:...}</code> evaluated on the runtime (server time zone, typically UTC)</td></tr>
+        <tr><td>MessageID</td><td>Property <code>SAP_MessageProcessingLogID</code>: the same ID you search for in Monitor</td></tr>
+        <tr><td>CamelContext</td><td><code>${camelId}</code>: the Camel context name, an internal technical name; the exact value depends on the runtime and is useful mainly for debugging</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps" start="41">
+      <li><strong>Find your message</strong> Go to <span class="path">Monitor → Integrations and APIs → Monitor Message Processing → All Integration Flows</span>. Your call appears with status <strong>Completed</strong>. Click it and compare its <strong>Message ID</strong> with the <code>MessageID</code> in the reply. Monitoring in depth is <a href="08-monitoring-debugging.html">Topic 8</a>.</li>
+    </ol>
+
+    <h3>Part I: The change cycle (edit, save, redeploy)</h3>
+    <p>You will repeat this loop hundreds of times, so learn it properly now.</p>
+    <ol class="steps" start="42">
+      <li><strong>Open the iFlow from Design</strong> <span class="path">Design → Integrations and APIs → ABC_Order_Integration → Artifacts → ABC_Partner_to_CPI_OrderAck</span>. Shortcut: in Manage Integration Content, the artifact details offer a link to navigate to the artifact editor (label may differ by release).</li>
+      <li><strong>Edit</strong> Click <strong>Edit</strong>. Change the body: replace <code>RECEIVED</code> with <code>ACCEPTED</code>.</li>
+      <li><strong>Save and deploy</strong> Click <strong>Save</strong>, then <strong>Deploy</strong>. The new version replaces the running one; the endpoint URL stays the same.</li>
+      <li><strong>Verify</strong> Re-run your curl command. The reply shows <code>ACCEPTED</code>. If it still shows <code>RECEIVED</code>, the deployment has not finished: refresh Manage Integration Content until the status is Started again.</li>
+      <li><strong>Compare versions (optional)</strong> In the Artifacts list, open the actions menu of the iFlow to view its version history (available after <strong>Save as version</strong>). You can revert to a previous version and redeploy it.</li>
+      <li><strong>Undeploy when you are done</strong> In <span class="path">Manage Integration Content</span> select the iFlow and click <strong>Undeploy</strong>. The endpoint returns 404 afterwards. The design-time iFlow is not deleted.</li>
+    </ol>
+    <table>
+      <thead><tr><th>Action</th><th>Changes design time?</th><th>Changes runtime?</th><th>Typical use</th></tr></thead>
+      <tbody>
+        <tr><td>Save</td><td>Yes (draft)</td><td>No</td><td>Work in progress</td></tr>
+        <tr><td>Save as version</td><td>Yes (named version with comment)</td><td>No</td><td>Milestones, before transport</td></tr>
+        <tr><td>Deploy</td><td>No (deploys current draft)</td><td>Yes</td><td>Make changes effective</td></tr>
+        <tr><td>Undeploy</td><td>No</td><td>Yes (removes runtime artifact and endpoint)</td><td>Retire or stop an interface</td></tr>
+        <tr><td>Delete artifact (Design)</td><td>Yes</td><td>Deployed copy keeps running until undeployed (check behaviour in your release)</td><td>Cleanup</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>Every expression used in the lab</h3>
+    <table>
+      <thead><tr><th>Expression</th><th>Where</th><th>Meaning</th><th>Result for order.xml</th></tr></thead>
+      <tbody>
+        <tr><td><code>/Orders/Order/OrderID</code></td><td>Property OrderID, Source Type XPath</td><td>Absolute XPath to the first OrderID element. With Data Type <code>java.lang.String</code> the text value is stored</td><td>4500000101</td></tr>
+        <tr><td><code>${date:now:yyyy-MM-dd'T'HH:mm:ss}</code></td><td>Property ReceivedAt</td><td>Current date and time formatted with Java SimpleDateFormat letters. <code>'T'</code> is a literal T</td><td>2026-12-02T10:15:42</td></tr>
+        <tr><td><code>${property.OrderID}</code></td><td>Body</td><td>Read an exchange property</td><td>4500000101</td></tr>
+        <tr><td><code>${property.SAP_MessageProcessingLogID}</code></td><td>Body</td><td>Read the property CPI sets with the MPL ID</td><td>The Message ID shown in Monitor</td></tr>
+        <tr><td><code>${camelId}</code></td><td>Body</td><td>Name of the Camel context</td><td>Runtime-specific value</td></tr>
+        <tr><td><code>application/xml</code></td><td>Header Content-Type, Constant</td><td>Literal text</td><td>application/xml</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Useful Camel Simple building blocks for first iFlows</h3>
+    <div class="code"><div class="code-head"><span>Camel Simple · cheat sheet</span></div><pre><code>${in.body}                        the current body as text
+${header.Content-Type}            a header (names with hyphens work)
+${header.CamelHttpMethod}         POST, GET, PUT, ...
+${header.CamelHttpQuery}          raw query string, e.g. orderId=4500000101&amp;mode=test
+${property.OrderID}               an exchange property
+${date:now:yyyyMMdd}              20261202
+${date:now:yyyy-MM-dd HH:mm:ss}   2026-12-02 10:15:42
+${exchangeId}                     the Camel exchange ID
+${camelId}                        the Camel context name</code></pre></div>
+    <table>
+      <thead><tr><th>Line</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>${in.body}</code></td><td>Also written <code>${body}</code>. Inserting it into a body template copies the whole incoming payload (loads it into memory).</td></tr>
+        <tr><td><code>${header.CamelHttpQuery}</code></td><td>Set by the HTTPS sender when the URL has a query string. You parse it yourself (Groovy or a Router condition).</td></tr>
+        <tr><td><code>${date:now:...}</code></td><td>Pattern letters: <code>yyyy</code> year, <code>MM</code> month, <code>dd</code> day, <code>HH</code> 24-hour, <code>mm</code> minutes, <code>ss</code> seconds. <code>mm</code> vs <code>MM</code> is the classic bug.</td></tr>
+        <tr><td><code>${exchangeId}</code></td><td>Unique per exchange; differs from the MPL ID. Use the MPL ID for anything a support person will search for.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Variation 1: JSON in, JSON out</h3>
+    <p>The partner sends JSON. Without a converter (Topic 10) you cannot use XPath on JSON, so read a value from a query parameter or header instead and return JSON.</p>
+    <div class="code"><div class="code-head"><span>JSON · request body order.json</span></div><pre><code>{ "OrderID": "4500000102", "Customer": "500000", "Country": "IN" }</code></pre></div>
+    <div class="code"><div class="code-head"><span>Content Modifier · header and body (Type: Expression)</span></div><pre><code>Header   Content-Type   Constant     application/json
+Body:
+{
+  "status": "RECEIVED",
+  "receivedAt": "${date:now:yyyy-MM-dd'T'HH:mm:ss}",
+  "messageId": "${property.SAP_MessageProcessingLogID}",
+  "echo": ${in.body}
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · call with JSON</span></div><pre><code>curl -i -X POST "$ENDPOINT" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" --data-binary @order.json</code></pre></div>
+    <p>Note: <code>${in.body}</code> is inserted without quotes because it is already a JSON object. If the client sends invalid JSON, your reply becomes invalid JSON too; that is acceptable for an echo service, not for production.</p>
+
+    <h3>Variation 2: Order number from a query parameter (GET)</h3>
+    <p>Some partners prefer <code>GET .../http/abc/order/ack?orderId=4500000103</code>. The HTTPS sender accepts GET; <code>CamelHttpQuery</code> holds <code>orderId=4500000103</code>. A short Groovy script (Topic 21) or a regex in Simple can extract it. The simplest no-code check is to echo it:</p>
+    <div class="code"><div class="code-head"><span>Content Modifier · body (Type: Expression)</span></div><pre><code>&lt;OrderAck&gt;
+  &lt;Method&gt;${header.CamelHttpMethod}&lt;/Method&gt;
+  &lt;Query&gt;${header.CamelHttpQuery}&lt;/Query&gt;
+&lt;/OrderAck&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · GET with query string</span></div><pre><code>curl -i -G "$ENDPOINT" -H "Authorization: Bearer $TOKEN" \
+  --data-urlencode "orderId=4500000103"</code></pre></div>
+
+    <h3>Variation 3: Return HTTP 202 Accepted instead of 200</h3>
+    <p>For "fire and forget" partner calls, 202 tells the client the order is accepted for later processing. Add a header in the Content Modifier:</p>
+    <div class="code"><div class="code-head"><span>Content Modifier · Message Header</span></div><pre><code>Action   Name                     Source Type   Source Value
+Create   CamelHttpResponseCode    Constant      202</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · check only the status line</span></div><pre><code>curl -s -o /dev/null -w "%{http_code}\n" -X POST "$ENDPOINT" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" \
+  --data-binary @order.xml
+# prints 202</code></pre></div>
+
+    <h3>Variation 4: CSRF Protected switched on</h3>
+    <p>Select <strong>CSRF Protected</strong> again and redeploy. A plain POST now returns 403. The client must first fetch a token with a non-modifying request carrying <code>X-CSRF-Token: Fetch</code>, keep the session cookies, and send the token on the POST.</p>
+    <div class="code"><div class="code-head"><span>Bash · CSRF handshake with a cookie jar</span></div><pre><code># 1) fetch: the token comes back in the X-CSRF-Token response header
+CSRF=$(curl -s -D - -o /dev/null "$ENDPOINT" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "X-CSRF-Token: Fetch" \
+  -c cookies.txt | grep -i '^x-csrf-token:' | awk '{print $2}' | tr -d '\r')
+echo "CSRF token: $CSRF"
+
+# 2) post: send the token and the same cookies
+curl -i -X POST "$ENDPOINT" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "X-CSRF-Token: $CSRF" \
+  -H "Content-Type: application/xml" \
+  -b cookies.txt --data-binary @order.xml</code></pre></div>
+    <table>
+      <thead><tr><th>Line</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>-D -</code></td><td>Dump response headers to standard output so grep can find the token.</td></tr>
+        <tr><td><code>-c cookies.txt</code> / <code>-b cookies.txt</code></td><td>Save and resend session cookies. The token is bound to the session; without the cookies it is rejected.</td></tr>
+        <tr><td><code>tr -d '\r'</code></td><td>HTTP headers end with CR LF; remove the CR or the token is invalid.</td></tr>
+      </tbody>
+    </table>
+    <p>In Postman, send a GET with header <code>X-CSRF-Token: Fetch</code>, copy the returned token into an environment variable, and add <code>X-CSRF-Token: {{csrf}}</code> to the POST; Postman keeps cookies per domain automatically. Bruno handles cookies similarly in recent versions. How the fetch request is processed (whether it also triggers your iFlow) can vary; check SAP Help for your release.</p>
+
+    <h3>Variation 5: Custom user role</h3>
+    <p>To allow partner A but not partner B to call this endpoint, define a custom role (for example <code>ABC.Partner.OrderAck</code>) via a role template or the instance parameters as documented in SAP Help, set it in <strong>User Role</strong>, and create a separate service instance with that role for partner A. Partner B's key, which has only <code>ESBMessaging.send</code>, now gets 403. Topic 30 covers this fully.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>The warehouse partner (operator of <code>sftp.abc-warehouse.example.com</code>) is also building an outbound API that will push dispatch confirmations to ABC. Before integrating their system, the partner's developers want a stable ABC endpoint to test: TLS, their OAuth client, their payload format and their retry logic. ABC's integration lead decides to deliver a "contract-first" acknowledgement endpoint in <code>abc-dev</code> within one day.</p>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant WP as Warehouse partner system
+  participant UAA as BTP XSUAA abc-dev
+  participant CPI as CPI iFlow OrderAck
+  participant MON as CPI Monitor
+  WP->>UAA: POST oauth token, client credentials
+  UAA-->>WP: access_token, expires_in
+  WP->>CPI: POST http abc order ack, Bearer token, order XML
+  CPI->>CPI: Content Modifier reads OrderID, builds ack
+  CPI-->>WP: HTTP 200, OrderAck XML with MessageID
+  CPI->>MON: MPL Completed with Message ID
+  WP->>WP: Store MessageID with own record
+</pre>
+      <div class="diagram-caption">Figure: The partner obtains a token, calls the endpoint and stores the CPI Message ID so both sides can trace the same message later.</div>
+    </div>
+
+    <h3>Configuration decisions and reasons</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Authentication</td><td>OAuth client credentials with a dedicated instance <code>abc-wh-partner-client</code></td><td>Tokens expire; the secret is not sent on every call; the instance can be deleted to cut off only this partner</td></tr>
+        <tr><td>Basic authentication</td><td>Allowed for the partner's first smoke test only</td><td>Some partner tools need a quick start; tokens are mandatory before go-live</td></tr>
+        <tr><td>CSRF Protected</td><td>Cleared</td><td>System-to-system calls with bearer tokens do not use browser sessions; the CSRF handshake adds a round-trip and fragile cookie handling. Documented in the security concept (see Chapter 9)</td></tr>
+        <tr><td>Address</td><td><code>/abc/order/ack</code>, later <code>/abc/warehouse/dispatch/v1</code></td><td>Company prefix, business object, version suffix for future breaking changes</td></tr>
+        <tr><td>Reply content</td><td>OrderID, status, timestamp, MPL ID</td><td>The MPL ID is the support handle: the partner quotes it in tickets</td></tr>
+        <tr><td>Status code</td><td>200 for now; 202 once processing becomes asynchronous</td><td>Matches HTTP semantics</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build summary</h3>
+    <ul>
+      <li>Package <code>ABC_Order_Integration</code>, iFlow <code>ABC_Partner_to_CPI_OrderAck</code>, built exactly as in Chapter 4.</li>
+      <li>Service instance <code>abc-wh-partner-client</code> (plan integration-flow, role ESBMessaging.send, grant type client credentials); key <code>abc-wh-partner-key</code> shared with the partner through the company's secret-sharing tool, never e-mail.</li>
+      <li>A Bruno collection with the token request and the order call committed to ABC's Git repository, with secrets kept in a local environment file excluded via <code>.gitignore</code>.</li>
+    </ul>
+
+    <h3>Test data in, result out</h3>
+    <div class="code"><div class="code-head"><span>XML · partner test message</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000104&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;NZ&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;100&lt;/Quantity&gt;&lt;Price&gt;45&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · reply</span></div><pre><code>&lt;OrderAck&gt;
+  &lt;OrderID&gt;4500000104&lt;/OrderID&gt;
+  &lt;Status&gt;RECEIVED&lt;/Status&gt;
+  &lt;ReceivedAt&gt;2026-12-02T11:02:07&lt;/ReceivedAt&gt;
+  &lt;MessageID&gt;AGeZ...&lt;/MessageID&gt;
+  &lt;CamelContext&gt;...&lt;/CamelContext&gt;
+&lt;/OrderAck&gt;</code></pre></div>
+
+    <h3>How it is monitored</h3>
+    <ul>
+      <li>The support team filters <span class="path">Monitor Message Processing</span> by artifact <code>ABC_Partner_to_CPI_OrderAck</code> and the last 24 hours each morning.</li>
+      <li>When the partner reports a problem, they quote the <code>MessageID</code>; support pastes it into the ID search field in Monitor.</li>
+      <li>401 and 403 responses never appear in Monitor (they fail before the iFlow). Partner-side logs plus the BTP audit log are the evidence for those; this is agreed in the interface specification.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>Request template (any client)</h3>
+    <table>
+      <thead><tr><th>Part</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Method</td><td>POST (GET for Variation 2)</td></tr>
+        <tr><td>URL pattern</td><td><code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/ack</code></td></tr>
+        <tr><td>Headers</td><td><code>Authorization: Bearer &lt;token&gt;</code> or <code>Basic &lt;base64(clientid:clientsecret)&gt;</code>; <code>Content-Type: application/xml</code></td></tr>
+        <tr><td>Body</td><td>order.xml</td></tr>
+        <tr><td>Expected</td><td>200 OK, OrderAck XML</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Keep environments out of your requests</h3>
+    <p>Put tenant-specific values in variables so the same requests work against abc-dev, abc-qa and abc-prod.</p>
+    <table>
+      <thead><tr><th>Variable</th><th>Example (abc-dev)</th><th>Postman</th><th>Bruno</th><th>curl</th></tr></thead>
+      <tbody>
+        <tr><td>tokenUrl</td><td><code>https://&lt;subdomain&gt;.authentication.eu10.hana.ondemand.com/oauth/token</code></td><td>Environment variable, used as <code>{{tokenUrl}}</code></td><td>Environment variable, used as <code>{{tokenUrl}}</code></td><td><code>$TOKEN_URL</code></td></tr>
+        <tr><td>clientId</td><td>from service key</td><td>Environment, type secret</td><td>Environment, marked secret</td><td><code>$CLIENT_ID</code></td></tr>
+        <tr><td>clientSecret</td><td>from service key</td><td>Environment, type secret</td><td>Environment, marked secret</td><td><code>$CLIENT_SECRET</code></td></tr>
+        <tr><td>rtHost</td><td><code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com</code></td><td><code>{{rtHost}}/http/abc/order/ack</code></td><td><code>{{rtHost}}/http/abc/order/ack</code></td><td><code>$ENDPOINT</code></td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · env file abc-dev.env (add it to .gitignore)</span></div><pre><code>export TOKEN_URL='https://&lt;subdomain&gt;.authentication.eu10.hana.ondemand.com/oauth/token'
+export CLIENT_ID='&lt;clientid&gt;'
+export CLIENT_SECRET='&lt;clientsecret&gt;'
+export ENDPOINT='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/ack'
+# usage: source abc-dev.env</code></pre></div>
+
+    <h3>Testing without your iFlow: verify the token alone</h3>
+    <p>If calls fail and you are not sure whether the key is right, request a token alone. A 200 with an <code>access_token</code> proves the client ID, secret and token URL are correct, so any remaining 401 or 403 must come from the endpoint side (wrong tenant, role, CSRF).</p>
+    <div class="code"><div class="code-head"><span>Bash · token only, show the HTTP status</span></div><pre><code>curl -s -o /dev/null -w "%{http_code}\n" -X POST "$TOKEN_URL" \
+  -u "$CLIENT_ID:$CLIENT_SECRET" -d "grant_type=client_credentials"
+# 200 = credentials OK, 401 = wrong id/secret or token URL</code></pre></div>
+
+    <h3>What to check in Monitor</h3>
+    <ol>
+      <li><span class="path">Monitor → Integrations and APIs → Monitor Message Processing</span>: status Completed, processing time a few milliseconds to a second.</li>
+      <li>Open the message: <strong>Message ID</strong> equals the MessageID in your reply.</li>
+      <li>Switch log level to Trace (Topic 8) and resend: you can open the Content Modifier step and see the properties <code>OrderID</code> and <code>ReceivedAt</code> and the final body.</li>
+    </ol>
+
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>#</th><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Happy path, OAuth</td><td>order.xml, valid bearer token</td><td>200, OrderAck with 4500000101</td><td>Response body; MPL Completed</td></tr>
+        <tr><td>2</td><td>Happy path, basic authentication</td><td>order.xml, <code>-u clientid:clientsecret</code></td><td>200, same reply</td><td>Response; MPL Completed</td></tr>
+        <tr><td>3</td><td>Wrong client secret</td><td>Basic auth with a typo</td><td>401 Unauthorized</td><td>No MPL entry for this call</td></tr>
+        <tr><td>4</td><td>Expired or truncated token</td><td>Bearer with last characters removed</td><td>401</td><td>No MPL entry</td></tr>
+        <tr><td>5</td><td>Wrong plan key</td><td>Credentials from an <code>api</code> plan key</td><td>403 Forbidden (role missing)</td><td>No MPL entry</td></tr>
+        <tr><td>6</td><td>CSRF on, no token</td><td>POST after selecting CSRF Protected</td><td>403</td><td>Response header indicates CSRF token required</td></tr>
+        <tr><td>7</td><td>Wrong path</td><td><code>/http/abc/order/acks</code></td><td>404 Not Found</td><td>No MPL entry</td></tr>
+        <tr><td>8</td><td>Malformed XML</td><td><code>&lt;Orders&gt;&lt;Order&gt;</code> (not closed)</td><td>500 Internal Server Error</td><td>MPL Failed; error mentions XML parsing in the XPath evaluation</td></tr>
+        <tr><td>9</td><td>Missing OrderID</td><td>Valid XML without OrderID</td><td>200 with empty <code>&lt;OrderID/&gt;</code></td><td>Shows that XPath with String returns empty, not an error: you must validate if it matters (Topic 23)</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · negative tests 3, 7 and 8</span></div><pre><code># 3 wrong secret
+curl -s -o /dev/null -w "%{http_code}\n" -X POST "$ENDPOINT" -u "$CLIENT_ID:wrong" \
+  -H "Content-Type: application/xml" --data-binary @order.xml
+
+# 7 wrong path
+curl -s -o /dev/null -w "%{http_code}\n" -X POST "${ENDPOINT}s" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" --data-binary @order.xml
+
+# 8 malformed XML
+curl -i -X POST "$ENDPOINT" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" --data-binary "&lt;Orders&gt;&lt;Order&gt;"</code></pre></div>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h3>Problem 1: 401 Unauthorized</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>HTTP 401, no message in Monitor</td><td>Client response</td><td>Wrong clientid/secret, expired token, token from a different subaccount, or a copy-paste error (trailing space, missing part after <code>|</code>)</td><td>Re-copy values from <span class="path">Instances and Subscriptions → instance → service key → View</span>; fetch a new token</td><td>Store credentials in environment variables; fetch tokens automatically (Postman/Bruno OAuth helper)</td></tr></tbody>
+    </table>
+
+    <h3>Problem 2: 403 Forbidden</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>HTTP 403, no message in Monitor</td><td>Client response; check response headers for a CSRF hint</td><td>(a) CSRF Protected selected and no token, or (b) client lacks the role in User Role, typically because the key is from the <code>api</code> plan or a custom role is not granted</td><td>(a) clear CSRF Protected and redeploy, or do the handshake; (b) create a key from an <code>integration-flow</code> instance with the right role</td><td>Name instances clearly (<code>-iflow-client</code> vs <code>-api-client</code>); document CSRF choice in the interface spec</td></tr></tbody>
+    </table>
+
+    <h3>Problem 3: 404 Not Found</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>HTTP 404</td><td>Client response</td><td>iFlow not deployed or still Starting, typo or case difference in the path, missing <code>/http</code>, or using the design host instead of the runtime host</td><td>Check <span class="path">Manage Integration Content</span> status Started and copy the URL from the <strong>Endpoints</strong> tab</td><td>Always copy, never type, endpoint URLs</td></tr></tbody>
+    </table>
+
+    <h3>Problem 4: 500 Internal Server Error with a Failed message</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>HTTP 500, response body contains an error description or is generic</td><td>Client; Monitor shows status Failed with an error in the MPL</td><td>The iFlow ran and a step failed: invalid XML for the XPath, wrong data type, an expression with a typo such as <code>${propery.OrderID}</code></td><td>Open the failed MPL, read the error details, fix the step, Save, Deploy</td><td>Test with valid and invalid payloads before handing over the endpoint</td></tr></tbody>
+    </table>
+
+    <h3>Problem 5: Deployment stays in Error</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Status Error in Manage Integration Content</td><td>Monitor → Manage Integration Content → select iFlow → Status Details</td><td>Most common in first iFlows: the address is already used by another deployed iFlow, or a model validation problem (missing Data Type on an XPath row)</td><td>Read the status details, change the address or fix the step, redeploy</td><td>Use an address convention with the iFlow's object name; check the editor for warning markers before deploying</td></tr></tbody>
+    </table>
+
+    <h3>Problem 6: Token request fails</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Token call returns 401 with an error such as <code>invalid_client</code> or <code>unauthorized</code></td><td>Postman token dialog or curl output</td><td>Client ID or secret wrong, or token URL from another subaccount; missing <code>/oauth/token</code> at the end of the URL</td><td>Use <code>tokenurl</code> exactly as in the key; Postman: Client Authentication "Send as Basic Auth header"</td><td>Keep one environment per subaccount (dev, qa, prod)</td></tr></tbody>
+    </table>
+
+    <h3>Problem 7: Empty values in the reply</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>200 OK but <code>&lt;OrderID/&gt;</code> is empty</td><td>Response body</td><td>XPath does not match: wrong case (<code>orderid</code>), different root element, or the partner's XML uses a namespace (needs namespace mapping, Topic 9)</td><td>Trace the message, look at the payload before the Content Modifier, correct the XPath</td><td>Agree the payload contract (XSD) with the partner</td></tr></tbody>
+    </table>
+
+    <h3>Decision tree</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Call failed"] --> B{"HTTP status?"}
+  B -->|"401"| C["Check clientid, secret, token expiry, token URL"]
+  B -->|"403"| D{"CSRF Protected selected?"}
+  D -->|"Yes"| D1["Clear it or fetch X-CSRF-Token"]
+  D -->|"No"| D2["Check plan integration-flow and role ESBMessaging.send"]
+  B -->|"404"| E["Check deployed, runtime host, http prefix, path case"]
+  B -->|"500"| F["Open failed MPL in Monitor and read error"]
+  B -->|"200 but wrong data"| G["Trace the message, check XPath and namespaces"]
+</pre>
+      <div class="diagram-caption">Figure: Start from the HTTP status. 401, 403 and 404 never reach your iFlow; 500 always leaves a Failed MPL.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>One service instance per consumer.</strong> Sharing one key across five partners means you cannot revoke one without breaking all. Instances are cheap; incidents are not.</li>
+      <li><strong>CSRF is a browser protection.</strong> It defends against a logged-in browser being tricked into sending a request. Pure machine clients with bearer tokens gain little from it, which is why many projects clear the box for system-to-system iFlows. If a UI5 app or any browser-based client calls the endpoint, keep it on. Make it a documented decision, not a habit.</li>
+      <li><strong>Prefer OAuth over basic authentication.</strong> Basic sends the long-lived secret on every call; a leaked token expires, a leaked secret does not. For high-security partners use client certificates (mTLS, Topic 30).</li>
+      <li><strong>Address design is an API contract.</strong> Once a partner has your URL in their configuration, changing it requires their change process. Use a stable prefix and a version: <code>/abc/warehouse/dispatch/v1</code>.</li>
+      <li><strong>Body ID vs technical ID.</strong> Return the MPL ID to callers. It turns "your system is broken" tickets into a 30-second lookup.</li>
+      <li><strong>Synchronous means timeouts.</strong> The caller waits. Load balancers and client libraries have timeouts (often 60 seconds or less, depending on the client and platform settings). Long processing belongs behind JMS (Topic 27) with 202 returned immediately.</li>
+      <li><strong>Token reuse.</strong> Fetching a token for every message doubles your latency and loads XSUAA. Clients should cache the token until shortly before <code>expires_in</code>.</li>
+      <li><strong>Save vs Save as version vs Deploy.</strong> Save stores a draft; Deploy always deploys the current draft, versioned or not. Save as version before each deploy to QA so you can compare and roll back.</li>
+    </ul>
+
+    <h3>Conventions that survive five years of operations</h3>
+    <table>
+      <thead><tr><th>Object</th><th>Convention</th><th>Example</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td>Package</td><td><code>ABC_&lt;Domain&gt;_Integration</code></td><td>ABC_Order_Integration</td><td>One package per business domain keeps transports small</td></tr>
+        <tr><td>iFlow name and ID</td><td><code>ABC_&lt;Source&gt;_to_&lt;Target&gt;_&lt;Object&gt;</code></td><td>ABC_Partner_to_CPI_OrderAck</td><td>Readable in Monitor without opening the model</td></tr>
+        <tr><td>HTTPS address</td><td><code>/abc/&lt;domain&gt;/&lt;object&gt;/&lt;action&gt;/v&lt;n&gt;</code></td><td>/abc/warehouse/dispatch/v1</td><td>Unique, versionable, groups endpoints by domain</td></tr>
+        <tr><td>Service instance</td><td><code>abc-&lt;consumer&gt;-&lt;plan&gt;-client</code></td><td>abc-whpartner-iflow-client</td><td>Shows who uses it and which plan it has</td></tr>
+        <tr><td>Service key</td><td><code>&lt;instance&gt;-key-&lt;yyyymm&gt;</code></td><td>abc-whpartner-iflow-client-key-202612</td><td>Makes rotation visible</td></tr>
+        <tr><td>Step names</td><td>Verb plus object</td><td>Build Acknowledgement</td><td>MPL and trace become self-explanatory</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Name iFlows <code>ABC_&lt;Source&gt;_to_&lt;Target&gt;_&lt;Object&gt;</code> and decide technical IDs before the first Save</td><td>Leave "IntegrationFlow1" as ID; it shows up forever in Monitor and transports</td></tr>
+        <tr><td>Copy endpoint URLs from the Endpoints tab</td><td>Build URLs by hand from the design host</td></tr>
+        <tr><td>Create a dedicated service instance per consumer</td><td>Hand out one shared key or your own user's password</td></tr>
+        <tr><td>Use OAuth client credentials or certificates in production</td><td>Use basic authentication by default "because it is easier"</td></tr>
+        <tr><td>Return the MPL ID in synchronous replies</td><td>Return only "OK" with no correlation handle</td></tr>
+        <tr><td>Set <code>Content-Type</code> on replies explicitly</td><td>Let clients guess the format</td></tr>
+        <tr><td>Document the CSRF decision per endpoint</td><td>Clear CSRF everywhere without thinking about browser clients</td></tr>
+        <tr><td>Use Save as version before deploying to QA</td><td>Overwrite the only version again and again</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story: the 403 that cost two days</span>A partner integration was stuck for two days with HTTP 403. Credentials were verified three times. The cause: the partner's tool was configured with the service key from an instance created with plan <code>api</code> (used by the team for monitoring scripts), which has no <code>ESBMessaging.send</code>. Lesson: put the plan in the instance name and never reuse a monitoring key for message traffic.</div>
+    <div class="callout warn"><span class="c-title">War story: the vanishing endpoint</span>During a sprint, a developer copied an iFlow to try a change and deployed the copy. Deployment failed because the address was already in use, but in the hurry they changed the original's address instead and redeployed it. The partner received 404 for half a day. Lesson: never touch the address of an iFlow consumers already call; give copies a temporary address like <code>/abc/sandbox/&lt;name&gt;</code>.</div>
+    <div class="callout warn"><span class="c-title">War story: secret in the screenshot</span>A consultant attached a Postman screenshot to a support ticket, with the client secret visible in the Authorization tab. The ticket system was shared with external vendors. The key had to be rotated in production during business hours. Lesson: use environment variables marked secret, and rotate keys on a schedule anyway.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is the difference between an integration package and an integration flow?</summary><div class="answer"><p>A package is a container that groups related artifacts and is the unit of transport and documentation. An integration flow is one artifact inside a package that models the processing of messages for one integration.</p></div></details>
+    <details class="qa"><summary>Q2. What does the Address field of the HTTPS sender adapter contain, and what is the final URL?</summary><div class="answer"><p>A relative path such as <code>/abc/order/ack</code>. The callable URL is the runtime host plus <code>/http</code> plus the address, for example <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/ack</code>. You copy it from Monitor → Manage Integration Content → Endpoints.</p></div></details>
+    <details class="qa"><summary>Q3. Which role does a client need to call an HTTPS endpoint by default, and how does it get it?</summary><div class="answer"><p><code>ESBMessaging.send</code>. On Cloud Foundry you create a Process Integration Runtime service instance with plan <code>integration-flow</code> and that role, then a service key whose client ID and secret the client uses.</p></div></details>
+    <details class="qa"><summary>Q4. In which order does a Content Modifier process its tabs, and why does it matter?</summary><div class="answer"><p>Message Header, then Exchange Property, then Message Body. Therefore the body can reference headers and properties created in the same step, but a header cannot reference a property created in the same step.</p></div></details>
+    <details class="qa"><summary>Q5. Name two ways to authenticate with the integration-flow service key.</summary><div class="answer"><p>OAuth 2.0 client credentials (exchange clientid and clientsecret at <code>tokenurl</code> for a bearer token) and basic authentication with clientid as user and clientsecret as password. Certificate-based keys allow mTLS as a third option.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. A partner calls your endpoint and gets 403. Monitor shows nothing. What do you check?</summary><div class="answer"><p>403 without an MPL means the request was blocked before the iFlow. Check (1) whether CSRF Protected is selected and the partner sends no token, (2) whether their key comes from an <code>integration-flow</code> instance with the role configured in User Role, (3) whether a custom role is used. The absence of an MPL already rules out iFlow logic.</p></div></details>
+    <details class="qa"><summary>Q7. The partner wants to send JSON and get JSON back. What changes?</summary><div class="answer"><p>Nothing on the adapter: HTTPS accepts any content type. XPath cannot be used directly on JSON, so either convert JSON to XML first (Topic 10), or use expressions and Groovy. Set the reply header <code>Content-Type: application/json</code> and build a JSON body.</p></div></details>
+    <details class="qa"><summary>Q8. Processing will take 3 minutes in the future. How do you change the design?</summary><div class="answer"><p>Do not keep the caller waiting. Receive the message, put it into a JMS queue (Topic 27) or another asynchronous channel, reply immediately with 202 and the MPL ID, and process from the queue in a second iFlow. Optionally offer a status endpoint.</p></div></details>
+    <details class="qa"><summary>Q9. Two partners must use the same endpoint, but only partner A should be able to call it. How?</summary><div class="answer"><p>Use a custom user role in the HTTPS adapter and grant it only in partner A's service instance; partner B's instance keeps only <code>ESBMessaging.send</code>. Alternatively use client certificate authorization with A's certificate.</p></div></details>
+    <details class="qa"><summary>Q10. You must move the iFlow from abc-dev to abc-qa. What will be different for the caller?</summary><div class="answer"><p>The runtime host (another tenant), the token URL, and the client ID and secret (a new service instance and key in abc-qa). The path stays the same if the address is unchanged. That is why clients should keep environment-specific values in variables.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. curl returns 404 with your endpoint. List the causes in order of likelihood.</summary><div class="answer"><p>iFlow not deployed or not yet Started; typo or case mismatch in the path; missing <code>/http</code> segment; design host used instead of runtime host; address changed in a later deployment.</p></div></details>
+    <details class="qa"><summary>Q12. The reply contains an empty OrderID but the request clearly has one. Why?</summary><div class="answer"><p>The XPath does not match: the request uses a namespace (for example <code>xmlns="http://abc..."</code>) so <code>/Orders/Order/OrderID</code> finds nothing, or element names differ in case. Trace the message, then use namespace mapping and prefixed XPath (Topic 9).</p></div></details>
+    <details class="qa"><summary>Q13. Deployment status is Error right after deploy. Where do you look first?</summary><div class="answer"><p>Monitor → Manage Integration Content → select the artifact → status details/error. Typical first-iFlow causes: address already used by another deployed artifact, or a model validation problem such as an XPath row without Data Type.</p></div></details>
+
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. When would you keep CSRF protection on for an HTTPS sender?</summary><div class="answer"><p>When browser-based clients (for example a UI5 or web app using session cookies) call the endpoint, because CSRF attacks exploit browser sessions. For pure machine-to-machine traffic with bearer tokens or client certificates the benefit is small and projects often clear it; either way the decision should be part of the security concept.</p></div></details>
+    <details class="qa"><summary>Q15. Compare basic authentication, OAuth client credentials and client certificates for partner access.</summary><div class="answer"><p>Basic: simplest, but the long-lived secret travels on every call. OAuth client credentials: secret used only at the token endpoint, short-lived tokens, standard tooling. Client certificate (mTLS): no shared secret, strongest binding to the partner, but certificate lifecycle management (expiry, renewal) is required. Production partners should use OAuth or certificates.</p></div></details>
+
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw the end-to-end path of a single partner call from token to Monitor entry, naming every component and what can fail at each.</summary><div class="answer"><p>(1) Partner client posts to <code>tokenurl</code> with client ID and secret: can fail with 401 invalid client. (2) XSUAA returns an access token with scope <code>...ESBMessaging.send</code>. (3) Partner posts to the runtime host <code>/http/&lt;address&gt;</code> with the bearer token: load balancer and platform authenticate (401), authorize role (403), check CSRF (403), find the address (404). (4) Camel route runs: HTTPS sender creates the exchange, Content Modifier evaluates header, property, body; step errors give 500 and MPL Failed. (5) End Message returns the body with 200 or the configured status. (6) MPL written with status Completed, searchable by Message ID which the reply contains.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">P-I-A-C-D-E-K-C</div>
+      <p><strong>Package, iFlow, Adapter, Content Modifier, Deploy, Endpoint, Key, Call.</strong> Say it as "Please Insert A Coin, Deploy Every Key Correctly".</p>
+      <p><strong>One-line trick:</strong> 401 is "who are you?", 403 is "I know you, but no", 404 is "nothing deployed here", 500 is "your iFlow tripped".</p>
+      <p><strong>Real-life analogy:</strong> the service key is a visitor badge from reception (XSUAA). OAuth swaps the badge for a day pass (token); basic authentication shows the badge itself at every door.</p>
+      <div class="flow-line"><span>Package</span><i>→</i><span>iFlow</span><i>→</i><span>HTTPS address</span><i>→</i><span>Content Modifier</span><i>→</i><span>Deploy</span><i>→</i><span>Endpoint</span><i>→</i><span>Service key</span><i>→</i><span>Token</span><i>→</i><span>Call</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Remember</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Default sender role</td><td><code>ESBMessaging.send</code></td></tr>
+        <tr><td>Service and plan for callers</td><td>Process Integration Runtime, <code>integration-flow</code></td></tr>
+        <tr><td>Key fields</td><td><code>clientid</code>, <code>clientsecret</code>, <code>tokenurl</code>, <code>url</code></td></tr>
+        <tr><td>URL pattern</td><td>runtime host + <code>/http</code> + address</td></tr>
+        <tr><td>Token request</td><td>POST tokenurl, <code>grant_type=client_credentials</code>, basic auth with ID and secret</td></tr>
+        <tr><td>Content Modifier order</td><td>Header → Property → Body</td></tr>
+        <tr><td>Status code header</td><td><code>CamelHttpResponseCode</code></td></tr>
+        <tr><td>MPL ID property</td><td><code>SAP_MessageProcessingLogID</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Your First iFlow: 3-minute revision</span><span>Topic 7</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>An iFlow is a model in a package; Deploy turns it into a running Camel route reachable at runtime host + <code>/http</code> + address.</td></tr>
+          <tr><td>Why it exists</td><td>To expose integration logic as a secure endpoint that partners and systems can call.</td></tr>
+          <tr><td>Key settings</td><td>HTTPS Address, Authorization User Role, User Role <code>ESBMessaging.send</code>, CSRF Protected; Content Modifier header, property, body.</td></tr>
+          <tr><td>Expressions to remember</td><td><code>${property.OrderID}</code>, <code>${header.CamelHttpQuery}</code>, <code>${date:now:yyyy-MM-dd}</code>, <code>${property.SAP_MessageProcessingLogID}</code>, XPath <code>/Orders/Order/OrderID</code>.</td></tr>
+          <tr><td>Typical errors</td><td>401 credentials or token, 403 CSRF or missing role, 404 not deployed or wrong host/path, 500 step failure (Failed MPL).</td></tr>
+          <tr><td>Performance tip</td><td>Cache tokens until expiry; keep synchronous processing short; move long work behind JMS.</td></tr>
+          <tr><td>Security tip</td><td>One service instance per consumer, OAuth or certificates in production, never share secrets in screenshots or e-mail.</td></tr>
+          <tr><td>Interview one-liner</td><td>"Callers authenticate with a Process Integration Runtime integration-flow service key and need ESBMessaging.send; failures before the iFlow leave no MPL."</td></tr>
+          <tr><td>Memory trick</td><td>P-I-A-C-D-E-K-C: Package, iFlow, Adapter, Content Modifier, Deploy, Endpoint, Key, Call.</td></tr>
+          <tr><td>Senior tip</td><td>Treat the address as a public contract with a version suffix, and return the MPL ID in every synchronous reply.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. Where do you copy the runtime URL of a deployed iFlow from?</summary><div class="answer"><p>Monitor → Integrations and APIs → Manage Integration Content → select the iFlow → Endpoints tab.</p></div></details>
+    <details class="qa"><summary>2. Which plan must the service instance have for calling iFlows, and which for calling CPI APIs?</summary><div class="answer"><p><code>integration-flow</code> for calling iFlows; <code>api</code> for the Cloud Integration OData management APIs.</p></div></details>
+    <details class="qa"><summary>3. Why does a 401 not appear as a failed message in Monitor?</summary><div class="answer"><p>Authentication happens in the platform before the request reaches the iFlow, so no exchange and no MPL are created.</p></div></details>
+    <details class="qa"><summary>4. What is the curl form-parameter for the token request?</summary><div class="answer"><p><code>-d "grant_type=client_credentials"</code> together with <code>-u "clientid:clientsecret"</code>, posted to the <code>tokenurl</code>.</p></div></details>
+    <details class="qa"><summary>5. How do you make the iFlow reply with HTTP 202?</summary><div class="answer"><p>Create header <code>CamelHttpResponseCode</code> with value <code>202</code> in a Content Modifier before the End event.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Customer ping endpoint</span>
+      <p><strong>Goal:</strong> Build <code>ABC_CRM_to_CPI_CustomerPing</code> in package <code>ABC_Order_Integration</code> that Salesforce can call to verify connectivity and that echoes the customer number.</p>
+      <p><strong>Input file:</strong></p>
+      <div class="code"><div class="code-head"><span>XML · customer-ping.xml</span></div><pre><code>&lt;Ping&gt;
+  &lt;Customer&gt;500000&lt;/Customer&gt;
+  &lt;Name&gt;XYZ Retail Ltd.&lt;/Name&gt;
+  &lt;Country&gt;IN&lt;/Country&gt;
+&lt;/Ping&gt;</code></pre></div>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>Address <code>/abc/crm/customer/ping/v1</code>, CSRF Protected cleared, User Role <code>ESBMessaging.send</code>.</li>
+        <li>Reply XML <code>&lt;Pong&gt;</code> with Customer, Country, a timestamp in format <code>yyyyMMddHHmmss</code> and the MPL ID.</li>
+        <li>Reply header <code>Content-Type: application/xml</code> and status 200.</li>
+        <li>A separate service instance <code>abc-crm-client</code> with its own key.</li>
+        <li>Call it with Bruno (OAuth) and with curl (basic authentication).</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> both calls return 200 with Customer 500000; Monitor shows two Completed messages whose IDs match the replies; a call with the <code>abc-iflow-client</code> key also works (same role), and a call with a wrong secret returns 401.</p>
+      <p><strong>Stretch goal:</strong> switch CSRF Protected on and make the curl script perform the fetch-and-post handshake.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Package already exists: open it, Edit, Artifacts, Add → Integration Flow, name <code>ABC_CRM_to_CPI_CustomerPing</code>.</li>
+          <li>Sender named Salesforce → Start, adapter HTTPS, Address <code>/abc/crm/customer/ping/v1</code>, clear CSRF Protected.</li>
+          <li>Content Modifier: header <code>Content-Type</code> Constant <code>application/xml</code>; properties <code>Customer</code> (XPath <code>/Ping/Customer</code>, String), <code>Country</code> (XPath <code>/Ping/Country</code>, String), <code>Stamp</code> (Expression <code>${date:now:yyyyMMddHHmmss}</code>).</li>
+          <li>Body: <code>&lt;Pong&gt;&lt;Customer&gt;${property.Customer}&lt;/Customer&gt;&lt;Country&gt;${property.Country}&lt;/Country&gt;&lt;Stamp&gt;${property.Stamp}&lt;/Stamp&gt;&lt;MessageID&gt;${property.SAP_MessageProcessingLogID}&lt;/MessageID&gt;&lt;/Pong&gt;</code>.</li>
+          <li>Save, Deploy, copy endpoint from Manage Integration Content → Endpoints.</li>
+          <li>BTP cockpit: create instance <code>abc-crm-client</code> (Process Integration Runtime, integration-flow, ESBMessaging.send, client credentials) and key <code>abc-crm-key</code>.</li>
+          <li>Bruno: OAuth 2.0 client credentials with the key; curl: <code>curl -i -X POST "$ENDPOINT" -u "$CLIENT_ID:$CLIENT_SECRET" -H "Content-Type: application/xml" --data-binary @customer-ping.xml</code>.</li>
+          <li>Stretch: use the cookie-jar script from Chapter 5, Variation 4.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

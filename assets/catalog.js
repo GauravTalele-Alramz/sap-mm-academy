@@ -17,6 +17,16 @@ window.ACADEMY = {
       level: "Beginner → Consultant",
       desc: "Materials Management from navigation basics to industry-ready functional consultant: SPRO configuration, Fiori, MM-FI integration, troubleshooting and interviews.",
       status: "live"
+    },
+    {
+      id: "sap-cpi",
+      title: "SAP Cloud Integration (CPI)",
+      category: "SAP & ERP",
+      logo: "CPI",
+      color: "linear-gradient(135deg, #0f8a7e, #0a6ed1)",
+      level: "Beginner → 5-Year Expert",
+      desc: "SAP Integration Suite from first iFlow to senior architect: BTP setup, every iFlow step, mapping, XSLT, Groovy, adapters, security, Cloud Connector, S/4HANA, events, APIs and transports, with hands-on labs.",
+      status: "live"
     }
   ]
 };

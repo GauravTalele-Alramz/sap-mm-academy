@@ -1,0 +1,1001 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transport: cTMS &amp; Content Agent · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="38-ctms-transport.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 38 · Phase 3 · Mastery &amp; Architecture</div>
+    <h1>Transport: cTMS &amp; Content Agent</h1>
+    <p>Move integration packages from abc-dev to abc-qa and abc-prod in a governed, traceable way with SAP Cloud Transport Management and the Content Agent service, know exactly what travels and what you must set up per environment, and automate it with Git and CI/CD.</p>
+    <div class="hero-chips"><span>Cloud Transport Management</span><span>Content Agent</span><span>Transport Node</span><span>Transport Route</span><span>Import Queue</span><span>Destinations</span><span>MTAR</span><span>Externalized Parameters</span><span>Project Piper</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>You never build directly in production. ABC Manufacturing develops in the subaccount <code>abc-dev</code>, tests in <code>abc-qa</code> and runs in <code>abc-prod</code> (<a href="04-btp-account-model.html">Topic 4</a>). Each subaccount has its own Cloud Integration tenant. A <strong>transport</strong> is the controlled copy of design-time content (an integration package and its artifacts) from one tenant to the next, so that QA and production run exactly what was tested.</p>
+    <p>Without a transport tool, people export a ZIP from dev and import it in QA by hand. That works, but nobody can say later who moved what, when, and whether production equals QA. <strong>SAP Cloud Transport Management service (cTMS)</strong> adds a landscape of <strong>transport nodes</strong> connected by <strong>routes</strong>, with <strong>import queues</strong>, approvals and a history. The <strong>Content Agent service</strong> assembles Integration Suite content into a transportable file (an MTA archive, MTAR) and hands it to cTMS.</p>
+
+    <h3>Why this matters</h3>
+    <div class="card-grid">
+      <div class="card"><h4>Audit and compliance</h4><p>Auditors ask: who moved version 1.0.3 of the order iFlow to production, and was it tested? cTMS answers with a log per transport request.</p></div>
+      <div class="card"><h4>Same content everywhere</h4><p>QA and production get the identical package version. No "I fixed it quickly in prod" drift.</p></div>
+      <div class="card"><h4>Separation of duties</h4><p>Developers export; a release manager imports to production. Roles enforce it.</p></div>
+      <div class="card"><h4>Environment-specific configuration</h4><p>URLs, credentials and folders differ per tenant. Transport moves the design; you configure the rest per environment through externalized parameters and security material.</p></div>
+    </div>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Think of a courier service between ABC's three plants. The <strong>Content Agent</strong> packs the parcel (the package becomes an MTAR). <strong>cTMS</strong> is the courier company: it knows the route Dev → QA → Prod (<strong>transport route</strong>), keeps a waiting shelf at each plant (<strong>import queue</strong>), and records every parcel (<strong>transport request</strong>). The <strong>destinations</strong> are the addresses and gate passes the courier needs at each plant. What is <em>not</em> in the parcel: the keys to each plant's safe (<strong>security material</strong>) and local settings (<strong>externalized parameter values</strong>). Each plant keeps its own.</div>
+
+    <h3>Where transport sits</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  subgraph DEV["abc-dev"]
+    D1["Cloud Integration Design"] --> CA["Content Agent service"]
+  end
+  CA -->|"MTAR via destination TransportManagementService"| TMS["Cloud Transport Management"]
+  subgraph LAND["cTMS landscape"]
+    N1["Node ABC_DEV"] -->|"route"| N2["Node ABC_QA"]
+    N2 -->|"route"| N3["Node ABC_PROD"]
+  end
+  TMS --> N1
+  N2 -->|"deploy via destination"| Q["abc-qa Cloud Integration"]
+  N3 -->|"deploy via destination"| P["abc-prod Cloud Integration"]
+</pre>
+      <div class="diagram-caption">Figure: Dev exports through the Content Agent to cTMS. The QA and PROD nodes import into their tenants through destinations. cTMS usually runs in one central subaccount.</div>
+    </div>
+
+    <h3>Transport options compared</h3>
+    <table>
+      <thead><tr><th>Option</th><th>How it works</th><th>Strengths</th><th>Weaknesses</th><th>When to use</th></tr></thead>
+      <tbody>
+        <tr><td>Manual export / import (ZIP)</td><td>Design → package → <strong>Export</strong>; target → Design → <strong>Import</strong></td><td>No setup, works in trial</td><td>No audit trail, error-prone, needs developer access in prod</td><td>Trial, learning, one-off copies</td></tr>
+        <tr><td>Cloud Transport Management (direct)</td><td>Settings → Transport mode Transport Management Service; package <strong>Transport</strong> button pushes to cTMS</td><td>Queues, approvals, logs, SAP-standard</td><td>Setup of service, nodes, routes, destinations</td><td>Most BTP-only landscapes</td></tr>
+        <tr><td>Content Agent service + cTMS</td><td>Content Agent assembles content (also other Integration Suite content such as API Management artifacts) and exports to cTMS</td><td>One mechanism for several content types, UI to select content</td><td>One more service and destinations</td><td>Integration Suite with mixed content, SAP's current recommended direction (check SAP Help)</td></tr>
+        <tr><td>CTS+ (Enhanced Change and Transport System)</td><td>Transport via an ABAP-based CTS+ system (often Solution Manager)</td><td>Combine with on-premise change management (ChaRM)</td><td>Needs an ABAP system, more complex</td><td>Companies that already govern all changes in CTS+/ChaRM</td></tr>
+        <tr><td>MTAR download</td><td>Settings → Transport mode MTAR Download; the Transport action produces an MTAR file you download</td><td>File can be uploaded to a cTMS node manually</td><td>Manual step, file handling</td><td>When the tenant cannot reach cTMS directly</td></tr>
+        <tr><td>Git + API-based CI/CD</td><td>OData API downloads artifacts; pipelines upload and deploy</td><td>Code review, history per file, automation</td><td>Not SAP's transport tool; you build governance</td><td>DevOps-oriented teams, complement to cTMS</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Terminology you will meet in this topic</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Cloud Transport Management (cTMS, TMS)</td><td>BTP service that moves content between subaccounts through nodes, routes and import queues.</td></tr>
+        <tr><td>Content Agent service</td><td>BTP service that collects Integration Suite content, assembles it into an MTAR and exports it to cTMS (or as a file).</td></tr>
+        <tr><td>Transport node</td><td>A logical target in cTMS representing one tenant or environment, for example <code>ABC_QA</code>.</td></tr>
+        <tr><td>Transport route</td><td>Connection between two nodes. Content imported into the source node is forwarded to the target node's queue.</td></tr>
+        <tr><td>Import queue</td><td>List of transport requests waiting at a node to be imported.</td></tr>
+        <tr><td>Transport request</td><td>One shipment: description, owner, content (MTAR), status and log.</td></tr>
+        <tr><td>MTA / MTAR</td><td>Multi-Target Application and its archive file. The container format for transported content.</td></tr>
+        <tr><td>Destination</td><td>Named connection in a BTP subaccount (URL + authentication) used by services to call each other.</td></tr>
+        <tr><td>Content type (node)</td><td>What a node deploys, for example Multi-Target Application.</td></tr>
+        <tr><td>Externalized parameter</td><td>A field in an iFlow written as <code>{{NAME}}</code> whose value is configured per tenant (Configure dialog).</td></tr>
+        <tr><td>Security material</td><td>Credentials, OAuth clients, keys and certificates in Monitor; never transported.</td></tr>
+        <tr><td>Artifact version</td><td>Semantic version such as 1.0.3 saved with <strong>Save as version</strong>; transports carry versions.</td></tr>
+        <tr><td>Discover package</td><td>SAP or partner content copied from Discover; often configure-only (read-only design).</td></tr>
+        <tr><td>CTS+</td><td>Enhanced Change and Transport System, ABAP-based transport for non-ABAP content.</td></tr>
+        <tr><td>Project Piper</td><td>SAP's open-source CI/CD library with ready steps, including steps for Integration Suite artifacts.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>Package <code>ABC_Order_Integration</code> holds the Topic 7 iFlow, the warehouse SFTP iFlow (Topic 29), value mapping <code>ABC_VM_Material</code> (Topic 17) and script collection <code>ABC_Common_Scripts</code>. Version 1.0.0 passed unit tests in dev. The release manager wants it in QA with QA's SFTP folder and QA credentials, and a log of the move.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Package</div><div class="v">ABC_Order_Integration</div></div>
+      <div class="data-card"><div class="k">Source</div><div class="v">abc-dev</div></div>
+      <div class="data-card"><div class="k">Target</div><div class="v">abc-qa</div></div>
+      <div class="data-card"><div class="k">Nodes</div><div class="v">ABC_DEV → ABC_QA → ABC_PROD</div></div>
+      <div class="data-card"><div class="k">cTMS subaccount</div><div class="v">abc-dev (lab) or central</div></div>
+      <div class="data-card"><div class="k">Version</div><div class="v">1.0.0</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+    <p>A real transport needs at least two Cloud Integration tenants. The BTP trial gives you one subaccount, so the honest options are: (1) an enterprise or free-tier global account with <code>abc-dev</code> and <code>abc-qa</code>; (2) a trial where you practise manual export/import and set up cTMS with the QA node pointing back to the same tenant (you learn the mechanics, but the import overwrites your own content: use a copied package); (3) the Git/API route of Chapter 5, which works against one tenant.</p>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Manual export/import, practising cTMS screens</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">sap.com BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>One subaccount only; check cTMS and Content Agent availability in the trial service marketplace</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Two or three subaccounts with Integration Suite</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>cTMS offers a free plan in some offerings; check entitlements</td></tr>
+        <tr><td>SAP Cloud Transport Management</td><td>Nodes, routes, queues</td><td>BTP service marketplace; docs on <a href="https://help.sap.com/docs/cloud-transport-management" target="_blank" rel="noopener">help.sap.com</a></td><td>SAP service</td><td>None: SAP service. Git + CI pipelines cover part of the job</td><td>Subscription (UI) plus service instance (API) in the cTMS subaccount</td></tr>
+        <tr><td>Content Agent service</td><td>Assemble and export Integration Suite content</td><td>BTP service marketplace; docs on <a href="https://help.sap.com/docs/content-agent-service" target="_blank" rel="noopener">help.sap.com</a></td><td>SAP service</td><td>None: SAP service</td><td>Subscription and instance in the source subaccount (abc-dev)</td></tr>
+        <tr><td>Cloud Foundry CLI</td><td>Create instances and keys from the command line</td><td><a href="https://github.com/cloudfoundry/cli" target="_blank" rel="noopener">github.com/cloudfoundry/cli</a></td><td>Open source</td><td>Itself open source</td><td>Optional; the cockpit does the same</td></tr>
+        <tr><td>Git</td><td>Store exported artifacts and pipeline code</td><td><a href="https://git-scm.com" target="_blank" rel="noopener">git-scm.com</a></td><td>Open source</td><td>Itself open source</td><td>Use a private repository</td></tr>
+        <tr><td>GitHub Actions / GitLab CI</td><td>Run export and deploy pipelines</td><td><a href="https://github.com/features/actions" target="_blank" rel="noopener">GitHub Actions</a></td><td>Freemium</td><td><a href="https://www.jenkins.io" target="_blank" rel="noopener">Jenkins</a> (open source), <a href="https://about.gitlab.com/install/" target="_blank" rel="noopener">GitLab CE</a> (open source)</td><td>Store secrets in the CI secret store</td></tr>
+        <tr><td>SAP Continuous Integration and Delivery</td><td>SAP-managed pipelines for Integration Suite artifacts</td><td>BTP service marketplace</td><td>SAP service (free plan in some offerings)</td><td><a href="https://www.project-piper.io" target="_blank" rel="noopener">Project Piper</a> (open source) on Jenkins or GitHub Actions</td><td>Optional</td></tr>
+        <tr><td>curl and jq</td><td>Call the Cloud Integration OData API</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a>, <a href="https://jqlang.org" target="_blank" rel="noopener">jqlang.org</a></td><td>Open source</td><td>Itself open source</td><td>Windows: curl.exe is built in</td></tr>
+        <tr><td>Bruno</td><td>Explore the OData API graphically</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">usebruno.com</a></td><td>Open source (core)</td><td>Itself; Postman is the freemium alternative</td><td>Optional</td></tr>
+        <tr><td>Code editor</td><td>Inspect exported iFlow XML and parameters</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">Visual Studio Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>Exported iFlows are ZIPs with BPMN XML inside</td></tr>
+        <tr><td>7-Zip</td><td>Look inside ZIP and MTAR files</td><td><a href="https://www.7-zip.org" target="_blank" rel="noopener">7-zip.org</a></td><td>Open source</td><td>Itself open source</td><td>MTAR is a ZIP with a manifest</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles</h3>
+    <table>
+      <thead><tr><th>Where</th><th>Role / role collection (typical names)</th><th>What it allows</th></tr></thead>
+      <tbody>
+        <tr><td>cTMS subaccount</td><td><code>TMS_LandscapeOperator</code></td><td>Configure nodes and routes</td></tr>
+        <tr><td>cTMS subaccount</td><td><code>TMS_Import_Operator</code></td><td>Import into nodes</td></tr>
+        <tr><td>cTMS subaccount</td><td><code>TMS_Export_Operator</code></td><td>Upload and export content to nodes</td></tr>
+        <tr><td>cTMS subaccount</td><td><code>TMS_Admin</code>, <code>TMS_Viewer</code></td><td>Everything / read only</td></tr>
+        <tr><td>abc-dev Cloud Integration</td><td><code>PI_Administrator</code> or a role with WorkspacePackagesTransport</td><td>Use the Transport button and change Settings → Transport</td></tr>
+        <tr><td>abc-dev</td><td>Content Agent role collections (names vary, for example an administrator and an assembly role)</td><td>Use the Content Agent UI and export</td></tr>
+        <tr><td>Target subaccounts</td><td>Space Developer in the Cloud Foundry space (for the deploy service destination user)</td><td>Allows cTMS to deploy the MTAR</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Names change</span>Role templates are generated when you subscribe. Check <span class="path">BTP cockpit → Security → Role Collections</span> after subscribing and filter for <code>TMS</code> and <code>Content</code>. Labels may differ by release; check SAP Help.</div>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="04-btp-account-model.html">Topic 4</a>: subaccounts, Cloud Foundry orgs and spaces.</li>
+      <li><a href="05-integration-suite-setup.html">Topic 5</a>: service instances and keys of Process Integration Runtime.</li>
+      <li><a href="27-exception-handling-jms-retry.html">Topic 27</a> and <a href="29-mail-sftp-compression.html">Topic 29</a>: iFlows with externalized parameters.</li>
+      <li><a href="30-security-essentials.html">Topic 30</a>: security material that must exist in every tenant.</li>
+      <li><a href="22-groovy-advanced.html">Topic 22</a>: number ranges, which are per tenant.</li>
+      <li><a href="37-api-management.html">Topic 37</a>: API Management content that the Content Agent can also transport.</li>
+    </ul>
+
+    <h3>4. Sample files you will use</h3>
+    <div class="code"><div class="code-head"><span>Text · transport-checklist-ABC_Order_Integration.txt</span></div><pre><code>Package:  ABC_Order_Integration   Version: 1.0.0
+Artifacts:
+  ABC_Partner_to_CPI_OrderAck      1.0.0  params: none
+  ABC_S4_to_SFTP_SalesOrder        1.0.0  params: SFTP_HOST, SFTP_DIR, SFTP_CRED, PROXY_LOCATION
+  ABC_VM_Material                  1.0.0  (value mapping)
+  ABC_Common_Scripts               1.0.0  (script collection)
+Per-tenant objects (create BEFORE deploy in target):
+  User Credentials  ABC_SFTP_QA_USER, ABC_GMAIL_SMTP
+  Known hosts       sftp.abc-warehouse.example.com
+  Number range      ABC_NR_ORDERACK
+QA values:
+  SFTP_HOST = sftp-qa.abc-warehouse.example.com:22
+  SFTP_DIR  = /inbound/orders_qa
+  SFTP_CRED = ABC_SFTP_QA_USER
+  PROXY_LOCATION = ABC_PUNE</code></pre></div>
+
+    <h3>5. Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Status</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>Two Cloud Integration tenants (abc-dev, abc-qa)</td><td><span class="badge mandatory">Mandatory</span> for a real transport</td><td>Both Design UIs open</td></tr>
+        <tr><td>cTMS subscription and instance</td><td><span class="badge mandatory">Mandatory</span></td><td>cTMS UI opens; service key exists</td></tr>
+        <tr><td>Content Agent subscription and instance</td><td><span class="badge optional">Optional</span> (needed for the Content Agent path)</td><td>Content Agent UI opens</td></tr>
+        <tr><td>Process Integration Runtime instance, plan <code>api</code>, role WorkspacePackagesTransport, in abc-dev</td><td><span class="badge mandatory">Mandatory</span></td><td>Service key with clientid and url</td></tr>
+        <tr><td>All artifacts saved as version</td><td><span class="badge mandatory">Mandatory</span></td><td>No "Draft" label on artifacts</td></tr>
+        <tr><td>Per-tenant security material list</td><td><span class="badge mandatory">Mandatory</span></td><td>Checklist file above</td></tr>
+        <tr><td>Git repository and CI runner</td><td><span class="badge optional">Optional</span></td><td>Chapter 5 variations</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+    <h3>3.1 What happens during a cTMS transport</h3>
+    <ol>
+      <li><strong>Trigger.</strong> A developer clicks <strong>Transport</strong> on the package in abc-dev (direct mode) or selects content in the Content Agent UI.</li>
+      <li><strong>Collect.</strong> The tenant's transport module reads the package and the saved versions of its artifacts. In Content Agent mode, the Content Agent calls the tenant through the <code>CloudIntegration</code> destination and assembles an MTAR through its assembly engine.</li>
+      <li><strong>Export.</strong> The MTAR is uploaded to cTMS through the <code>TransportManagementService</code> destination, attached to a new transport request and placed on the source node <code>ABC_DEV</code>. Because a route exists, the request appears in the import queue of <code>ABC_QA</code>.</li>
+      <li><strong>Import.</strong> An import operator selects the request in the <code>ABC_QA</code> queue and clicks <strong>Import</strong>. cTMS uses the destination of the node to deploy the MTAR to abc-qa. The package appears (or is updated) in abc-qa Design.</li>
+      <li><strong>Forward.</strong> After a successful import, the request is forwarded to the next node in the route (<code>ABC_PROD</code>) and waits there.</li>
+      <li><strong>Configure and deploy.</strong> In abc-qa, you configure externalized parameters, create security material, and deploy the iFlows if the import did not deploy them (behaviour depends on content type and release; check SAP Help).</li>
+    </ol>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant Dev as Developer in abc-dev
+  participant CA as Content Agent
+  participant TMS as cTMS
+  participant Op as Import operator
+  participant QA as abc-qa tenant
+  Dev->>CA: select package ABC_Order_Integration, Export
+  CA->>CA: assemble MTAR via CloudIntegration destination
+  CA->>TMS: upload MTAR to node ABC_DEV
+  TMS->>TMS: forward request to ABC_QA import queue
+  Op->>TMS: Import request in ABC_QA
+  TMS->>QA: deploy MTAR via node destination
+  QA-->>TMS: result and log
+  TMS->>TMS: forward to ABC_PROD queue
+</pre>
+      <div class="diagram-caption">Figure: The life of a transport request. Every arrow between services is a destination with its own credentials.</div>
+    </div>
+
+    <h3>3.2 Integration Suite: Settings → Transport</h3>
+    <p><span class="path">Cloud Integration (abc-dev) → Settings → Integrations → Transport → Edit</span> (label may differ by release; in older UIs <span class="path">Settings → Transport</span>).</p>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Transport</td><td><strong>Transport Mode</strong></td><td>None, Transport Management Service, MTAR Download, CTS+ (Enhanced Change and Transport System) (labels vary)</td><td>What the <strong>Transport</strong> button on a package does</td><td>Transport Management Service</td><td>None hides the button; only one mode at a time</td></tr>
+        <tr><td>Transport</td><td><strong>Check Configuration</strong> (button, where offered)</td><td>Action</td><td>Tests the required destinations</td><td>Run after every change</td><td>Reports missing or failing destinations by name</td></tr>
+        <tr><td>Transport</td><td>Content Agent option</td><td>On / off (release-dependent)</td><td>Route transports through the Content Agent service</td><td>On when Content Agent is subscribed</td><td>Newer releases may handle this through the Content Agent UI instead; check SAP Help</td></tr>
+        <tr><td>Transport</td><td><strong>Save</strong></td><td>Action</td><td>Persists the mode</td><td>Save</td><td>Requires the admin role</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 Destinations in the source subaccount (abc-dev)</h3>
+    <p>Created in <span class="path">BTP cockpit → abc-dev → Connectivity → Destinations → New Destination</span>. Names must be exactly as SAP Help specifies; the names below are the ones documented for Cloud Integration transport (verify against your release).</p>
+    <table>
+      <thead><tr><th>Destination name</th><th>URL</th><th>Authentication</th><th>Credentials from</th><th>Used by</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>TransportManagementService</code></td><td>The <code>uri</code> value of the cTMS service key</td><td>OAuth2ClientCredentials</td><td>cTMS service key: <code>uaa.clientid</code>, <code>uaa.clientsecret</code>, token URL = <code>uaa.url</code> + <code>/oauth/token</code></td><td>Tenant or Content Agent to upload to cTMS</td><td>Most common mistake: token URL without <code>/oauth/token</code></td></tr>
+        <tr><td><code>CloudIntegration</code></td><td><code>https://&lt;tenant&gt;.it-cpi0XX.cfapps.eu10.hana.ondemand.com/api/1.0/transportmodule/Transport</code></td><td>OAuth2ClientCredentials</td><td>Process Integration Runtime instance, plan <code>api</code>, role <code>WorkspacePackagesTransport</code>: <code>clientid</code>, <code>clientsecret</code>, <code>tokenurl</code></td><td>Content Agent to read Cloud Integration content</td><td>Use the tenant management host (no <code>-rt</code>), not the runtime host</td></tr>
+        <tr><td><code>ContentAssemblyService</code></td><td>The URL from the Content Agent service key</td><td>OAuth2ClientCredentials</td><td>Content Agent service instance key</td><td>Cloud Integration to call the Content Agent assembly</td><td>Needed only for the Content Agent path</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Hedge on names and URLs</span>Destination names (<code>TransportManagementService</code>, <code>CloudIntegration</code>, <code>ContentAssemblyService</code>) and the transport module path are taken from SAP's setup guides for Cloud Integration transport. SAP adjusts these guides when the Content Agent evolves. Before creating them, open SAP Help "Content Transport Using Cloud Transport Management" for your release and compare field by field.</div>
+
+    <h3>3.4 cTMS: nodes, routes, destinations for import</h3>
+    <table>
+      <thead><tr><th>Object</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Node</td><td><strong>Name</strong></td><td>Letters, digits, underscore</td><td>Identifies the environment</td><td><code>ABC_DEV</code>, <code>ABC_QA</code>, <code>ABC_PROD</code></td><td>Cannot be renamed; keep it short and meaningful</td></tr>
+        <tr><td>Node</td><td><strong>Description</strong></td><td>Text</td><td>Documentation</td><td>Cloud Integration QA tenant</td><td>None</td></tr>
+        <tr><td>Node</td><td><strong>Allow Upload to Node</strong></td><td>On / off</td><td>Accept content uploaded directly (source node)</td><td>On for ABC_DEV only</td><td>Off for QA and PROD to force the route</td></tr>
+        <tr><td>Node</td><td><strong>Forward Mode</strong></td><td>Auto, Pre-Import, Post-Import (varies)</td><td>When requests are forwarded to the next node</td><td>Post-Import (default style)</td><td>Pre-Import forwards before import; rarely what you want for PROD</td></tr>
+        <tr><td>Node</td><td><strong>Content Type</strong></td><td>Multi-Target Application, others</td><td>How the node deploys content</td><td>Multi-Target Application</td><td>Source node needs no content type if it does not deploy</td></tr>
+        <tr><td>Node</td><td><strong>Destination</strong></td><td>Destination in the cTMS subaccount</td><td>Target system for import</td><td><code>ABC_QA_DEPLOY</code></td><td>Missing destination = upload works, import fails</td></tr>
+        <tr><td>Node</td><td><strong>Deployment Strategy</strong> / parameters</td><td>Content-type specific</td><td>Options for MTA deploy</td><td>Default</td><td>Check SAP Help for MTA deploy options</td></tr>
+        <tr><td>Route</td><td><strong>Name</strong>, <strong>Source Node</strong>, <strong>Target Node</strong></td><td>Nodes</td><td>Connects two nodes</td><td><code>ABC_DEV_to_QA</code>, <code>ABC_QA_to_PROD</code></td><td>Without a route, nothing reaches the next queue</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Import destination (in cTMS subaccount)</th><th>URL pattern</th><th>Authentication</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td><code>ABC_QA_DEPLOY</code></td><td><code>https://deploy-service.cf.eu10.hana.ondemand.com/slprot/&lt;qa-org&gt;/&lt;qa-space&gt;/slp</code></td><td>BasicAuthentication with a platform user that is Space Developer in the QA space; OAuth-based options exist in newer releases</td><td>The MTA deploy service of Cloud Foundry; org and space names are case-sensitive</td></tr>
+        <tr><td><code>ABC_PROD_DEPLOY</code></td><td>Same pattern with prod org and space</td><td>Same</td><td>Use a dedicated technical user; never a personal user</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Import destination hedge</span>For MTA content the documented target is the Cloud Foundry deploy service with the <code>/slprot/&lt;org&gt;/&lt;space&gt;/slp</code> path. Supported authentication types (basic with a platform user, OAuth2 password, or newer options) change over time and users with two-factor authentication do not work for basic authentication. Check SAP Help before you choose.</div>
+
+    <h3>3.5 Transport request statuses</h3>
+    <table>
+      <thead><tr><th>Status</th><th>Meaning</th><th>What you do</th></tr></thead>
+      <tbody>
+        <tr><td>Initial</td><td>Waiting in the queue</td><td>Import when ready</td></tr>
+        <tr><td>Running</td><td>Import in progress</td><td>Wait; refresh</td></tr>
+        <tr><td>Succeeded</td><td>Imported without errors</td><td>Configure and test in the target</td></tr>
+        <tr><td>Warning</td><td>Imported with warnings</td><td>Read the log</td></tr>
+        <tr><td>Error</td><td>Import failed</td><td>Read the log, fix, <strong>Reset</strong> and re-import (if offered)</td></tr>
+        <tr><td>Fatal</td><td>Import failed in a way that cannot be repeated</td><td>Create a new transport</td></tr>
+        <tr><td>Repeatable</td><td>Can be imported again (for example after reset)</td><td>Re-import</td></tr>
+        <tr><td>Deleted</td><td>Removed from the queue</td><td>None</td></tr>
+      </tbody>
+    </table>
+    <p>Status names follow the cTMS documentation; check SAP Help for your release.</p>
+
+    <h3>3.6 What is and is not transported</h3>
+    <table>
+      <thead><tr><th>Object</th><th>Transported?</th><th>What to do in the target</th></tr></thead>
+      <tbody>
+        <tr><td>Integration package metadata, documents</td><td>Yes</td><td>Nothing</td></tr>
+        <tr><td>iFlows, message mappings, script collections, XSLT/Groovy resources, value mapping artifacts</td><td>Yes (the saved versions)</td><td>Deploy (if not deployed by import)</td></tr>
+        <tr><td>Value mapping values</td><td>Yes, as part of the value mapping artifact</td><td>If values must differ per environment, maintain them in the target, knowing the next transport overwrites them; or split into environment-specific artifacts</td></tr>
+        <tr><td>Externalized parameter values configured with Configure</td><td>Default values travel with the iFlow; tenant-specific configured values do not overwrite the target (behaviour can vary; check SAP Help)</td><td>Configure per tenant; keep a parameter sheet</td></tr>
+        <tr><td>Security material (User Credentials, OAuth2 Client Credentials, Secure Parameters, PGP keys, known hosts)</td><td>No</td><td>Create with the same names in each tenant</td></tr>
+        <tr><td>Keystore entries and certificates</td><td>No</td><td>Upload per tenant</td></tr>
+        <tr><td>JDBC data sources</td><td>No</td><td>Create per tenant (Topic 34)</td></tr>
+        <tr><td>Number ranges</td><td>No</td><td>Create per tenant with distinct ranges (Topic 22)</td></tr>
+        <tr><td>Data stores, variables, JMS queues, message logs</td><td>No (runtime data)</td><td>Created at runtime</td></tr>
+        <tr><td>Partner Directory entries, access policies, user role assignments</td><td>No</td><td>Maintain per tenant (APIs or UI)</td></tr>
+        <tr><td>Deployment state</td><td>Depends on content type and release</td><td>Verify in Monitor; deploy if needed</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">Neo vs Cloud Foundry and release differences</span>On Neo, Cloud Integration used a solution export to cTMS or CTS+ with different destination names. On Cloud Foundry the transport module and Content Agent apply. SAP keeps expanding the Content Agent (more content types, UI changes). Everything about exact labels and default behaviour in this topic: check SAP Help for your release.</div>
+
+    <h3>3.7 Content Agent service in detail</h3>
+    <p>The Content Agent service is a separate BTP service with its own UI. It lists the content providers it can read (Cloud Integration, API Management and other content types depending on release), lets you select content and its dependencies, assembles an MTAR and exports it to cTMS or offers it for download.</p>
+    <table>
+      <thead><tr><th>Area</th><th>Field / function</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Subscription</td><td>Plan</td><td>Plans offered in your global account (for example free or standard)</td><td>Gives access to the Content Agent UI</td><td>As entitled</td><td>Subscribe in the source subaccount (abc-dev)</td></tr>
+        <tr><td>Service instance</td><td>Plan</td><td>Instance plan offered</td><td>Provides the API credentials used by the ContentAssemblyService destination</td><td><code>abc-content-agent</code></td><td>Create a key and copy values exactly</td></tr>
+        <tr><td>UI: content providers</td><td>Provider list</td><td>Cloud Integration, API Management, others</td><td>Where content is read from</td><td>Cloud Integration</td><td>A provider only appears when its destination works</td></tr>
+        <tr><td>UI: select content</td><td>Package / artifact selection</td><td>Packages, API proxies, products</td><td>What goes into the MTAR</td><td><code>ABC_Order_Integration</code></td><td>Dependencies (for example API provider of a proxy) may be added automatically or must be selected; review the list</td></tr>
+        <tr><td>UI: export mode</td><td>Transport via cTMS or download</td><td>Options vary</td><td>Push to cTMS node or save MTAR file</td><td>cTMS</td><td>cTMS export uses <code>TransportManagementService</code></td></tr>
+        <tr><td>UI: export</td><td>Transport description</td><td>Text</td><td>Becomes the transport request description</td><td><code>CHG-2026-0412 ABC_Order_Integration 1.0.1</code></td><td>Put the ticket ID first; it is what people search for</td></tr>
+        <tr><td>UI: activities / monitor</td><td>Export history</td><td>Read only</td><td>Status and log of each assembly and export</td><td>Success</td><td>Look here first when no request reaches cTMS</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Hedge</span>The Content Agent UI changed several times. Field labels above describe the function, not necessarily the exact text. Check SAP Help "Content Agent service" for your release.</div>
+
+    <h3>3.8 Versions, package versions and semantic versioning</h3>
+    <table>
+      <thead><tr><th>Object</th><th>How versioned</th><th>Example</th><th>Transport behaviour</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Artifact (iFlow, mapping, script collection, value mapping)</td><td><strong>Save as version</strong> with version number and comment</td><td>1.0.0, 1.0.1</td><td>Saved version travels</td><td>Draft changes after the last version are not included (or behaviour varies); always save a version first</td></tr>
+        <tr><td>Package</td><td>Version field in package header</td><td>1.0.1</td><td>Visible in target</td><td>Not automatically raised when an artifact changes; maintain it consciously</td></tr>
+        <tr><td>Version history</td><td>Artifact → <strong>Version History</strong></td><td>List with comments</td><td>History in target starts with imported versions</td><td>You can revert to an older version in dev and transport it as a new version</td></tr>
+        <tr><td>Discover content</td><td>Vendor versions; "Update available" notification</td><td>SAP 1.0.7 to 1.0.8</td><td>Update in dev, then transport</td><td>Copied (edited) standard content loses update notifications</td></tr>
+      </tbody>
+    </table>
+    <p>Rule of thumb for ABC: <strong>MAJOR</strong> for interface-breaking changes (new mandatory field for the partner), <strong>MINOR</strong> for compatible new features (new optional routing), <strong>PATCH</strong> for fixes. The version comment always starts with the change ticket.</p>
+
+    <h3>3.9 Externalized parameters across environments</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Detail</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td>Define</td><td>In the iFlow editor, write <code>{{NAME}}</code> in a field or use <strong>Externalize</strong> on the adapter/step</td><td>SFTP Directory <code>{{SFTP_DIR}}</code></td></tr>
+        <tr><td>Default value</td><td>Set in the Externalization editor; stored in the artifact (<code>parameters.prop</code>)</td><td><code>/inbound/orders_dev</code></td></tr>
+        <tr><td>Configure</td><td>Artifact → <strong>Configure</strong>; per tenant value</td><td>QA: <code>/inbound/orders_qa</code></td></tr>
+        <tr><td>Transport</td><td>Defaults travel; configured values in the target are kept on re-import in common releases (verify)</td><td>QA value survives 1.0.1 import</td></tr>
+        <tr><td>Automation</td><td>OData <code>$links/Configurations</code>, Piper <code>integrationArtifactUpdateConfiguration</code></td><td>Chapter 5</td></tr>
+        <tr><td>Good candidates</td><td>Hosts, URLs, folders, credential names, mail recipients, timeouts, cron schedules, location IDs</td><td><code>SFTP_CRED</code>, <code>MAIL_TO</code></td></tr>
+        <tr><td>Bad candidates</td><td>Secrets (use security material), large lookup tables (use value mapping or data store)</td><td>Passwords</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p><strong>Lab goal:</strong> transport package <code>ABC_Order_Integration</code> version 1.0.0 from <code>abc-dev</code> to <code>abc-qa</code> with cTMS, then configure the externalized parameters and security material in abc-qa and deploy. For simplicity, cTMS lives in abc-dev in this lab; in real landscapes it usually runs in a central or production-owned subaccount.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Prepare package: save versions"] --> B["cTMS subscription, roles, instance, key"]
+  B --> C["Nodes ABC_DEV, ABC_QA, ABC_PROD and routes"]
+  C --> D["Destinations in abc-dev"]
+  D --> E["Settings: Transport Mode"]
+  E --> F["Transport package from Design"]
+  F --> G["Import in ABC_QA queue"]
+  G --> H["abc-qa: security material and parameters"]
+  H --> I["Deploy and test in abc-qa"]
+</pre>
+      <div class="diagram-caption">Figure: Lab sequence. One-time setup (B to E) is done once per landscape; F to I repeat for each release.</div>
+    </div>
+
+    <h3>Part A: prepare the package in abc-dev</h3>
+    <ol class="steps">
+      <li><strong>Open the package</strong> <span class="path">Design → Integrations and APIs → ABC_Order_Integration → Artifacts</span>.</li>
+      <li><strong>Save versions</strong> For each artifact still marked Draft, open it, click <strong>Save as version</strong>, version <code>1.0.0</code>, comment <code>First QA release</code>.
+        <div class="callout tip"><span class="c-title">What you should see</span>Every artifact shows a version number and no Draft label. The package Overview shows its own version too (set it in the package header, for example 1.0.0).</div></li>
+      <li><strong>Check externalized parameters</strong> Open <code>ABC_S4_to_SFTP_SalesOrder</code> → <strong>Configure</strong>. Note each parameter (SFTP_HOST, SFTP_DIR, SFTP_CRED, PROXY_LOCATION) into the checklist file from Chapter 2.</li>
+    </ol>
+
+    <h3>Part B: Cloud Transport Management</h3>
+    <ol class="steps" start="4">
+      <li><strong>Entitlement</strong> <span class="path">BTP cockpit → abc-dev → Entitlements → Edit → Add Service Plans</span>, search <strong>Cloud Transport Management</strong>, add the subscription plan and the instance plan available to you (for example <code>standard</code>, or a free plan). Save.</li>
+      <li><strong>Subscribe</strong> <span class="path">Services → Service Marketplace → Cloud Transport Management → Create</span>, type Subscription. Wait until Subscribed.</li>
+      <li><strong>Roles</strong> <span class="path">Security → Role Collections</span>: create <code>ABC_TMS_Admin</code> with role <code>Administrator</code> of the TMS application (or use generated collections such as <code>TMS_Admin</code>), assign to your user. Log out and in.</li>
+      <li><strong>Instance and key</strong> <span class="path">Service Marketplace → Cloud Transport Management → Create</span>, runtime Cloud Foundry, plan <code>standard</code>, instance name <code>abc-tms</code>. Then create service key <code>abc-tms-key</code>.
+        <div class="callout tip"><span class="c-title">What you should see</span>The key JSON contains a <code>uri</code> (the cTMS API URL) and a <code>uaa</code> object with <code>clientid</code>, <code>clientsecret</code> and <code>url</code>.</div></li>
+    </ol>
+    <div class="code"><div class="code-head"><span>JSON · cTMS service key (shortened, values invented)</span></div><pre><code>{
+  "uri": "https://transport-service-app-backend.ts.cfapps.eu10.hana.ondemand.com",
+  "uaa": {
+    "clientid": "sb-abc-tms!b1234|alm-ts-backend!b1066",
+    "clientsecret": "*****",
+    "url": "https://abc-dev.authentication.eu10.hana.ondemand.com"
+  }
+}</code></pre></div>
+    <ol class="steps" start="8">
+      <li><strong>Open the cTMS UI</strong> <span class="path">Instances and Subscriptions → Cloud Transport Management → Go to Application</span>.</li>
+      <li><strong>Create node ABC_DEV</strong> <span class="path">Transport Nodes → Create (+)</span>: Name <code>ABC_DEV</code>, Description <code>Cloud Integration DEV</code>, <strong>Allow Upload to Node</strong> on, no content type, no destination. OK.</li>
+      <li><strong>Create the QA deploy destination</strong> In the cTMS subaccount: <span class="path">Connectivity → Destinations → New Destination</span>: Name <code>ABC_QA_DEPLOY</code>, Type HTTP, URL <code>https://deploy-service.cf.eu10.hana.ondemand.com/slprot/&lt;qa-org&gt;/&lt;qa-space&gt;/slp</code>, Proxy Type Internet, Authentication BasicAuthentication, User/Password of a technical platform user that is Space Developer in the abc-qa space (check SAP Help for supported authentication). Save.</li>
+      <li><strong>Create node ABC_QA</strong> Name <code>ABC_QA</code>, <strong>Allow Upload to Node</strong> off, Content Type <code>Multi-Target Application</code>, Destination <code>ABC_QA_DEPLOY</code>. OK.</li>
+      <li><strong>Create node ABC_PROD</strong> Same with destination <code>ABC_PROD_DEPLOY</code> (create it the same way for abc-prod).</li>
+      <li><strong>Create routes</strong> <span class="path">Transport Routes → Create</span>: <code>ABC_DEV_to_QA</code> (ABC_DEV → ABC_QA) and <code>ABC_QA_to_PROD</code> (ABC_QA → ABC_PROD).
+        <div class="callout tip"><span class="c-title">What you should see</span>The <strong>Landscape Visualization</strong> shows three boxes connected by two arrows.</div></li>
+    </ol>
+
+    <h3>Part C: destinations and transport mode in abc-dev</h3>
+    <ol class="steps" start="14">
+      <li><strong>API service key for CPI</strong> In abc-dev create a Process Integration Runtime instance, plan <code>api</code>, name <code>abc-cpi-transport</code>, role <code>WorkspacePackagesTransport</code>, and a service key. Note <code>url</code> (tenant management host), <code>clientid</code>, <code>clientsecret</code>, <code>tokenurl</code>.</li>
+      <li><strong>Destination TransportManagementService</strong> New destination: Name <code>TransportManagementService</code>, Type HTTP, URL = cTMS key <code>uri</code>, Proxy Type Internet, Authentication <code>OAuth2ClientCredentials</code>, Client ID = <code>uaa.clientid</code>, Client Secret = <code>uaa.clientsecret</code>, Token Service URL = <code>uaa.url</code> + <code>/oauth/token</code>. Save, then <strong>Check Connection</strong>.
+        <div class="callout tip"><span class="c-title">What you should see</span>A connection check that reaches the host. Some services answer with 401 or 404 on the root path; that still proves reachability. The real proof is the Check Configuration in step 18.</div></li>
+      <li><strong>Destination CloudIntegration</strong> (Content Agent path) Name <code>CloudIntegration</code>, URL <code>https://&lt;tenant&gt;.it-cpi0XX.cfapps.eu10.hana.ondemand.com/api/1.0/transportmodule/Transport</code>, Authentication <code>OAuth2ClientCredentials</code> with the values from step 14.</li>
+      <li><strong>Destination ContentAssemblyService</strong> (Content Agent path) Subscribe to Content Agent, create its instance and key, then destination <code>ContentAssemblyService</code> with URL and OAuth values from that key (fields as documented in SAP Help).</li>
+      <li><strong>Transport mode</strong> In Cloud Integration abc-dev: <span class="path">Settings → Integrations → Transport → Edit</span>, Transport Mode <strong>Transport Management Service</strong>, Save. Click <strong>Check Configuration</strong> where offered.
+        <div class="callout tip"><span class="c-title">What you should see</span>The check lists the destinations as successful. A failing line names the destination to fix.</div></li>
+    </ol>
+
+    <h3>Part D: transport and import</h3>
+    <ol class="steps" start="19">
+      <li><strong>Transport the package</strong> <span class="path">Design → Integrations and APIs</span>, select <code>ABC_Order_Integration</code> (or open it), click <strong>Transport</strong>. Transport Comment <code>ABC_Order_Integration 1.0.0 to QA</code>. Click <strong>Transport</strong>.
+        <div class="callout tip"><span class="c-title">What you should see</span>A message that the transport request was created, often with a request ID. In Content Agent mode, the export is monitored in the Content Agent UI (Activities or similar, labels may differ).</div></li>
+      <li><strong>Find the request</strong> cTMS UI → <span class="path">Transport Nodes → ABC_QA → Import Queue</span>. The request with your comment is in status <strong>Initial</strong>.</li>
+      <li><strong>Import</strong> Select it, click <strong>Import</strong>, confirm. Refresh: Running, then Succeeded. Open the <strong>Log</strong> icon to read the deployment log.</li>
+      <li><strong>Check abc-qa</strong> Open Cloud Integration in abc-qa → Design. Package <code>ABC_Order_Integration</code> with artifacts at version 1.0.0.</li>
+      <li><strong>Security material in abc-qa</strong> <span class="path">Monitor → Integrations and APIs → Security Material → Create → User Credentials</span>: <code>ABC_SFTP_QA_USER</code>; add the SFTP host key under known hosts; create <code>ABC_GMAIL_SMTP</code>. Names must match what the parameters reference.</li>
+      <li><strong>Number range</strong> <span class="path">Monitor → Manage Stores → Number Ranges → Add</span>: <code>ABC_NR_ORDERACK</code>, a QA-specific range such as 50000000 to 59999999.</li>
+      <li><strong>Configure parameters</strong> Open <code>ABC_S4_to_SFTP_SalesOrder</code> → <strong>Configure</strong>. Set SFTP_HOST <code>sftp-qa.abc-warehouse.example.com:22</code>, SFTP_DIR <code>/inbound/orders_qa</code>, SFTP_CRED <code>ABC_SFTP_QA_USER</code>, PROXY_LOCATION <code>ABC_PUNE</code>. Save.</li>
+      <li><strong>Deploy</strong> Deploy both iFlows. In <span class="path">Monitor → Manage Integration Content</span> status Started.</li>
+      <li><strong>Test</strong> Call the QA endpoint of the order acknowledgement iFlow (new service key in abc-qa) and check that the SFTP iFlow writes into <code>/inbound/orders_qa</code>.</li>
+      <li><strong>Forward check</strong> cTMS → <code>ABC_PROD</code> import queue now contains the same request, waiting for the release manager.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · test the QA endpoint</span></div><pre><code>TOKEN=$(curl -s -X POST "$QA_TOKEN_URL" -u "$QA_CLIENT_ID:$QA_CLIENT_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)
+curl -i -X POST "https://&lt;qa-tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/ack" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" \
+  --data-binary @order-4500000101.xml</code></pre></div>
+
+
+    <h3>Final verification after the lab</h3>
+    <table>
+      <thead><tr><th>Check</th><th>Where</th><th>Expected</th></tr></thead>
+      <tbody>
+        <tr><td>Landscape</td><td>cTMS → Landscape Visualization</td><td>ABC_DEV → ABC_QA → ABC_PROD</td></tr>
+        <tr><td>Request in QA</td><td>cTMS → ABC_QA → Import Queue / history</td><td>Succeeded, log without errors</td></tr>
+        <tr><td>Request in PROD queue</td><td>cTMS → ABC_PROD → Import Queue</td><td>Initial (waiting)</td></tr>
+        <tr><td>Package in QA</td><td>abc-qa Design</td><td>ABC_Order_Integration, artifacts 1.0.0</td></tr>
+        <tr><td>Parameters</td><td>abc-qa artifact Configure</td><td>QA values, no dev hosts or folders</td></tr>
+        <tr><td>Security material</td><td>abc-qa Monitor → Security Material</td><td>All referenced names exist and are deployed</td></tr>
+        <tr><td>Runtime</td><td>abc-qa Manage Integration Content</td><td>Both iFlows Started</td></tr>
+        <tr><td>Functional</td><td>curl to QA endpoint, SFTP folder</td><td>OrderAck reply; file in <code>/inbound/orders_qa</code></td></tr>
+      </tbody>
+    </table>
+    <h3>Part E: trial fallback (manual export / import)</h3>
+    <ol class="steps" start="29">
+      <li><strong>Export</strong> In the source tenant select the package and choose <strong>Export</strong>. A ZIP downloads (packages copied from Discover with restrictions may not be exportable; check SAP Help).</li>
+      <li><strong>Import</strong> In the target tenant: <span class="path">Design → Integrations and APIs → Import</span>, choose the ZIP. If a package with the same ID exists, import is refused or asks to overwrite depending on release; delete or rename first in the lab.</li>
+      <li><strong>Configure, deploy</strong> Same as steps 23 to 26.</li>
+    </ol>
+
+    <h3>Part F: the Content Agent path (same result, different trigger)</h3>
+    <ol class="steps" start="32">
+      <li><strong>Subscribe</strong> In abc-dev: <span class="path">Service Marketplace → Content Agent → Create</span>, type Subscription. Assign the generated Content Agent role collections to your user.</li>
+      <li><strong>Instance and key</strong> Create a Content Agent service instance and key; create destination <code>ContentAssemblyService</code> from it (step 17).</li>
+      <li><strong>Open the UI</strong> <span class="path">Instances and Subscriptions → Content Agent → Go to Application</span>.
+        <div class="callout tip"><span class="c-title">What you should see</span>A list of content providers with Cloud Integration available. If it is missing, the <code>CloudIntegration</code> destination fails: fix it first.</div></li>
+      <li><strong>Select content</strong> Choose Cloud Integration, select package <code>ABC_Order_Integration</code>, review dependencies, click <strong>Export</strong> (label may differ).</li>
+      <li><strong>Choose cTMS</strong> Select transport via Cloud Transport Management, enter description <code>ABC_Order_Integration 1.0.0 to QA</code>, confirm.</li>
+      <li><strong>Monitor</strong> Open the activities view of Content Agent: status Success. Continue with step 20 (import queue of ABC_QA).</li>
+    </ol>
+
+    <h3>Part G: MTAR download and manual upload to a node</h3>
+    <ol class="steps" start="38">
+      <li><strong>Mode</strong> In <span class="path">Settings → Integrations → Transport</span> choose <strong>MTAR Download</strong>, Save.</li>
+      <li><strong>Download</strong> Package → <strong>Transport</strong>: the MTAR file downloads (for example <code>ABC_Order_Integration.mtar</code>).</li>
+      <li><strong>Inspect</strong> Open it with 7-Zip: a <code>META-INF/MANIFEST.MF</code>, <code>META-INF/mtad.yaml</code> and the package content.</li>
+      <li><strong>Upload</strong> cTMS → <span class="path">Transport Nodes → ABC_DEV → Upload</span>, choose the file, description, <strong>Upload</strong>. The request flows along the route into ABC_QA's queue as before.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · upload an MTAR to a node with the cTMS API (alternative to the UI)</span></div><pre><code># token from the cTMS service key
+TMS_TOKEN=$(curl -s -X POST "$TMS_UAA_URL/oauth/token" -u "$TMS_CLIENT_ID:$TMS_CLIENT_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)
+
+# 1. upload the file
+FILE_ID=$(curl -s -X POST "$TMS_URI/v2/files/upload" -H "Authorization: Bearer $TMS_TOKEN" \
+  -F "file=@ABC_Order_Integration.mtar" | jq -r .fileId)
+
+# 2. create a transport request on node ABC_DEV with that file
+curl -s -X POST "$TMS_URI/v2/nodes/upload" -H "Authorization: Bearer $TMS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "{\"nodeName\":\"ABC_DEV\",\"contentType\":\"MTA\",\"storageType\":\"FILE\",\"entries\":[{\"uri\":\"$FILE_ID\"}],\"description\":\"ABC_Order_Integration 1.0.0\",\"namedUser\":\"release.bot\"}"</code></pre></div>
+    <p>The paths <code>/v2/files/upload</code> and <code>/v2/nodes/upload</code> are from the cTMS REST API on the Business Accelerator Hub; field names may change between API versions, so check the API reference before scripting.</p>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+    <p>cTMS moves content, but it is not a version control system: you cannot diff two iFlow versions line by line or review a change before it reaches QA. Mature teams add Git and CI/CD on top. Everything here uses the public Cloud Integration OData API (documented on the Business Accelerator Hub as "Cloud Integration" APIs, package "Integration Content"). You need a Process Integration Runtime instance with plan <code>api</code> and suitable roles (for example read and deploy roles for integration content; names in SAP Help).</p>
+
+    <h3>5.1 Get a token for the API</h3>
+    <div class="code"><div class="code-head"><span>Bash · env.sh (never commit real values)</span></div><pre><code>export CPI_HOST='https://&lt;tenant&gt;.it-cpi0XX.cfapps.eu10.hana.ondemand.com'   # management host, no -rt
+export TOKEN_URL='https://abc-dev.authentication.eu10.hana.ondemand.com/oauth/token'
+export CLIENT_ID='&lt;clientid of the api plan key&gt;'
+export CLIENT_SECRET='&lt;clientsecret&gt;'
+export TOKEN=$(curl -s -X POST "$TOKEN_URL" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)</code></pre></div>
+
+    <h3>5.2 List and download artifacts</h3>
+    <div class="code"><div class="code-head"><span>Bash · list the iFlows of the package</span></div><pre><code>curl -s "$CPI_HOST/api/v1/IntegrationPackages('ABC_Order_Integration')/IntegrationDesigntimeArtifacts" \
+  -H "Authorization: Bearer $TOKEN" -H "Accept: application/json" \
+  | jq -r '.d.results[] | "\(.Id) \(.Version)"'</code></pre></div>
+    <div class="code"><div class="code-head"><span>Text · expected output</span></div><pre><code>ABC_Partner_to_CPI_OrderAck 1.0.0
+ABC_S4_to_SFTP_SalesOrder 1.0.0</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · export every iFlow into a Git working folder</span></div><pre><code>mkdir -p repo/ABC_Order_Integration
+for ID in $(curl -s "$CPI_HOST/api/v1/IntegrationPackages('ABC_Order_Integration')/IntegrationDesigntimeArtifacts" \
+      -H "Authorization: Bearer $TOKEN" -H "Accept: application/json" | jq -r '.d.results[].Id'); do
+  curl -s -o "/tmp/$ID.zip" \
+    "$CPI_HOST/api/v1/IntegrationDesigntimeArtifacts(Id='$ID',Version='active')/\$value" \
+    -H "Authorization: Bearer $TOKEN"
+  rm -rf "repo/ABC_Order_Integration/$ID" &amp;&amp; mkdir -p "repo/ABC_Order_Integration/$ID"
+  unzip -q -o "/tmp/$ID.zip" -d "repo/ABC_Order_Integration/$ID"   # unzip so Git can diff files
+done
+cd repo &amp;&amp; git add -A &amp;&amp; git commit -m "Export ABC_Order_Integration from abc-dev" &amp;&amp; cd ..</code></pre></div>
+    <table>
+      <thead><tr><th>Part</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>IntegrationPackages('...')/IntegrationDesigntimeArtifacts</code></td><td>Navigation from a package to its iFlows</td></tr>
+        <tr><td><code>Version='active'</code></td><td>The current design-time version; a concrete version such as <code>'1.0.0'</code> is also accepted</td></tr>
+        <tr><td><code>/$value</code></td><td>Returns the artifact as ZIP (escaped as <code>\$value</code> in Bash)</td></tr>
+        <tr><td>Unzip</td><td>Inside: <code>src/main/resources/scenarioflows/integrationflow/*.iflw</code> (BPMN XML), <code>parameters.prop</code> (parameter defaults), scripts, mappings, <code>META-INF/MANIFEST.MF</code></td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Diff-friendly Git</span>Committing unzipped folders lets <code>git diff</code> show exactly which Content Modifier row or Groovy line changed between releases. Add <code>*.zip</code> to <code>.gitignore</code>.</div>
+
+    <h3>5.3 Upload, configure and deploy in the target</h3>
+    <div class="code"><div class="code-head"><span>Bash · fetch a CSRF token (modifying calls need it)</span></div><pre><code>CSRF=$(curl -s -D - -o /dev/null "$QA_HOST/api/v1/" -H "Authorization: Bearer $QA_TOKEN" \
+  -H "X-CSRF-Token: Fetch" -c cookies.txt | grep -i '^x-csrf-token' | awk '{print $2}' | tr -d '\r')</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · set an externalized parameter in abc-qa</span></div><pre><code>curl -i -X PUT \
+  "$QA_HOST/api/v1/IntegrationDesigntimeArtifacts(Id='ABC_S4_to_SFTP_SalesOrder',Version='active')/\$links/Configurations('SFTP_DIR')" \
+  -H "Authorization: Bearer $QA_TOKEN" -H "X-CSRF-Token: $CSRF" -b cookies.txt \
+  -H "Content-Type: application/json" \
+  -d '{"ParameterValue":"/inbound/orders_qa","DataType":"xsd:string"}'</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · deploy</span></div><pre><code>curl -i -X POST \
+  "$QA_HOST/api/v1/DeployIntegrationDesigntimeArtifact?Id='ABC_S4_to_SFTP_SalesOrder'&amp;Version='active'" \
+  -H "Authorization: Bearer $QA_TOKEN" -H "X-CSRF-Token: $CSRF" -b cookies.txt</code></pre></div>
+    <p>Expected: HTTP 202 with a task ID for deploy, HTTP 202 or 204 for configuration updates (status codes as observed in common releases; check the API reference). Check the result with <code>GET $QA_HOST/api/v1/IntegrationRuntimeArtifacts('ABC_S4_to_SFTP_SalesOrder')</code>: <code>Status</code> becomes <code>STARTED</code>.</p>
+
+    <h3>5.4 Parameter sheet per environment</h3>
+    <div class="code"><div class="code-head"><span>JSON · config/qa.json (kept in Git, no secrets)</span></div><pre><code>{
+  "ABC_S4_to_SFTP_SalesOrder": {
+    "SFTP_HOST": "sftp-qa.abc-warehouse.example.com:22",
+    "SFTP_DIR": "/inbound/orders_qa",
+    "SFTP_CRED": "ABC_SFTP_QA_USER",
+    "PROXY_LOCATION": "ABC_PUNE"
+  }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · apply the sheet</span></div><pre><code>jq -r 'to_entries[] | .key as $id | .value | to_entries[] | "\($id) \(.key) \(.value)"' config/qa.json |
+while read ID KEY VALUE; do
+  curl -s -o /dev/null -w "$ID $KEY %{http_code}\n" -X PUT \
+    "$QA_HOST/api/v1/IntegrationDesigntimeArtifacts(Id='$ID',Version='active')/\$links/Configurations('$KEY')" \
+    -H "Authorization: Bearer $QA_TOKEN" -H "X-CSRF-Token: $CSRF" -b cookies.txt \
+    -H "Content-Type: application/json" -d "{\"ParameterValue\":\"$VALUE\",\"DataType\":\"xsd:string\"}"
+done</code></pre></div>
+    <p>Credential <em>names</em> are fine in Git; credential <em>values</em> never are.</p>
+
+    <h3>5.5 Variation: GitHub Actions nightly backup</h3>
+    <div class="code"><div class="code-head"><span>YAML · .github/workflows/cpi-backup.yml</span></div><pre><code>name: cpi-backup
+on:
+  schedule:
+    - cron: "0 1 * * *"        # 01:00 UTC every night
+  workflow_dispatch: {}
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Export package
+        env:
+          CPI_HOST: ${{ secrets.CPI_DEV_HOST }}
+          TOKEN_URL: ${{ secrets.CPI_DEV_TOKEN_URL }}
+          CLIENT_ID: ${{ secrets.CPI_DEV_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CPI_DEV_CLIENT_SECRET }}
+        run: ./scripts/export-package.sh ABC_Order_Integration
+      - name: Commit changes
+        run: |
+          git config user.name "cpi-backup-bot"
+          git config user.email "cpi-backup-bot@abc-manufacturing.example.com"
+          git add -A
+          git diff --cached --quiet || git commit -m "Nightly export $(date -u +%F)"
+          git push</code></pre></div>
+
+    <h3>5.6 Variation: Project Piper steps</h3>
+    <p><a href="https://www.project-piper.io" target="_blank" rel="noopener">Project Piper</a> is SAP's open-source CI/CD library. It contains steps for Integration Suite such as <code>integrationArtifactDownload</code>, <code>integrationArtifactUpload</code>, <code>integrationArtifactUpdateConfiguration</code>, <code>integrationArtifactDeploy</code>, <code>integrationArtifactGetMplStatus</code> and <code>integrationArtifactUnDeploy</code>, plus API Management steps such as <code>apiProxyDownload</code> and <code>apiKeyValueMapUpload</code>. Check the Piper documentation for current step names and parameters.</p>
+    <div class="code"><div class="code-head"><span>YAML · .pipeline/config.yml (Piper step configuration)</span></div><pre><code>general:
+  cpiApiServiceKeyCredentialsId: "cpi-qa-api-key"     # credential holding the api plan service key JSON
+steps:
+  integrationArtifactUpdateConfiguration:
+    integrationFlowId: "ABC_S4_to_SFTP_SalesOrder"
+    integrationFlowVersion: "active"
+    parameterKey: "SFTP_DIR"
+    parameterValue: "/inbound/orders_qa"
+  integrationArtifactDeploy:
+    integrationFlowId: "ABC_S4_to_SFTP_SalesOrder"
+  integrationArtifactGetMplStatus:
+    integrationFlowId: "ABC_S4_to_SFTP_SalesOrder"</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · Jenkinsfile (Piper on open-source Jenkins)</span></div><pre><code>@Library('piper-lib-os') _
+
+node {
+    stage('Prepare') {
+        checkout scm
+        setupCommonPipelineEnvironment script: this
+    }
+    stage('Configure QA') {
+        integrationArtifactUpdateConfiguration script: this
+    }
+    stage('Deploy QA') {
+        integrationArtifactDeploy script: this
+    }
+}</code></pre></div>
+    <p><strong>SAP Continuous Integration and Delivery</strong> is the SAP-managed alternative: you create a job of the Integration Suite artifact pipeline type (name may differ), point it to your Git repository and credentials, and it runs similar steps without your own Jenkins. Availability of pipeline types: check SAP Help.</p>
+
+    <h3>5.7 Variation: tools around Git for CPI</h3>
+    <ul>
+      <li><strong>Figaf</strong> is a commercial DevOps tool for SAP integration (transport, Git, testing). Mentioned for orientation; evaluate licence and fit yourself.</li>
+      <li>Community open-source tools exist (for example browser extensions and scripts around the CPI API). Check their licence, maintenance status and security before using them with production tenants.</li>
+      <li>Combining both worlds: keep cTMS as the governed transport and use Git for review and backup. Avoid two competing transport mechanisms into production.</li>
+    </ul>
+
+
+    <h3>5.8 Variation: transporting API Management content (Topic 37)</h3>
+    <p>The proxy <code>ABC_OrderAck_API</code>, its provider and the product <code>ABC_Partner_Orders</code> also need to reach QA and PROD. Options: the Content Agent service (select API Management as content provider, choose proxies and products), the API Management APIs with Piper steps such as <code>apiProxyDownload</code> and <code>apiProxyUpload</code>, or manual export/import of the proxy ZIP in the API portal.</p>
+    <table>
+      <thead><tr><th>API Management object</th><th>Transported with content?</th><th>Per-environment action</th></tr></thead>
+      <tbody>
+        <tr><td>API proxy with policies</td><td>Yes</td><td>Deploy in target if required</td></tr>
+        <tr><td>API provider</td><td>Yes as dependency (check), but host differs</td><td>Adjust host to the QA tenant runtime host, or keep provider names identical and maintain them per environment</td></tr>
+        <tr><td>Key value map structure</td><td>Depends on release</td><td>Encrypted values must be maintained per environment</td></tr>
+        <tr><td>Product</td><td>Yes (selectable)</td><td>Publish in target Developer Hub</td></tr>
+        <tr><td>Applications and API keys</td><td>No</td><td>Consumers subscribe per environment; keys differ</td></tr>
+        <tr><td>Certificates in certificate stores</td><td>No</td><td>Upload per environment</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>YAML · Piper configuration excerpt for API Management (names per Piper docs)</span></div><pre><code>steps:
+  apiProxyDownload:
+    apiProxyName: "ABC_OrderAck_API"
+    downloadPath: "apim/ABC_OrderAck_API.zip"
+  apiKeyValueMapUpload:
+    key: "clientid"
+    value: "${CPI_QA_CLIENT_ID}"        # injected from the CI secret store
+    keyValueMapName: "ABC_CPI_Credentials"</code></pre></div>
+    <p>Step and parameter names: check the Project Piper documentation for the current version before use.</p>
+    <h3>5.9 Variation: CTS+ in a nutshell</h3>
+    <p>Companies that run all changes through an ABAP change system (often SAP Solution Manager with ChaRM) can transport Cloud Integration content through <strong>CTS+</strong>. Setup in outline (details in SAP Help): an ABAP system configured for CTS+ with a non-ABAP system type for Cloud Integration, transport routes in STMS, a destination from the Cloud Integration subaccount to the CTS+ export web service, and Transport Mode <strong>CTS+</strong> in Settings. The <strong>Transport</strong> button then attaches the content to an open CTS+ transport request; imports happen in STMS. Choose it only when CTS+ is already the company standard.</p>
+    <table>
+      <thead><tr><th>Criterion</th><th>cTMS</th><th>CTS+</th><th>Git + CI/CD</th></tr></thead>
+      <tbody>
+        <tr><td>Infrastructure</td><td>BTP service</td><td>ABAP system</td><td>Git server, CI runner</td></tr>
+        <tr><td>Approvals</td><td>Roles per node, import action</td><td>ChaRM workflows</td><td>Pull requests, environment approvals</td></tr>
+        <tr><td>Diff of changes</td><td>No</td><td>No</td><td>Yes</td></tr>
+        <tr><td>Combine with on-premise ABAP changes</td><td>Limited (cTMS can also be connected to CTS+ landscapes)</td><td>Yes</td><td>Manual</td></tr>
+        <tr><td>Effort</td><td>Medium</td><td>High</td><td>Medium to high</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.10 Variation: local exploration of an exported iFlow</h3>
+    <div class="code"><div class="code-head"><span>Bash · list externalized parameters and their defaults from an export</span></div><pre><code>cd repo/ABC_Order_Integration/ABC_S4_to_SFTP_SalesOrder
+cat src/main/resources/parameters.prop
+# SFTP_DIR=/inbound/orders_dev
+# SFTP_HOST=sftp-dev.abc-warehouse.example.com\:22
+grep -o '{{[A-Z_]*}}' src/main/resources/scenarioflows/integrationflow/*.iflw | sort -u</code></pre></div>
+    <p>A pre-transport check in CI can fail the build if an iFlow contains a hard-coded host (for example grep for <code>example.com</code> outside <code>parameters.prop</code>). File locations inside the ZIP are as commonly seen in exports; verify with your own export.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>ABC's internal audit requires: every production change traceable to a ticket; developers have no write access in abc-prod; QA equals production; a fix can reach production within four hours in an emergency; integration content is backed up outside SAP.</p>
+    <h3>Design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  DEV["abc-dev Design"] -->|"Transport with ticket ID in comment"| N1["ABC_DEV node"]
+  DEV -->|"nightly export"| GIT["Git repository"]
+  N1 --> N2["ABC_QA queue"]
+  N2 -->|"import by QA lead"| QA["abc-qa"]
+  N2 --> N3["ABC_PROD queue"]
+  N3 -->|"import by release manager after CAB"| PRD["abc-prod"]
+  GIT -->|"pipeline applies parameters"| QA
+  GIT -->|"pipeline applies parameters"| PRD
+</pre>
+      <div class="diagram-caption">Figure: cTMS moves content; Git holds history and parameter sheets; pipelines apply configuration.</div>
+    </div>
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Where cTMS runs</td><td>Central subaccount <code>abc-transport</code></td><td>Neither dev nor prod owners control the landscape alone</td></tr>
+        <tr><td>Roles</td><td>Developers: Export Operator on ABC_DEV; QA lead: Import Operator on ABC_QA; release manager: Import Operator on ABC_PROD (node-specific roles where supported)</td><td>Separation of duties</td></tr>
+        <tr><td>Transport comment</td><td><code>CHG-2026-0412 ABC_Order_Integration 1.0.1</code></td><td>Link to the change ticket</td></tr>
+        <tr><td>Package granularity</td><td>One package per business domain</td><td>Transport unit equals release unit</td></tr>
+        <tr><td>Parameters</td><td>Externalize every URL, folder, credential name, mail address</td><td>Same artifact in all tenants</td></tr>
+        <tr><td>Emergency fix</td><td>Fix in dev, version 1.0.2, transport through QA with fast-track test, never edit prod</td><td>Keeps QA = prod</td></tr>
+        <tr><td>Backup</td><td>Nightly Git export of dev and prod</td><td>Restore and audit independent of SAP</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Per-tenant object matrix for ABC_Order_Integration</h3>
+    <table>
+      <thead><tr><th>Object</th><th>Type</th><th>abc-dev</th><th>abc-qa</th><th>abc-prod</th><th>Owner</th></tr></thead>
+      <tbody>
+        <tr><td><code>ABC_SFTP_USER</code> (credential name referenced by SFTP_CRED)</td><td>User Credentials</td><td>dev SFTP user</td><td>qa SFTP user</td><td>prod SFTP user</td><td>Integration operations</td></tr>
+        <tr><td>Warehouse SFTP host key</td><td>Known hosts</td><td>sftp-dev host key</td><td>sftp-qa host key</td><td>sftp prod host key</td><td>Integration operations</td></tr>
+        <tr><td><code>ABC_GMAIL_SMTP</code></td><td>User Credentials</td><td>Test mailbox</td><td>Test mailbox</td><td>Support mailbox app password</td><td>Integration operations</td></tr>
+        <tr><td><code>ABC_S4_USER</code></td><td>User Credentials</td><td>S4D technical user</td><td>S4Q technical user</td><td>S4P technical user</td><td>Basis</td></tr>
+        <tr><td><code>ABC_NR_ORDERACK</code></td><td>Number range</td><td>10000000 to 19999999</td><td>50000000 to 59999999</td><td>90000000 to 99999999</td><td>Integration team</td></tr>
+        <tr><td>SFTP_DIR</td><td>Externalized parameter</td><td><code>/inbound/orders_dev</code></td><td><code>/inbound/orders_qa</code></td><td><code>/inbound/orders</code></td><td>Release manager</td></tr>
+        <tr><td>PROXY_LOCATION</td><td>Externalized parameter</td><td><code>ABC_PUNE</code></td><td><code>ABC_PUNE</code></td><td><code>ABC_PUNE_PRD</code></td><td>Basis</td></tr>
+        <tr><td>MAIL_TO</td><td>Externalized parameter</td><td>developer list</td><td>QA list</td><td><code>integration-support@abc-manufacturing.example.com</code></td><td>Integration team</td></tr>
+      </tbody>
+    </table>
+    <p>Keeping the credential <em>name</em> identical in all tenants (<code>ABC_SFTP_USER</code>) means SFTP_CRED never needs to change; only the stored secret differs. The QA lab in Chapter 4 used a QA-specific name to show the parameter mechanism; in a mature landscape prefer identical names.</p>
+    <h3>Test data in, result out</h3>
+    <p>Change <code>CHG-2026-0412</code>: SFTP filename pattern changed in <code>ABC_S4_to_SFTP_SalesOrder</code>. Developer saves version 1.0.1, transports. cTMS shows request in ABC_QA queue; QA lead imports; QA test sends order <code>4500000103</code> and finds file <code>ORD_4500000103_20261202.xml</code> in <code>/inbound/orders_qa</code>. Request forwarded to ABC_PROD; after CAB approval, release manager imports. Git diff between nightly exports shows only the changed file name expression.</p>
+    <h3>Monitoring in production</h3>
+    <ul>
+      <li>cTMS <strong>Transport Action Logs</strong> per node show who imported what and when.</li>
+      <li>Monitor in abc-prod: Manage Integration Content shows artifact version 1.0.1 deployed.</li>
+      <li>Monthly reconciliation: compare versions in QA and prod via the API (<code>IntegrationRuntimeArtifacts</code>, field <code>Version</code>).</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>7.1 Validate the setup</h3>
+    <ol class="steps">
+      <li><strong>Destinations</strong> Use <strong>Check Connection</strong> on each destination and the transport <strong>Check Configuration</strong> in Cloud Integration Settings.</li>
+      <li><strong>Dry run</strong> Transport a small test package <code>ABC_Transport_Test</code> with one iFlow first.</li>
+      <li><strong>Logs</strong> In cTMS, open the request log on each node; in Content Agent, the activity log.</li>
+      <li><strong>Target</strong> Confirm package, versions and deploy state in abc-qa.</li>
+    </ol>
+    <h3>7.2 Version comparison via API</h3>
+    <div class="code"><div class="code-head"><span>Bash · compare runtime versions of QA and PROD</span></div><pre><code>for H in "$QA_HOST|$QA_TOKEN" "$PRD_HOST|$PRD_TOKEN"; do
+  HOST=${H%%|*}; TK=${H##*|}
+  curl -s "$HOST/api/v1/IntegrationRuntimeArtifacts" -H "Authorization: Bearer $TK" \
+    -H "Accept: application/json" | jq -r '.d.results[] | "\(.Id) \(.Version) \(.Status)"' | sort &gt; "$(echo $HOST | cut -d. -f1 | sed 's#https://##').txt"
+done
+diff *.txt &amp;&amp; echo "QA and PROD identical"</code></pre></div>
+    <h3>7.3 Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1. Happy path</td><td>Transport ABC_Order_Integration 1.0.0</td><td>Request Succeeded in ABC_QA; package in abc-qa</td><td>cTMS log, abc-qa Design</td></tr>
+        <tr><td>2. Forwarding</td><td>After import in QA</td><td>Request in ABC_PROD queue, status Initial</td><td>cTMS ABC_PROD queue</td></tr>
+        <tr><td>3. Missing security material</td><td>Deploy in QA without ABC_SFTP_QA_USER</td><td>Deploy error about missing credential (wording varies)</td><td>Monitor → Manage Integration Content</td></tr>
+        <tr><td>4. Wrong destination secret</td><td>Change TransportManagementService secret</td><td>Transport fails at export; check reports the destination</td><td>Transport dialog error, Check Configuration</td></tr>
+        <tr><td>5. Draft artifact</td><td>Leave an artifact in Draft</td><td>Last saved version is transported, or transport is blocked (release-dependent)</td><td>Version in abc-qa</td></tr>
+        <tr><td>6. Parameters not overwritten</td><td>Re-transport 1.0.1 after configuring QA</td><td>QA configured values remain (check behaviour in your release)</td><td>Configure dialog in abc-qa</td></tr>
+        <tr><td>7. No developer write in prod</td><td>Developer tries to edit in abc-prod</td><td>No edit authorization</td><td>Role test</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.4 Release runbook (QA to PROD)</h3>
+    <ol class="steps">
+      <li><strong>Freeze</strong> Confirm QA tests passed for the request; record test evidence in the change ticket.</li>
+      <li><strong>Pre-check PROD objects</strong> Compare the per-tenant matrix with abc-prod Security Material, Number Ranges and JDBC data sources. Create anything missing before the import.</li>
+      <li><strong>Destination test</strong> Check Connection on <code>ABC_PROD_DEPLOY</code> one day before.</li>
+      <li><strong>Import</strong> Release manager imports the request from the ABC_PROD queue, in queue order.</li>
+      <li><strong>Configure</strong> Apply <code>config/prod.json</code> (pipeline or manual Configure). Two-person check of every value.</li>
+      <li><strong>Deploy</strong> Deploy in a quiet window; for polling iFlows (SFTP, mail) consider undeploying the old version first so no poll runs half-configured.</li>
+      <li><strong>Smoke test</strong> One controlled message (for example order <code>4500000110</code> marked as test) end to end; check MPL Completed.</li>
+      <li><strong>Hypercare</strong> Watch Monitor and alert mailbox for 24 hours; record the cTMS request ID in the ticket and close.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>cTMS ABC_PROD history: request Succeeded, imported by the release manager; abc-prod Manage Integration Content: version 1.0.1, Started.</div>
+    <h3>7.5 Rollback</h3>
+    <p>cTMS has no "undo" for a content import. Roll back by transporting the previous version: in dev, open <strong>Version History</strong>, revert to 1.0.0, save as version 1.0.2 (content of 1.0.0), transport through QA to PROD. In an emergency some teams keep the previous MTAR or package ZIP and import it into PROD manually; agree this in advance with audit because it bypasses the route.</p>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+    <h3>Problem 1: Transport button missing</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>No Transport action on the package</td><td>Design</td><td>Transport Mode None, or missing authorization</td><td><span class="path">Settings → Integrations → Transport → Edit</span>, choose mode; assign admin/transport role</td><td>Part of tenant setup checklist</td></tr></tbody>
+    </table>
+    <h3>Problem 2: Export fails with an authorization error to cTMS</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Transport dialog reports failure; check names TransportManagementService</td><td>Transport dialog, Check Configuration</td><td>Wrong client secret, token URL without <code>/oauth/token</code>, URL not the key's <code>uri</code></td><td>Recreate destination from the key, test</td><td>Document destinations with screenshots; rotate keys deliberately</td></tr></tbody>
+    </table>
+    <h3>Problem 3: Import fails in ABC_QA</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Status Error; log mentions deploy service or authentication</td><td>cTMS request log</td><td>Node destination wrong org/space, user not Space Developer, user with 2FA, password expired</td><td>Fix destination <code>ABC_QA_DEPLOY</code>; reset and re-import</td><td>Technical user with non-expiring policy as allowed by your security rules</td></tr></tbody>
+    </table>
+    <h3>Problem 4: Package imported but iFlow fails to deploy</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Error state in Manage Integration Content</td><td>abc-qa Monitor</td><td>Security material, known hosts, JDBC data source or number range missing; parameter still has dev value</td><td>Create objects; configure; redeploy</td><td>Transport checklist with per-tenant objects</td></tr></tbody>
+    </table>
+    <h3>Problem 5: Production calls the dev system</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Prod messages land in a dev folder or dev S/4</td><td>Partner complaint, MPL</td><td>Hard-coded URL instead of externalized parameter, or parameter not configured in prod</td><td>Externalize, configure, redeploy</td><td>Code review rule: no hard-coded hosts</td></tr></tbody>
+    </table>
+    <h3>Problem 6: Package from Discover cannot be edited after transport</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Only Configure is possible, edit disabled</td><td>Design</td><td>Standard content copied from Discover is configure-only to keep updates possible</td><td>Copy the iFlow into your own package if you must change it (losing SAP updates)</td><td>Decide early: configure-only standard content or own copy</td></tr></tbody>
+    </table>
+
+    <h3>Problem 7: Content Agent shows no Cloud Integration content</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Provider missing or empty package list</td><td>Content Agent UI</td><td><code>CloudIntegration</code> destination uses the runtime host (<code>-rt</code>) or a key without WorkspacePackagesTransport</td><td>Use the management host and the api-plan key with the right role</td><td>Name keys by purpose (<code>abc-cpi-transport</code>)</td></tr></tbody>
+    </table>
+    <h3>Problem 8: Import overwrote QA-only changes</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>A quick fix made in QA is gone after the next import</td><td>abc-qa Design, version history</td><td>Transports replace the package content with the source version</td><td>Re-apply the fix in dev, transport again</td><td>No design changes outside dev; restrict edit roles in QA and PROD</td></tr></tbody>
+    </table>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Transport problem"] --> B{"Request created in cTMS?"}
+  B -->|"No"| C["Check Transport Mode and source destinations"]
+  B -->|"Yes"| D{"In target queue?"}
+  D -->|"No"| E["Check routes and Forward Mode"]
+  D -->|"Yes"| F{"Import Succeeded?"}
+  F -->|"No"| G["Check node destination and deploy user"]
+  F -->|"Yes"| H{"iFlow Started in target?"}
+  H -->|"No"| I["Security material, parameters, data sources"]
+  H -->|"Yes"| J["Functional test"]
+</pre>
+      <div class="diagram-caption">Figure: Follow the request from creation to runtime.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>The transport unit is the package.</strong> If a package mixes unrelated interfaces, every transport drags along half-finished work. Package by release unit.</li>
+      <li><strong>Versions are your contract.</strong> Use semantic versions: patch (1.0.1) for fixes, minor (1.1.0) for compatible features, major (2.0.0) for breaking changes. Write the ticket ID in the version comment.</li>
+      <li><strong>Externalize from day one.</strong> Retro-fitting externalization means new parameters in every tenant and a risky release.</li>
+      <li><strong>Value mappings per environment</strong> are a trap: transport overwrites them. Put environment-specific values in separate artifacts or parameters.</li>
+      <li><strong>Queues are FIFO by intention.</strong> Importing request 3 before request 2 can roll back changes. Import in order or import all.</li>
+      <li><strong>cTMS credentials expire.</strong> Technical user passwords and service keys rotate; put them on the operations calendar.</li>
+      <li><strong>API Management content</strong> (proxies, KVM structures, products) can also be transported through the Content Agent; KVM encrypted values and application keys are environment-specific (Topic 37).</li>
+    </ul>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Save every artifact as a version before transport</td><td>Transport drafts and guess what arrived</td></tr>
+        <tr><td>Keep a per-tenant checklist of security material, data sources, number ranges</td><td>Discover missing credentials at go-live</td></tr>
+        <tr><td>Use identical credential names across tenants</td><td>Name them <code>ABC_SFTP_USER_DEV</code> and hard-code that</td></tr>
+        <tr><td>Import in queue order</td><td>Cherry-pick older requests after newer ones</td></tr>
+        <tr><td>Back up content to Git</td><td>Treat the tenant as the only copy</td></tr>
+        <tr><td>Restrict import roles per node</td><td>Give developers Import Operator for PROD</td></tr>
+        <tr><td>Fix in dev and transport</td><td>Edit directly in production</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">War story: the hot fix that vanished</span>A developer fixed a mapping directly in production at night. The next regular transport from dev overwrote it, and the bug returned on a Monday. Lesson: production edit rights removed; emergency path defined as dev → QA fast track → prod.</div>
+    <div class="callout warn"><span class="c-title">War story: the value mapping reset</span>QA testers maintained test customer codes in <code>ABC_VM_Material</code> in QA. Each transport replaced them with dev values, and tests failed after every release. Lesson: environment-specific lookup data moved into a separate value mapping that is never transported, maintained per tenant.</div>
+    <div class="callout warn"><span class="c-title">War story: the expired deploy user</span>The technical user in the PROD node destination had a 90-day password policy. On release day imports failed with authentication errors. Lesson: monitor credential expiry and test the destination a week before every release.</div>
+
+    <h3>Who does what (RACI)</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Developer</th><th>QA lead</th><th>Release manager</th><th>Basis / BTP admin</th></tr></thead>
+      <tbody>
+        <tr><td>Save version and transport from dev</td><td>R</td><td>I</td><td>I</td><td></td></tr>
+        <tr><td>Maintain nodes, routes, destinations</td><td></td><td></td><td>A</td><td>R</td></tr>
+        <tr><td>Import to QA</td><td>C</td><td>R/A</td><td>I</td><td></td></tr>
+        <tr><td>Create security material in QA/PROD</td><td>C</td><td>R (QA)</td><td>A</td><td>R (PROD)</td></tr>
+        <tr><td>Import to PROD</td><td>I</td><td>C</td><td>R/A</td><td></td></tr>
+        <tr><td>Configure PROD parameters</td><td>C</td><td></td><td>R/A</td><td></td></tr>
+        <tr><td>Rotate destination users and keys</td><td></td><td></td><td>I</td><td>R/A</td></tr>
+      </tbody>
+    </table>
+    <p>R = responsible, A = accountable, C = consulted, I = informed.</p>
+    <h3>Naming conventions that pay off</h3>
+    <table>
+      <thead><tr><th>Object</th><th>Convention</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td>Transport node</td><td><code>&lt;COMPANY&gt;_&lt;ENV&gt;</code>, add capability if several</td><td><code>ABC_QA</code>, <code>ABC_APIM_QA</code></td></tr>
+        <tr><td>Route</td><td><code>&lt;SRC&gt;_to_&lt;TGT&gt;</code></td><td><code>ABC_QA_to_PROD</code></td></tr>
+        <tr><td>Deploy destination</td><td><code>&lt;NODE&gt;_DEPLOY</code></td><td><code>ABC_PROD_DEPLOY</code></td></tr>
+        <tr><td>Transport description</td><td><code>&lt;ticket&gt; &lt;package&gt; &lt;version&gt;</code></td><td><code>CHG-2026-0412 ABC_Order_Integration 1.0.1</code></td></tr>
+        <tr><td>Service keys</td><td>By purpose</td><td><code>abc-cpi-transport</code>, <code>abc-tms-key</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. Which transport options exist for Cloud Integration?</summary><div class="answer"><p>Manual export/import of packages (ZIP), Cloud Transport Management service (directly or via Content Agent service), CTS+, MTAR download, and API-based Git/CI/CD as a complement.</p></div></details>
+    <details class="qa"><summary>Q2. What are a transport node and a route?</summary><div class="answer"><p>A node represents a target environment (with content type and destination for deployment); a route connects a source node to a target node so that content moves along the landscape.</p></div></details>
+    <details class="qa"><summary>Q3. What is not transported?</summary><div class="answer"><p>Security material (credentials, OAuth clients, secure parameters, PGP keys, known hosts), keystore entries, JDBC data sources, number ranges, runtime data (data stores, variables, queues), tenant settings, and tenant-specific configured parameter values.</p></div></details>
+    <details class="qa"><summary>Q4. Which destinations does the source subaccount need?</summary><div class="answer"><p><code>TransportManagementService</code> (cTMS API, OAuth2 client credentials from the cTMS key); for the Content Agent path also <code>CloudIntegration</code> (transport module URL of the tenant with an api-plan key having WorkspacePackagesTransport) and <code>ContentAssemblyService</code> (Content Agent key). Exact names per SAP Help.</p></div></details>
+    <details class="qa"><summary>Q5. Why save artifacts as versions before transporting?</summary><div class="answer"><p>Transports carry saved versions; drafts are not reliably transported, and a version gives traceability (what exactly went to QA).</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. QA needs a different SFTP folder than dev. How?</summary><div class="answer"><p>Externalize the folder parameter in the iFlow, transport the iFlow, and configure the parameter in abc-qa via Configure (or the API / Piper). Credential names stay identical; values differ per tenant's security material.</p></div></details>
+    <details class="qa"><summary>Q7. Import in QA fails with an authentication error. What do you check?</summary><div class="answer"><p>The node destination in the cTMS subaccount: URL org/space, user is Space Developer, user not 2FA, password valid; then reset and re-import.</p></div></details>
+    <details class="qa"><summary>Q8. The trial has one subaccount. How do you practise?</summary><div class="answer"><p>Manual export/import with a renamed copy, cTMS screens with a node pointing back to the same space, and Git/API exports. A real two-tenant transport needs a free tier or enterprise account.</p></div></details>
+    <details class="qa"><summary>Q9. Auditors want proof that QA equals production.</summary><div class="answer"><p>cTMS logs showing the same request imported in QA and PROD, plus an API comparison of runtime artifact versions in both tenants.</p></div></details>
+    <details class="qa"><summary>Q10. You need to modify SAP standard content from Discover.</summary><div class="answer"><p>Prefer configuration only. If changes are unavoidable, copy the artifact into your own package, document that SAP updates no longer apply automatically, and transport your package.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. Transport request never appears in QA queue.</summary><div class="answer"><p>Check that the request reached ABC_DEV (export side), that a route ABC_DEV to ABC_QA exists, and the forward mode.</p></div></details>
+    <details class="qa"><summary>Q12. Imported iFlow in Error after deploy.</summary><div class="answer"><p>Missing per-tenant objects (credentials, known hosts, data sources, number ranges) or parameters still pointing to dev. Read the deploy error in Manage Integration Content.</p></div></details>
+    <details class="qa"><summary>Q13. QA test data in a value mapping disappears after each transport.</summary><div class="answer"><p>The value mapping is transported and overwrites target values. Separate environment-specific values into a non-transported artifact.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. Where should cTMS run and who gets which role?</summary><div class="answer"><p>In a central subaccount owned by operations; developers can export, QA leads import to QA, release managers import to PROD; landscape operators maintain nodes and routes.</p></div></details>
+    <details class="qa"><summary>Q15. cTMS or Git pipelines?</summary><div class="answer"><p>Both: cTMS for governed movement with SAP-supported logs and approvals; Git for history, diff, review and backup; pipelines (Piper / SAP CI/CD) for configuration and deploy automation. Avoid two independent paths into production.</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Design ABC's full transport landscape for CPI and API Management.</summary><div class="answer"><p>Subaccounts abc-dev, abc-qa, abc-prod plus abc-transport with cTMS. Content Agent in abc-dev with destinations TransportManagementService, CloudIntegration, ContentAssemblyService. Nodes ABC_DEV (upload allowed), ABC_QA, ABC_PROD (MTA content type, deploy destinations with technical users), routes DEV to QA to PROD. Per-tenant setup checklists (security material, KVM values, data sources, number ranges). Git repository with nightly exports and parameter sheets per environment, Piper pipeline to apply parameters and deploy after import. Role split as in Q14.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">N-R-D-Q</div>
+      <p><strong>"Nodes, Routes, Destinations, Queue"</strong>: the four things you set up in cTMS, in that order.</p>
+      <p><strong>One-line trick:</strong> the design travels, the keys stay home.</p>
+      <p><strong>Real-life analogy:</strong> a courier: the parcel (MTAR) moves along routes between depots (nodes) and waits on shelves (queues); each plant keeps its own safe keys (security material).</p>
+      <div class="flow-line"><span>Save version</span><i>→</i><span>Transport</span><i>→</i><span>Queue</span><i>→</i><span>Import</span><i>→</i><span>Configure</span><i>→</i><span>Deploy</span><i>→</i><span>Test</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Remember</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Source destinations</td><td><code>TransportManagementService</code>, <code>CloudIntegration</code>, <code>ContentAssemblyService</code></td></tr>
+        <tr><td>CPI transport module path</td><td><code>/api/1.0/transportmodule/Transport</code></td></tr>
+        <tr><td>CPI key role</td><td><code>WorkspacePackagesTransport</code> (plan api)</td></tr>
+        <tr><td>Token URL</td><td><code>uaa.url</code> + <code>/oauth/token</code></td></tr>
+        <tr><td>Import destination</td><td>deploy-service <code>/slprot/&lt;org&gt;/&lt;space&gt;/slp</code></td></tr>
+        <tr><td>Not transported</td><td>Security material, keystore, JDBC data sources, number ranges, runtime data</td></tr>
+        <tr><td>Settings path</td><td>Settings → Integrations → Transport</td></tr>
+        <tr><td>Piper deploy step</td><td><code>integrationArtifactDeploy</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Transport: 3-minute revision</span><span>Topic 38</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Governed movement of packages dev → QA → prod with cTMS (optionally via Content Agent).</td></tr>
+          <tr><td>Why it exists</td><td>Audit trail, QA = prod, separation of duties.</td></tr>
+          <tr><td>Key settings</td><td>Transport Mode; destinations; nodes with content type and destination; routes; import queue.</td></tr>
+          <tr><td>Code to remember</td><td><code>IntegrationDesigntimeArtifacts(Id='X',Version='active')/$value</code>, <code>DeployIntegrationDesigntimeArtifact</code>, <code>$links/Configurations('P')</code>.</td></tr>
+          <tr><td>Typical errors</td><td>Wrong token URL, wrong org/space, missing route, missing security material, dev parameter values in prod.</td></tr>
+          <tr><td>Performance tip</td><td>Small packages per release unit transport faster and safer.</td></tr>
+          <tr><td>Security tip</td><td>Technical users for destinations; import roles per node; secrets never in Git.</td></tr>
+          <tr><td>Interview one-liner</td><td>"The design travels, the keys stay home: externalize and configure per tenant."</td></tr>
+          <tr><td>Memory trick</td><td>N-R-D-Q.</td></tr>
+          <tr><td>Senior tip</td><td>cTMS for governance, Git for history, pipelines for configuration.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. Which node normally has Allow Upload to Node switched on?</summary><div class="answer"><p>The source node (ABC_DEV).</p></div></details>
+    <details class="qa"><summary>2. What URL does the CloudIntegration destination point to?</summary><div class="answer"><p>The tenant management host plus <code>/api/1.0/transportmodule/Transport</code> (check SAP Help for your release).</p></div></details>
+    <details class="qa"><summary>3. Where do you set QA-specific SFTP folders?</summary><div class="answer"><p>In the externalized parameters of the iFlow in abc-qa (Configure, API or pipeline).</p></div></details>
+    <details class="qa"><summary>4. After a successful QA import, where does the request go?</summary><div class="answer"><p>To the import queue of the next node in the route (ABC_PROD).</p></div></details>
+    <details class="qa"><summary>5. Name three objects you must create manually in each tenant.</summary><div class="answer"><p>Security material (e.g. User Credentials), JDBC data sources, number ranges (also keystore entries and known hosts).</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Git-backed release of ABC_Order_Integration 1.0.1</span>
+      <p><strong>Goal:</strong> release a change through cTMS with Git history and automated configuration.</p>
+      <ul>
+        <li>Change the SFTP file name pattern in <code>ABC_S4_to_SFTP_SalesOrder</code>, save version 1.0.1 with comment <code>CHG-2026-0412</code>.</li>
+        <li>Export the package to Git before and after the change; commit both.</li>
+        <li>Transport via cTMS to ABC_QA and import.</li>
+        <li>Apply <code>config/qa.json</code> with the script from Chapter 5 and deploy via API.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> <code>git diff</code> shows only the file name expression; abc-qa runs 1.0.1 with QA parameters; cTMS log shows the request in ABC_QA Succeeded and pending in ABC_PROD.</p>
+      <p><strong>Stretch goal:</strong> GitHub Actions workflow that runs the parameter script on manual dispatch with environment approval.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Run the export loop (5.2) and commit "before".</li>
+          <li>Edit the Content Modifier/receiver file name, Save as version 1.0.1, export and commit "after"; check the diff.</li>
+          <li>Transport from Design with comment; cTMS → ABC_QA → Import.</li>
+          <li>Fetch CSRF token (5.3), run the parameter loop (5.4), deploy, check <code>IntegrationRuntimeArtifacts</code> status STARTED.</li>
+          <li>Stretch: workflow with <code>environment: qa</code> requiring reviewers, secrets per environment.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

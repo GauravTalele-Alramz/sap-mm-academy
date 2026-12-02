@@ -1,0 +1,1035 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open Connectors · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="36-open-connectors.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 36 · Phase 3 · Mastery &amp; Architecture</div>
+    <h1>Open Connectors</h1>
+    <p>Connect Cloud Integration to non-SAP SaaS applications such as Google Sheets, Salesforce, HubSpot or Dropbox through one harmonized REST API: enable the capability, authenticate a Google Sheets instance with your own Google Cloud OAuth client, test the API in the built-in docs, then append ABC orders as rows and read them back from an iFlow with the Open Connectors adapter, plus what to do when Open Connectors is not available to you.</p>
+    <div class="hero-chips"><span>Connectors Catalog</span><span>Instances</span><span>User, Organization, Element</span><span>Open Connectors adapter</span><span>Open Connectors credential</span><span>elements-next-page-token</span><span>CEQL where</span><span>Google Sheets OAuth</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>Every SaaS application has its own API: different authentication (OAuth with a dozen variations, API keys, tokens), different paging (offsets, cursors, links), different error formats and different ways to search. If ABC needs Google Sheets today, HubSpot tomorrow and Dropbox next month, you would learn three APIs, build three OAuth flows and handle three paging styles in Groovy. <strong>Open Connectors</strong> is a capability of SAP Integration Suite that hides those differences. It offers a catalogue of more than 160 prebuilt connectors to third-party applications. For each one you create an <strong>instance</strong> (one authenticated connection to one account), and from then on you call the application through a <strong>harmonized REST API</strong>: the same base URL, the same authorization header pattern, the same paging parameters and the same query language for all connectors.</p>
+    <p>Open Connectors is based on technology from Cloud Elements, which is why you will see <code>elements</code> in URLs and headers and <code>auth.cloudelements.io</code> as the OAuth redirect address.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Open Connectors is a universal TV remote. Every TV brand (Google, Salesforce, HubSpot) has its own remote with buttons in different places. You program the universal remote once per TV (create an instance and log in), then the same buttons (GET, POST, page size, next page) work for every brand. CPI only needs to learn the universal remote.</div>
+
+    <h3>What you get</h3>
+    <div class="card-grid">
+      <div class="card"><h4>Prebuilt connectors</h4><p>160+ connectors in categories such as CRM, documents, marketing, messaging, ecommerce, helpdesk (count from SAP positioning; the catalogue changes).</p></div>
+      <div class="card"><h4>Harmonized REST</h4><p>JSON everywhere, same URL style, same authentication header, same error envelope for every connector.</p></div>
+      <div class="card"><h4>Normalized pagination</h4><p><code>pageSize</code> and <code>nextPage</code> query parameters plus the <code>elements-next-page-token</code> response header, regardless of how the vendor pages.</p></div>
+      <div class="card"><h4>Query language</h4><p>CEQL (Cloud Elements Query Language) in the <code>where</code> parameter, translated to each vendor's search where supported.</p></div>
+      <div class="card"><h4>Events</h4><p>Polling or vendor webhooks configured on the instance, delivered to a callback URL such as a CPI endpoint.</p></div>
+      <div class="card"><h4>Bulk</h4><p>Asynchronous bulk query and upload jobs for large data volumes, on connectors that support them.</p></div>
+      <div class="card"><h4>Formulas</h4><p>Small workflow templates that run inside Open Connectors (triggers, steps, scripts).</p></div>
+      <div class="card"><h4>Common Resources</h4><p>Canonical data models (for example one "contact") with per-connector transformations, so several vendors return the same shape.</p></div>
+    </div>
+
+    <h3>Where it sits</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  S4["S/4HANA or HTTP caller"] --> CPI["CPI iFlow"]
+  CPI -->|"Open Connectors adapter, harmonized REST"| OC["Open Connectors"]
+  OC -->|"instance: Google OAuth token"| GS["Google Sheets API"]
+  OC -->|"instance: Salesforce OAuth"| SF["Salesforce API"]
+  OC -->|"instance: API key"| HS["HubSpot API"]
+  OC -.->|"events by polling or webhook"| CPI
+</pre>
+      <div class="diagram-caption">Figure: CPI talks one API style to Open Connectors; each instance holds the vendor-specific authentication and translates the call.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Connector (older name: element)</td><td>The prebuilt integration to one SaaS product, for example Google Sheets.</td></tr>
+        <tr><td>Connector key</td><td>Technical id of a connector used in API calls (shown in the catalogue; for Google Sheets something like <code>googlesheetsv4</code>, check the catalogue).</td></tr>
+        <tr><td>Instance</td><td>An authenticated connection of a connector to one account (for example ABC's Google account). Holds the OAuth tokens.</td></tr>
+        <tr><td>Instance token (element token)</td><td>Secret that identifies one instance in API calls.</td></tr>
+        <tr><td>User secret</td><td>Secret of your Open Connectors user.</td></tr>
+        <tr><td>Organization secret</td><td>Secret of your Open Connectors organization (tenant).</td></tr>
+        <tr><td>Authorization header</td><td><code>User &lt;user secret&gt;, Organization &lt;org secret&gt;, Element &lt;instance token&gt;</code>.</td></tr>
+        <tr><td>Resource</td><td>A REST path of a connector, for example the rows of a worksheet.</td></tr>
+        <tr><td>API docs</td><td>Built-in interactive documentation (Swagger-style) per connector and per instance, with "Try it out".</td></tr>
+        <tr><td>CEQL</td><td>Cloud Elements Query Language: SQL-like filter in the <code>where</code> query parameter.</td></tr>
+        <tr><td>Formula</td><td>Workflow template inside Open Connectors (trigger plus steps).</td></tr>
+        <tr><td>Common Resource / VDR</td><td>Canonical object model with transformations per connector (newer UI may say Virtual Data Resource).</td></tr>
+        <tr><td>Open Connectors adapter</td><td>CPI receiver adapter that calls an instance via the harmonized API.</td></tr>
+        <tr><td>Open Connectors credential</td><td>CPI security material type holding user secret, organization secret and element token.</td></tr>
+        <tr><td>OAuth client (Google)</td><td>Client ID and secret you create in Google Cloud so that the Google Sheets instance can ask a user for consent.</td></tr>
+        <tr><td>Redirect URL</td><td>Where Google sends the user back after consent; for Open Connectors <code>https://auth.cloudelements.io/oauth</code>.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC's sales operations team tracks open orders in a Google Sheet called <strong>ABC Order Tracker</strong>. Today someone copies orders by hand from S/4HANA every morning. In this topic an iFlow appends each new order item as a row in the worksheet <strong>Orders</strong>, and a second iFlow reads the rows back (paged) so that a status report can be produced.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Spreadsheet</div><div class="v">ABC Order Tracker</div></div>
+      <div class="data-card"><div class="k">Worksheet</div><div class="v">Orders</div></div>
+      <div class="data-card"><div class="k">Instance name</div><div class="v">ABC_GoogleSheets_Dev</div></div>
+      <div class="data-card"><div class="k">CPI credential</div><div class="v">ABC_OC_GSHEETS</div></div>
+      <div class="data-card"><div class="k">Append iFlow</div><div class="v">ABC_HTTP_to_GoogleSheets_OrderRows</div></div>
+      <div class="data-card"><div class="k">Read iFlow</div><div class="v">ABC_GoogleSheets_to_HTTP_OrderRows</div></div>
+      <div class="data-card"><div class="k">Google Cloud project</div><div class="v">abc-cpi-sheets-lab</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP with Integration Suite</td><td>Cloud Integration tenant and the Open Connectors capability</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a>, <a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">pricing</a></td><td>Free trial / paid (SAP service)</td><td>None: SAP service</td><td>Open Connectors availability in trial and in each region has changed over time; check <span class="path">Integration Suite → Manage Capabilities</span></td></tr>
+        <tr><td>SAP Help: Open Connectors</td><td>Reference for capability, UI and adapter</td><td><a href="https://help.sap.com/docs/open-connectors" target="_blank" rel="noopener">help.sap.com/docs/open-connectors</a></td><td>Free</td><td>None needed</td><td>Also the adapter page under Cloud Integration</td></tr>
+        <tr><td>Google account</td><td>Owner of the test spreadsheet</td><td><a href="https://accounts.google.com/signup" target="_blank" rel="noopener">accounts.google.com</a></td><td>Free</td><td>For the concept only: <a href="https://www.libreoffice.org" target="_blank" rel="noopener">LibreOffice Calc</a> locally (no API)</td><td>Use a lab account, not a personal one with private data</td></tr>
+        <tr><td>Google Cloud console</td><td>Create the project, enable Sheets and Drive APIs, OAuth consent screen and OAuth client</td><td><a href="https://console.cloud.google.com" target="_blank" rel="noopener">console.cloud.google.com</a></td><td>Free for this usage (Sheets API has quotas, no charge for normal use; check Google's terms)</td><td>None: vendor service</td><td>No billing account needed for the Sheets API in normal use</td></tr>
+        <tr><td>curl and jq</td><td>Call the Open Connectors API and the Google API directly</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a>, <a href="https://jqlang.github.io/jq/" target="_blank" rel="noopener">jq</a></td><td>Open source</td><td>Itself open source</td><td>Git Bash on Windows</td></tr>
+        <tr><td>Postman</td><td>Optional GUI for the same calls</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a>, <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a></td><td>Store secrets in environment variables</td></tr>
+        <tr><td>n8n</td><td>Alternative low-code connector tool when Open Connectors is unavailable</td><td><a href="https://n8n.io" target="_blank" rel="noopener">n8n.io</a></td><td>Self-hosted free under the Sustainable Use License (fair-code, source-available, not OSI open source); cloud is paid</td><td><a href="https://camel.apache.org" target="_blank" rel="noopener">Apache Camel</a> (open source) with its Google Sheets component</td><td><code>docker run -it --rm -p 5678:5678 docker.n8n.io/n8nio/n8n</code></td></tr>
+        <tr><td>Apache Camel / Camel JBang</td><td>Open-source way to see a connector-based route locally</td><td><a href="https://camel.apache.org/manual/camel-jbang.html" target="_blank" rel="noopener">camel.apache.org</a></td><td>Open source (Apache 2.0)</td><td>Itself open source</td><td>Needs Java 17+ (<a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a>)</td></tr>
+        <tr><td>VS Code</td><td>Edit Groovy and JSON</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">code.visualstudio.com</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td></td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Licensing and cost (hedged)</span>Open Connectors is part of Integration Suite, but how its use is measured (for example by connections or API calls contributing to Integration Suite usage metrics) depends on your contract and edition, and SAP has changed the positioning of the capability over time. Before you design a productive interface on Open Connectors, confirm with your SAP account team that the capability is licensed, available in your region, and on the roadmap for the lifetime of the interface. Third-party application API limits and licences (Google, Salesforce) apply on top.</div>
+
+    <h3>2. Roles and capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role / capability</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Activate Open Connectors</td><td>Integration Suite administrator (role collection <code>Integration_Provisioner</code> to manage capabilities)</td><td>Capability tile commonly named "Extend Non-SAP Connectivity" (label may differ by release; check SAP Help)</td></tr>
+        <tr><td>Use the Open Connectors UI</td><td>Role collection for Open Connectors assigned in the subaccount</td><td>Exact role collection name: see SAP Help for your release</td></tr>
+        <tr><td>Build and deploy iFlows</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>As in <a href="07-first-iflow.html">Topic 7</a></td></tr>
+        <tr><td>Deploy the Open Connectors credential</td><td><code>PI_Administrator</code> or security material authorizations</td><td><a href="30-security-essentials.html">Topic 30</a></td></tr>
+        <tr><td>Google Cloud</td><td>Project owner or editor in your own lab project</td><td>Your own Google account is enough</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="07-first-iflow.html">Topic 7</a>: HTTPS sender and calling iFlows with curl.</li>
+      <li><a href="10-converters.html">Topic 10</a>: XML to JSON and JSON to XML converters.</li>
+      <li><a href="12-splitters.html">Topic 12</a> and <a href="13-multicast-join-gather.html">Topic 13</a>: Iterating Splitter and Gather.</li>
+      <li><a href="14-process-call-local-process.html">Topic 14</a>: Looping Process Call (for paging).</li>
+      <li><a href="21-groovy-basics.html">Topic 21</a>: Groovy with JsonSlurper and JsonOutput.</li>
+      <li><a href="28-adapters-overview.html">Topic 28</a>: adapter landscape; <a href="30-security-essentials.html">Topic 30</a>: OAuth and security material.</li>
+    </ul>
+
+    <h3>4. Sample files</h3>
+    <ul>
+      <li><code>orders-abc.xml</code>: two ABC orders posted to the append iFlow (Chapter 4.2).</li>
+      <li><code>row-4500000101-10.json</code>: one row in the harmonized format (Chapter 4.2).</li>
+      <li><code>oc.env</code>: secrets for the curl scripts (Chapter 5.1).</li>
+      <li>Google Sheet <strong>ABC Order Tracker</strong> with header row in worksheet <strong>Orders</strong> (Chapter 4.3).</li>
+    </ul>
+
+    <h3>5. Readiness checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Open Connectors capability active</td><td>Integration Suite home shows the Open Connectors entry</td><td><span class="badge mandatory">Mandatory</span> (or use the alternatives in Chapter 5.6 to 5.8)</td></tr>
+        <tr><td>Google Cloud project with Sheets and Drive APIs enabled</td><td>APIs and Services shows both as Enabled</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>OAuth client with redirect URL</td><td>Credentials page lists a Web application client</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Test spreadsheet with header row</td><td>Opens in Google Sheets</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Topic 7 service key to call iFlows</td><td>Token request works</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>n8n or Camel installed</td><td>Only for alternatives</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 Runtime: what happens on a call</h3>
+    <ol>
+      <li>CPI's Open Connectors adapter builds an HTTPS request to <code>&lt;Base URI&gt;/&lt;Resource&gt;</code> with the method you chose.</li>
+      <li>It reads the deployed Open Connectors credential and sends the header <code>Authorization: User &lt;user secret&gt;, Organization &lt;org secret&gt;, Element &lt;instance token&gt;</code>.</li>
+      <li>Open Connectors identifies the instance from the element token, takes the stored vendor OAuth access token (refreshing it with the stored refresh token when needed) and translates the request into the vendor's API call.</li>
+      <li>The vendor response is translated back into harmonized JSON. Paging information comes back in the <code>elements-next-page-token</code> header.</li>
+      <li>The adapter puts the response in the message body (JSON or converted to XML depending on the output format setting) and the response headers into the Camel message.</li>
+    </ol>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant I as CPI iFlow
+  participant A as Open Connectors adapter
+  participant O as Open Connectors
+  participant G as Google Sheets API
+  I->>A: body plus headers
+  A->>O: REST call with User, Organization, Element header
+  O->>O: find instance, refresh Google token if needed
+  O->>G: vendor-specific call
+  G-->>O: vendor response
+  O-->>A: harmonized JSON plus elements-next-page-token
+  A-->>I: body JSON or XML, headers
+</pre>
+      <div class="diagram-caption">Figure: The vendor's OAuth tokens never reach CPI; CPI only holds the three Open Connectors secrets.</div>
+    </div>
+
+    <h3>3.2 Enabling the capability</h3>
+    <p>In the Integration Suite home page, open <span class="path">Integration Suite → Manage Capabilities → Add Capabilities</span>, select the capability for non-SAP connectivity (commonly labelled "Extend Non-SAP Connectivity"), and activate it. After activation an Open Connectors entry appears in the Integration Suite navigation or home page and opens the Open Connectors UI in a new browser tab. Labels may differ by release; check SAP Help. In older setups Open Connectors was a separate BTP subscription.</p>
+
+    <h3>3.3 The Open Connectors UI</h3>
+    <table>
+      <thead><tr><th>Area</th><th>What you do there</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Connectors (catalogue)</td><td>Browse and search connectors, see each connector's resources, authentication type, and whether events and bulk are supported; <strong>Authenticate</strong> starts a new instance</td><td>Hover a tile to see actions such as API docs and Authenticate; supported features differ per connector</td></tr>
+        <tr><td>Instances</td><td>List authenticated instances, test their API docs, edit, reauthenticate, delete; copy the instance token</td><td>One instance per account and environment; do not share one between dev and prod</td></tr>
+        <tr><td>API docs</td><td>Interactive documentation of an instance: pick a resource, <strong>Try it out</strong>, <strong>Execute</strong>; shows the full curl command including the Authorization header and base URL</td><td>The curl shown is the fastest way to learn the exact base URL and resource path for the adapter</td></tr>
+        <tr><td>Formulas</td><td>Build and run workflow templates with triggers (events, schedule, manual) and steps</td><td>Logic hidden in formulas is invisible to CPI monitoring; use sparingly</td></tr>
+        <tr><td>Common Resources</td><td>Define canonical objects and transformations per connector</td><td>Useful when several vendors deliver the same object; extra maintenance</td></tr>
+        <tr><td>Activity / logs</td><td>See API calls and errors per instance</td><td>First place to look when CPI shows a 4xx from Open Connectors</td></tr>
+        <tr><td>Settings / profile</td><td>See your user secret and organization secret</td><td>Treat both like passwords; menu location may differ by release</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 Authenticating a Google Sheets instance</h3>
+    <p>For OAuth connectors Open Connectors needs an OAuth client registered at the vendor. Some connectors offer a shared default client, but for Google you should create your own in Google Cloud because Google restricts unverified apps and scopes. The general flow:</p>
+    <table>
+      <thead><tr><th>Where</th><th>Setting</th><th>Value</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td>Google Cloud</td><td>Project</td><td><code>abc-cpi-sheets-lab</code></td><td>Container for APIs and credentials</td></tr>
+        <tr><td>Google Cloud</td><td>Enabled APIs</td><td>Google Sheets API and Google Drive API</td><td>Sheets for cell data; Drive to list and find spreadsheets</td></tr>
+        <tr><td>Google Cloud</td><td>OAuth consent screen</td><td>User type External, app name <code>ABC CPI Lab</code>, your e-mail as support and developer contact, test user = your lab account</td><td>In testing mode only listed test users can grant consent (Google also limits refresh token lifetime for apps in testing; check Google's documentation)</td></tr>
+        <tr><td>Google Cloud</td><td>OAuth client</td><td>Type Web application, authorized redirect URI <code>https://auth.cloudelements.io/oauth</code></td><td>Google only sends the user back to registered URIs (confirm the redirect URL in SAP Help for your region)</td></tr>
+        <tr><td>Open Connectors</td><td>Instance name</td><td><code>ABC_GoogleSheets_Dev</code></td><td>Shown in Instances</td></tr>
+        <tr><td>Open Connectors</td><td>OAuth API key / secret (shown under optional or advanced fields; labels may differ)</td><td>Client ID and client secret from Google</td><td>Makes the instance use your OAuth client</td></tr>
+        <tr><td>Open Connectors</td><td>Scope (if offered)</td><td>Default of the connector, or include spreadsheets and drive scopes</td><td>Too narrow a scope gives 403 on some resources</td></tr>
+        <tr><td>Open Connectors</td><td>Events (if offered)</td><td>Off for the lab</td><td>Polling costs API quota</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 The instance token and the Authorization header</h3>
+    <div class="code"><div class="code-head"><span>HTTP · harmonized request (values replaced)</span></div><pre><code>GET /elements/api-v2/spreadsheets?pageSize=50 HTTP/1.1
+Host: api.openconnectors.&lt;region&gt;.ext.hana.ondemand.com
+Authorization: User Kp2...=, Organization 7d1...f, Element Q9x...=
+Accept: application/json</code></pre></div>
+    <p>The three parts are separated by a comma and a space. <strong>User</strong> and <strong>Organization</strong> identify you; <strong>Element</strong> identifies the instance. Platform APIs (for example listing instances or connectors) need only User and Organization; instance APIs need all three. The host shown is a pattern; the exact base URL for your region (and trial) appears in the curl command of the API docs. Copy it from there rather than guessing.</p>
+
+    <h3>3.6 Harmonized features</h3>
+    <table>
+      <thead><tr><th>Feature</th><th>How you use it</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Pagination</td><td>Query <code>pageSize</code> (records per page); response header <code>elements-next-page-token</code>; send it back as query <code>nextPage</code></td><td><code>?pageSize=100&amp;nextPage=eyJ...</code></td><td>No header (or empty) means last page; token is opaque, do not parse it</td></tr>
+        <tr><td>Total count</td><td>Some connectors return a header such as <code>elements-total-count</code></td><td>Header value <code>250</code></td><td>Not supported everywhere</td></tr>
+        <tr><td>CEQL filter</td><td>Query <code>where</code> with SQL-like conditions, URL-encoded</td><td><code>where=OrderID='4500000101'</code></td><td>Supported operators depend on the connector and vendor API</td></tr>
+        <tr><td>Errors</td><td>JSON error body with message and request id; HTTP status from vendor or platform</td><td>401, 403, 404, 429</td><td>429 means the vendor throttled; back off</td></tr>
+        <tr><td>Events</td><td>Instance setting: polling interval or webhooks; callback URL receives JSON events</td><td>Callback to a CPI HTTPS iFlow</td><td>Polling consumes vendor quota</td></tr>
+        <tr><td>Bulk</td><td>Platform bulk endpoints start an async job and return a job id; poll status, then download results</td><td>Bulk query of all rows</td><td>Only connectors that support bulk; check API docs</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.7 The CPI Open Connectors receiver adapter: every field</h3>
+    <p>Labels below follow the Open Connectors receiver adapter as commonly seen in Cloud Integration; labels and options may differ by release; check SAP Help (search "Configure the Open Connectors Receiver Adapter").</p>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td>Name</td><td>Free text</td><td>Channel name</td><td><code>OC_GoogleSheets</code></td><td></td></tr>
+        <tr><td>Connection</td><td>Base URI</td><td>URL of the Open Connectors API</td><td>Prefix for every resource</td><td><code>https://api.openconnectors.&lt;region&gt;.ext.hana.ondemand.com/elements/api-v2</code></td><td>Copy from API docs; externalize as <code>{{OC_BASE_URI}}</code></td></tr>
+        <tr><td>Connection</td><td>Credential Name</td><td>Name of an Open Connectors credential</td><td>Supplies User, Organization and Element secrets</td><td><code>ABC_OC_GSHEETS</code></td><td>One credential per instance; must be deployed</td></tr>
+        <tr><td>Connection</td><td>Timeout / connection settings (version-dependent)</td><td>Milliseconds</td><td>Maximum wait for the response</td><td>60000</td><td>Vendor APIs can be slow on large sheets</td></tr>
+        <tr><td>Processing</td><td>Resource</td><td>Path relative to Base URI; Camel expressions such as <code>${property.x}</code> usually supported</td><td>Which resource to call</td><td><code>spreadsheets/${property.SpreadsheetId}/worksheets/${property.WorksheetId}/rows</code> (illustrative; copy the real path from API docs)</td><td>No leading slash duplication with the Base URI</td></tr>
+        <tr><td>Processing</td><td>Method</td><td>GET, POST, PUT, PATCH, DELETE</td><td>HTTP method</td><td>POST to append, GET to read</td><td>PUT replaces, PATCH updates fields</td></tr>
+        <tr><td>Processing</td><td>Request/response format, often "Output Format" or "Response Format"</td><td>JSON / XML</td><td>Whether CPI receives the response as JSON or converted XML</td><td>JSON</td><td>XML output lets you use XPath and message mapping directly; check conversion details for arrays</td></tr>
+        <tr><td>Processing (GET)</td><td>Expression / Query (CEQL)</td><td>CEQL text</td><td>Sent as the <code>where</code> filter</td><td><code>Country='IN'</code></td><td>Quote string values with single quotes</td></tr>
+        <tr><td>Processing (GET)</td><td>Page Size</td><td>Number</td><td>Records per page</td><td><code>100</code></td><td>Paging beyond page 1 needs the next page token (Chapter 5.4)</td></tr>
+        <tr><td>Processing (GET)</td><td>Number of records / other query options (version-dependent)</td><td>Number or text</td><td>Limits or extends the query</td><td>empty</td><td>Check your adapter version</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.8 Security material type: Open Connectors</h3>
+    <table>
+      <thead><tr><th>Field</th><th>Value</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Name</td><td><code>ABC_OC_GSHEETS</code></td><td>Same name in all tenants, different values</td></tr>
+        <tr><td>Description</td><td>Google Sheets instance ABC_GoogleSheets_Dev</td><td>Document which instance</td></tr>
+        <tr><td>User Secret</td><td>From Open Connectors settings</td><td>Changes if the user is regenerated</td></tr>
+        <tr><td>Organization Secret</td><td>From Open Connectors settings</td><td></td></tr>
+        <tr><td>Element Token</td><td>Instance token of <code>ABC_GoogleSheets_Dev</code></td><td>Changes when the instance is deleted and recreated</td></tr>
+      </tbody>
+    </table>
+    <p>Create it under <span class="path">Monitor → Integrations and APIs → Manage Security → Security Material → Create → Open Connectors</span> (labels may differ by release).</p>
+    <div class="callout s4"><span class="c-title">Release and environment differences</span>Open Connectors was available in the BTP trial for several years and has been restricted in some regions and trial landscapes since. In enterprise accounts it is activated as an Integration Suite capability. If you do not see it, use the alternatives in Chapters 5.6 to 5.8; the iFlow design (split, map, call, page) stays the same.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>Lab goal: an iFlow receives ABC orders as XML, appends one row per order item to the <strong>Orders</strong> worksheet of the Google Sheet <strong>ABC Order Tracker</strong> through Open Connectors, and a second iFlow reads the rows back as JSON.</p>
+
+    <h3>4.1 Design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  C["curl POST orders XML"] --> S["HTTPS sender /abc/sheets/orders"]
+  S --> G1["Groovy FlattenOrders: one Row per item"]
+  G1 --> SP["Iterating Splitter on Rows/Row"]
+  SP --> G2["Groovy RowToJson"]
+  G2 --> RR["Request Reply POST rows"]
+  RR --> OC["Open Connectors Google Sheets instance"]
+  RR --> GA["Gather results"]
+  GA --> R["Content Modifier: summary response"]
+  C2["curl GET"] --> S2["Read iFlow"]
+  S2 --> RR2["Request Reply GET rows, page size 100"]
+  RR2 --> OC
+</pre>
+      <div class="diagram-caption">Figure: Append iFlow (top) and read iFlow (bottom) share one Open Connectors instance and one CPI credential.</div>
+    </div>
+
+    <h3>4.2 Payloads</h3>
+    <div class="code"><div class="code-head"><span>XML · orders-abc.xml (input to the append iFlow)</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Currency&gt;INR&lt;/Currency&gt;
+    &lt;Item&gt;&lt;ItemNo&gt;10&lt;/ItemNo&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item&gt;&lt;ItemNo&gt;20&lt;/ItemNo&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;10&lt;/Quantity&gt;&lt;Price&gt;45&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000102&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;NZ&lt;/Country&gt;
+    &lt;Currency&gt;INR&lt;/Currency&gt;
+    &lt;Item&gt;&lt;ItemNo&gt;10&lt;/ItemNo&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Quantity&gt;50&lt;/Quantity&gt;&lt;Price&gt;820&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · after FlattenOrders (intermediate)</span></div><pre><code>&lt;Rows&gt;
+  &lt;Row&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Item&gt;10&lt;/Item&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;Currency&gt;INR&lt;/Currency&gt;&lt;LoadedAt&gt;2026-12-02T09:30:00Z&lt;/LoadedAt&gt;&lt;/Row&gt;
+  &lt;Row&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Item&gt;20&lt;/Item&gt;...&lt;/Row&gt;
+  &lt;Row&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Item&gt;10&lt;/Item&gt;...&lt;/Row&gt;
+&lt;/Rows&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · row-4500000101-10.json (body of one POST to the rows resource)</span></div><pre><code>{
+  "OrderID": "4500000101",
+  "Item": "10",
+  "Customer": "500000",
+  "Country": "IN",
+  "Material": "FG100",
+  "Quantity": "2",
+  "Price": "15000",
+  "Currency": "INR",
+  "LoadedAt": "2026-12-02T09:30:00Z"
+}</code></pre></div>
+    <p>The JSON keys correspond to the column headers of the worksheet. How exactly the connector maps headers to field names (case, spaces, special characters) is connector-specific: in step 15 you first read a row in the API docs and copy the field names you see there. Avoid spaces in headers to keep the mapping obvious.</p>
+    <div class="code"><div class="code-head"><span>JSON · expected response of the read iFlow (shape; the connector may add an id or row number field)</span></div><pre><code>[
+  { "OrderID": "4500000101", "Item": "10", "Customer": "500000", "Country": "IN", "Material": "FG100", "Quantity": "2", "Price": "15000", "Currency": "INR", "LoadedAt": "2026-12-02T09:30:00Z" },
+  { "OrderID": "4500000101", "Item": "20", "Customer": "500000", "Country": "IN", "Material": "PACK01", "Quantity": "10", "Price": "45", "Currency": "INR", "LoadedAt": "2026-12-02T09:30:00Z" },
+  { "OrderID": "4500000102", "Item": "10", "Customer": "500000", "Country": "NZ", "Material": "RAW001", "Quantity": "50", "Price": "820", "Currency": "INR", "LoadedAt": "2026-12-02T09:30:00Z" }
+]</code></pre></div>
+
+    <h3>4.3 Part A: Google Cloud and the spreadsheet</h3>
+    <ol class="steps">
+      <li><strong>Create the project</strong> Open <a href="https://console.cloud.google.com" target="_blank" rel="noopener">console.cloud.google.com</a>, project selector, <strong>New Project</strong>, name <code>abc-cpi-sheets-lab</code>, <strong>Create</strong>, then select it.</li>
+      <li><strong>Enable the APIs</strong> <span class="path">APIs &amp; Services → Library</span>, search <strong>Google Sheets API</strong>, <strong>Enable</strong>; repeat for <strong>Google Drive API</strong>.
+        <div class="callout tip"><span class="c-title">What you should see</span><span class="path">APIs &amp; Services → Enabled APIs &amp; services</span> lists both APIs.</div></li>
+      <li><strong>Configure the consent screen</strong> <span class="path">APIs &amp; Services → OAuth consent screen</span> (newer consoles call this area Google Auth Platform with Branding, Audience and Clients pages). User type <strong>External</strong>, app name <code>ABC CPI Lab</code>, support e-mail and developer contact = your lab account. Under test users add your lab account. Save.</li>
+      <li><strong>Create the OAuth client</strong> <span class="path">APIs &amp; Services → Credentials → Create Credentials → OAuth client ID</span>. Application type <strong>Web application</strong>, name <code>abc-open-connectors</code>, Authorized redirect URIs: <code>https://auth.cloudelements.io/oauth</code> (confirm in SAP Help). <strong>Create</strong>.
+        <div class="callout tip"><span class="c-title">What you should see</span>A dialog with the <strong>Client ID</strong> (ends with <code>.apps.googleusercontent.com</code>) and <strong>Client secret</strong>. Store both in your password manager.</div></li>
+      <li><strong>Create the spreadsheet</strong> In <a href="https://sheets.google.com" target="_blank" rel="noopener">Google Sheets</a> create <strong>ABC Order Tracker</strong>; rename the first tab to <strong>Orders</strong>; in row 1 type the headers <code>OrderID</code>, <code>Item</code>, <code>Customer</code>, <code>Country</code>, <code>Material</code>, <code>Quantity</code>, <code>Price</code>, <code>Currency</code>, <code>LoadedAt</code> in columns A to I.</li>
+      <li><strong>Note the spreadsheet id</strong> From the URL <code>https://docs.google.com/spreadsheets/d/&lt;spreadsheetId&gt;/edit</code> copy the id. You need it for the direct-API variation; the Open Connectors resources may use their own ids (step 14).</li>
+    </ol>
+
+    <h3>4.4 Part B: the Open Connectors instance</h3>
+    <ol class="steps">
+      <li><strong>Activate the capability</strong> <span class="path">Integration Suite → Manage Capabilities → Add Capabilities</span>, select the non-SAP connectivity capability (often "Extend Non-SAP Connectivity"), <strong>Activate</strong>. Assign the Open Connectors role collection to your user if required (check SAP Help).</li>
+      <li><strong>Open the UI</strong> From the Integration Suite home or navigation choose <strong>Open Connectors</strong>. A new tab opens.</li>
+      <li><strong>Find the connector</strong> <strong>Connectors</strong>, search <code>Google Sheets</code>. Hover the tile and choose <strong>Authenticate</strong>.</li>
+      <li><strong>Fill the instance form</strong> Name <code>ABC_GoogleSheets_Dev</code>. Switch on the optional/advanced fields and enter the Google <strong>Client ID</strong> and <strong>Client secret</strong> in the OAuth API key and secret fields (labels may differ). Leave events off. <strong>Create Instance</strong>.</li>
+      <li><strong>Grant consent</strong> Google's sign-in appears. Choose your lab account. Because the app is in testing, Google shows a warning that the app is not verified: continue (you are the developer), allow access to Sheets and Drive.
+        <div class="callout tip"><span class="c-title">What you should see</span>You return to Open Connectors with a success message; the instance appears under <strong>Instances</strong>. If Google shows "redirect_uri_mismatch", the redirect URI in step 4 differs from the one Open Connectors uses: copy the URI shown in Google's error details into the OAuth client and retry.</div></li>
+      <li><strong>Open the API docs</strong> In <strong>Instances</strong> choose <strong>API docs</strong> for <code>ABC_GoogleSheets_Dev</code>. Open the spreadsheets resource (for example <code>GET /spreadsheets</code>), <strong>Try it out</strong>, <strong>Execute</strong>. Find <strong>ABC Order Tracker</strong> and note its id as the connector returns it. Then call the worksheets resource for that spreadsheet and note the id of worksheet <strong>Orders</strong>.</li>
+      <li><strong>Read the header mapping</strong> Type one test row by hand in Google Sheets (row 2), then execute the rows resource GET in API docs. Note how the fields are named in the JSON. Delete the test row afterwards.</li>
+      <li><strong>Post one row</strong> In API docs execute the rows POST with the JSON from 4.2.
+        <div class="callout tip"><span class="c-title">What you should see</span>HTTP 200 or 201 in API docs and a new row 2 in the sheet. Copy the <strong>curl</strong> command API docs displays: it shows the exact base URL, resource path and Authorization header. Those three values are what CPI needs.</div></li>
+      <li><strong>Copy the secrets</strong> From the curl command (or settings/profile and the instance details) copy User secret, Organization secret and the Element (instance) token.</li>
+    </ol>
+
+    <h3>4.5 Part C: CPI credential and the append iFlow</h3>
+    <ol class="steps">
+      <li><strong>Create the credential</strong> <span class="path">Monitor → Integrations and APIs → Manage Security → Security Material → Create → Open Connectors</span>. Name <code>ABC_OC_GSHEETS</code>, enter the three secrets, <strong>Deploy</strong>.</li>
+      <li><strong>Create the iFlow</strong> <span class="path">Design → Integrations and APIs → ABC_Order_Integration → Edit → Add → Integration Flow</span>, name <code>ABC_HTTP_to_GoogleSheets_OrderRows</code>.</li>
+      <li><strong>HTTPS sender</strong> Address <code>/abc/sheets/orders</code>, User Role <code>ESBMessaging.send</code>, CSRF off.</li>
+      <li><strong>Content Modifier "Sheet ids"</strong> Exchange properties <code>SpreadsheetId</code> = <code>{{GS_SPREADSHEET_ID}}</code> and <code>WorksheetId</code> = <code>{{GS_WORKSHEET_ID}}</code> (Constant, externalized), values from step 14.</li>
+      <li><strong>Groovy FlattenOrders</strong> Script from Chapter 5.2 produces <code>&lt;Rows&gt;</code>.</li>
+      <li><strong>Iterating Splitter</strong> Expression Type XPath, XPath <code>/Rows/Row</code>, Grouping 1, Streaming on, Stop On Exception on (<a href="12-splitters.html">Topic 12</a>).</li>
+      <li><strong>Groovy RowToJson</strong> Script from Chapter 5.3 turns one <code>Row</code> into a JSON object.</li>
+      <li><strong>Request Reply with Open Connectors</strong> Add Request Reply and a Receiver <code>GoogleSheets</code>; adapter <strong>Open Connectors</strong>. Base URI <code>{{OC_BASE_URI}}</code>, Credential Name <code>ABC_OC_GSHEETS</code>, Resource as seen in API docs, for example <code>spreadsheets/${property.SpreadsheetId}/worksheets/${property.WorksheetId}/rows</code>, Method <strong>POST</strong>, format JSON.</li>
+      <li><strong>Gather</strong> After the Request Reply add <strong>Gather</strong> with Incoming Format Plain Text and Aggregation Algorithm Concatenate (<a href="13-multicast-join-gather.html">Topic 13</a>); this ends the split.</li>
+      <li><strong>Content Modifier "Response"</strong> Header <code>Content-Type</code> = <code>application/json</code>; body <code>{"status":"appended","rows":${property.RowCount}}</code>. (<code>RowCount</code> is set in FlattenOrders.)</li>
+      <li><strong>Save, configure, deploy</strong> <strong>Configure</strong> the externalized parameters (<code>OC_BASE_URI</code>, <code>GS_SPREADSHEET_ID</code>, <code>GS_WORKSHEET_ID</code>), <strong>Deploy</strong>, wait for Started.
+        <div class="callout tip"><span class="c-title">What you should see</span>Endpoint <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/sheets/orders</code>; the exact host is shown in your tenant.</div></li>
+      <li><strong>Test</strong> Post <code>orders-abc.xml</code> with the curl in Chapter 7.1.
+        <div class="callout tip"><span class="c-title">What you should see</span>Response <code>{"status":"appended","rows":3}</code>, three new rows in the sheet, MPL Completed with three Request Reply executions in the trace.</div></li>
+    </ol>
+
+    <h3>4.6 Part D: the read iFlow</h3>
+    <ol class="steps">
+      <li><strong>Create the iFlow</strong> <code>ABC_GoogleSheets_to_HTTP_OrderRows</code>, HTTPS sender address <code>/abc/sheets/orders/read</code>.</li>
+      <li><strong>Content Modifier "Sheet ids"</strong> Same two properties as before.</li>
+      <li><strong>Request Reply with Open Connectors</strong> Method <strong>GET</strong>, same Resource, Page Size <code>100</code>, Output/Response Format <strong>JSON</strong>, Expression empty (or <code>Country='IN'</code> to filter, if the connector supports CEQL on rows).</li>
+      <li><strong>Content Modifier "Response"</strong> Header <code>Content-Type</code> = <code>application/json</code>. Deploy and call it (Chapter 7.1).
+        <div class="callout tip"><span class="c-title">What you should see</span>A JSON array with the three rows from 4.2. With more than 100 rows only the first page arrives: Chapter 5.4 adds paging.</div></li>
+    </ol>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 curl against the harmonized API</h3>
+    <div class="code"><div class="code-head"><span>Bash · oc.env (add to .gitignore; values from the API docs curl)</span></div><pre><code>export OC_BASE='https://api.openconnectors.&lt;region&gt;.ext.hana.ondemand.com/elements/api-v2'
+export OC_USER='Kp2...='
+export OC_ORG='7d1...f'
+export OC_ELEMENT='Q9x...='
+export OC_AUTH="User $OC_USER, Organization $OC_ORG, Element $OC_ELEMENT"
+export SHEET_ID='&lt;id from API docs&gt;'
+export WS_ID='&lt;worksheet id from API docs&gt;'</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · list, append, read with paging</span></div><pre><code>source oc.env
+
+# List spreadsheets (first 20)
+curl -s "$OC_BASE/spreadsheets?pageSize=20" -H "Authorization: $OC_AUTH" | jq '.[] | {id, name}'
+
+# Append one row (resource path as shown in your API docs)
+curl -i -X POST "$OC_BASE/spreadsheets/$SHEET_ID/worksheets/$WS_ID/rows" \
+  -H "Authorization: $OC_AUTH" \
+  -H "Content-Type: application/json" \
+  --data-binary @row-4500000101-10.json
+
+# Read page 1 and show the paging header
+curl -s -D headers.txt "$OC_BASE/spreadsheets/$SHEET_ID/worksheets/$WS_ID/rows?pageSize=2" \
+  -H "Authorization: $OC_AUTH" | jq .
+NEXT=$(grep -i '^elements-next-page-token:' headers.txt | cut -d' ' -f2- | tr -d '\r')
+
+# Read page 2 with the token
+curl -s -G "$OC_BASE/spreadsheets/$SHEET_ID/worksheets/$WS_ID/rows" \
+  --data-urlencode "pageSize=2" --data-urlencode "nextPage=$NEXT" \
+  -H "Authorization: $OC_AUTH" | jq .
+
+# Filter with CEQL (if supported by the connector for this resource)
+curl -s -G "$OC_BASE/spreadsheets/$SHEET_ID/worksheets/$WS_ID/rows" \
+  --data-urlencode "where=Country='IN'" -H "Authorization: $OC_AUTH" | jq .</code></pre></div>
+    <p>Resource names (<code>spreadsheets</code>, <code>worksheets</code>, <code>rows</code>) are illustrative of the Google Sheets connector; use exactly what your instance's API docs list. <code>-G</code> with <code>--data-urlencode</code> builds a correctly encoded query string, which matters for tokens and CEQL quotes.</p>
+
+    <h3>5.2 FlattenOrders.groovy</h3>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/FlattenOrders.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.xml.MarkupBuilder
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+
+def Message processData(Message message) {
+    def orders = new XmlSlurper().parseText(message.getBody(String))
+    String loadedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()
+    def writer = new StringWriter()
+    def xml = new MarkupBuilder(writer)
+    int count = 0
+    xml.Rows {
+        orders.Order.each { o -&gt;
+            o.Item.each { i -&gt;
+                count++
+                Row {
+                    OrderID(o.OrderID.text())
+                    Item(i.ItemNo.text())
+                    Customer(o.Customer.text())
+                    Country(o.Country.text())
+                    Material(i.Material.text())
+                    Quantity(i.Quantity.text())
+                    Price(i.Price.text())
+                    Currency(o.Currency.text())
+                    LoadedAt(loadedAt)
+                }
+            }
+        }
+    }
+    message.setBody(writer.toString())
+    message.setProperty("RowCount", count)
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line(s)</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>XmlSlurper().parseText</code></td><td>Reads the orders; header fields of each order are available while looping its items</td></tr>
+        <tr><td><code>Instant.now().truncatedTo(SECONDS)</code></td><td>One load timestamp for all rows, ISO format with <code>Z</code></td></tr>
+        <tr><td>Nested <code>each</code></td><td>Flattens the order to item level: one Row per item, order fields repeated</td></tr>
+        <tr><td><code>MarkupBuilder</code></td><td>Builds well-formed XML with automatic escaping</td></tr>
+        <tr><td><code>RowCount</code></td><td>Used in the final response</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.3 RowToJson.groovy</h3>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/RowToJson.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonOutput
+
+def Message processData(Message message) {
+    def row = new XmlSlurper().parseText(message.getBody(String))
+    def map = [:]
+    row.children().each { field -&gt;
+        map[field.name()] = field.text()
+    }
+    message.setBody(JsonOutput.toJson(map))
+    message.setHeader("Content-Type", "application/json")
+    message.setProperty("CurrentOrder", map.OrderID + "/" + map.Item)
+    return message
+}</code></pre></div>
+    <p>The script is generic: every child element becomes a JSON key with its text as a string. Values stay strings because Google Sheets stores what it receives; if you want numbers, convert <code>Quantity</code> and <code>Price</code> with <code>new BigDecimal(...)</code>. The alternative without a script is an XML to JSON converter (<a href="10-converters.html">Topic 10</a>) followed by removing the root wrapper, which is more work than this script.</p>
+
+    <h3>5.4 Variation: reading all pages with a Looping Process Call</h3>
+    <ol>
+      <li>Move the GET Request Reply into a Local Integration Process <code>ReadPage</code>.</li>
+      <li>In <code>ReadPage</code>, after the call, run <code>CollectPage.groovy</code> (below): append the page to a property and copy the next page token into property <code>NextPage</code>.</li>
+      <li>In the main process, a Content Modifier initialises <code>NextPage</code> to empty and <code>AllRows</code> to <code>[]</code>; a <strong>Looping Process Call</strong> calls <code>ReadPage</code> with condition <code>${property.HasMore} = 'true'</code> and a maximum number of iterations, for example 50 (<a href="14-process-call-local-process.html">Topic 14</a>). Because the loop checks the condition before each call, also initialise <code>HasMore</code> to <code>true</code>.</li>
+      <li>The first call must not send <code>nextPage</code>. Pass the token as a query parameter. Whether the Open Connectors adapter lets you add <code>nextPage</code> to the Resource or another query field depends on the adapter version (check SAP Help); if not, use the HTTP adapter variation in 5.6 for reading, where the Query field is fully under your control: <code>pageSize=100&amp;nextPage=${property.NextPage}</code>.</li>
+      <li>After the loop, set the body to <code>${property.AllRows}</code>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/CollectPage.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
+def Message processData(Message message) {
+    def page = new JsonSlurper().parseText(message.getBody(String) ?: "[]")
+    def all = new JsonSlurper().parseText(message.getProperty("AllRows") ?: "[]")
+    all.addAll(page)
+    message.setProperty("AllRows", JsonOutput.toJson(all))
+
+    def headers = message.getHeaders()
+    def key = headers.keySet().find { it.equalsIgnoreCase("elements-next-page-token") }
+    String token = key ? headers.get(key)?.toString() : ""
+    message.setProperty("NextPage", token ?: "")
+    message.setProperty("HasMore", token ? "true" : "false")
+    return message
+}</code></pre></div>
+    <p>The case-insensitive lookup matters because HTTP header names are case-insensitive and adapters may change their case. If the header never appears in the iFlow, check whether your adapter version passes response headers through (check SAP Help); the HTTP adapter's <strong>Response Headers</strong> field lets you allow it explicitly.</p>
+
+    <h3>5.5 Variation: XML output and message mapping</h3>
+    <p>Set the adapter's output format to <strong>XML</strong> on the GET call. CPI converts the JSON array to XML, so you can use XPath in a Router, a Filter (<a href="11-router-filter.html">Topic 11</a>) or a graphical message mapping (<a href="16-message-mapping-basics.html">Topic 16</a>) to build, for example, a daily status report. Look at the generated XML once in trace before writing XPath: the root and array element names are generated by the converter.</p>
+
+    <h3>5.6 Variation: no Open Connectors, HTTP adapter with OAuth2 Authorization Code</h3>
+    <p>When Open Connectors is not available (common on trial), call the Google Sheets API v4 directly. CPI offers the security material type <strong>OAuth2 Authorization Code</strong>: you register CPI as an OAuth client at the provider, authorize once in the browser, and CPI stores and refreshes the tokens.</p>
+    <ol class="steps">
+      <li><strong>Create the artifact</strong> <span class="path">Manage Security → Security Material → Create → OAuth2 Authorization Code</span>. Name <code>ABC_GOOGLE_SHEETS_OAUTH</code>. Choose the provider (a list including Generic and some named providers; check SAP Help for whether Google is listed in your release). For Generic: Authorization URL <code>https://accounts.google.com/o/oauth2/v2/auth</code>, Token Service URL <code>https://oauth2.googleapis.com/token</code>, Scope <code>https://www.googleapis.com/auth/spreadsheets</code>, Client ID and secret from Google.</li>
+      <li><strong>Register the redirect URI</strong> The dialog shows CPI's redirect URI. Add it as an additional authorized redirect URI on the Google OAuth client from step 4 (or create a second client).</li>
+      <li><strong>Authorize</strong> Deploy the artifact, then use its <strong>Authorize</strong> action; sign in with the lab account and grant consent. Status becomes deployed and authorized. Google needs <code>access_type=offline</code> for a refresh token; if the artifact offers additional authorization parameters, add <code>access_type=offline</code> and <code>prompt=consent</code> (check SAP Help).</li>
+      <li><strong>HTTP receiver</strong> Address <code>https://sheets.googleapis.com/v4/spreadsheets/{{GS_SPREADSHEET_ID}}/values/Orders!A1:append</code>, Query <code>valueInputOption=USER_ENTERED&amp;insertDataOption=INSERT_ROWS</code>, Method POST, Authentication OAuth2 Authorization Code, Credential Name <code>ABC_GOOGLE_SHEETS_OAUTH</code>.</li>
+      <li><strong>Body</strong> One call can append all rows at once (no splitter):</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>JSON · body for values:append (all three rows in one call)</span></div><pre><code>{
+  "values": [
+    ["4500000101", "10", "500000", "IN", "FG100",  "2",  "15000", "INR", "2026-12-02T09:30:00Z"],
+    ["4500000101", "20", "500000", "IN", "PACK01", "10", "45",    "INR", "2026-12-02T09:30:00Z"],
+    ["4500000102", "10", "500000", "NZ", "RAW001", "50", "820",   "INR", "2026-12-02T09:30:00Z"]
+  ]
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/OrdersToSheetValues.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonOutput
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+
+def Message processData(Message message) {
+    def orders = new XmlSlurper().parseText(message.getBody(String))
+    String ts = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()
+    def values = []
+    orders.Order.each { o -&gt;
+        o.Item.each { i -&gt;
+            values &lt;&lt; [o.OrderID.text(), i.ItemNo.text(), o.Customer.text(), o.Country.text(),
+                       i.Material.text(), i.Quantity.text(), i.Price.text(), o.Currency.text(), ts]
+        }
+    }
+    message.setBody(JsonOutput.toJson([values: values]))
+    message.setHeader("Content-Type", "application/json")
+    message.setProperty("RowCount", values.size())
+    return message
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · the same calls with curl and a Google access token</span></div><pre><code># For a quick manual test, get a short-lived token from the OAuth 2.0 Playground
+# (https://developers.google.com/oauthplayground) with scope .../auth/spreadsheets
+GTOKEN='ya29....'
+SID='&lt;spreadsheetId from the sheet URL&gt;'
+
+curl -i -X POST \
+  "https://sheets.googleapis.com/v4/spreadsheets/$SID/values/Orders!A1:append?valueInputOption=USER_ENTERED&amp;insertDataOption=INSERT_ROWS" \
+  -H "Authorization: Bearer $GTOKEN" -H "Content-Type: application/json" \
+  --data-binary @sheet-values.json
+
+curl -s "https://sheets.googleapis.com/v4/spreadsheets/$SID/values/Orders!A1:I1000" \
+  -H "Authorization: Bearer $GTOKEN" | jq '.values'</code></pre></div>
+    <p>The read returns a two-dimensional array (<code>values</code>) including the header row; you turn it into objects yourself. Compare: Open Connectors gives you objects keyed by header and normalized paging; the direct API gives you full control, batch appends in one call and no extra capability. A service account with a JWT bearer flow is a further option for server-to-server access (requires sharing the sheet with the service account e-mail; outside this lab).</p>
+
+    <h3>5.7 Variation: n8n (self-hosted)</h3>
+    <p>n8n is a workflow tool with a Google Sheets node. It is self-hostable for free under its Sustainable Use License (fair-code, source-available, not OSI open source). Start it with <code>docker run -it --rm -p 5678:5678 docker.n8n.io/n8nio/n8n</code>, open <code>http://localhost:5678</code>, create a workflow <strong>Webhook → Google Sheets (Append row)</strong>, create a Google OAuth2 credential in n8n with the redirect URL n8n displays, and map the fields. CPI then calls the n8n webhook with the HTTP adapter (through Cloud Connector if n8n runs locally). Use this for learning or small internal automations; production governance (monitoring, transport, security) stays simpler inside Integration Suite.</p>
+
+    <h3>5.8 Variation: Apache Camel Google Sheets component</h3>
+    <p>Apache Camel, the engine underneath CPI, has <code>camel-google-sheets</code> and <code>camel-google-sheets-stream</code> components that wrap the Sheets API v4 with OAuth client credentials and a refresh token (or a service account). Running a route with Camel JBang shows the same pattern an Open Connectors instance implements: a stored credential, a resource (spreadsheet and range) and an operation (append, get). Endpoint URIs and options depend on the Camel version; take them from the component page on <a href="https://camel.apache.org/components/latest/google-sheets-component.html" target="_blank" rel="noopener">camel.apache.org</a>.</p>
+
+    <h3>5.9 Variation: platform APIs (inventory of instances)</h3>
+    <p>Besides the per-instance APIs, Open Connectors has platform APIs that need only the User and Organization parts of the header. They are useful for an operations script that lists all instances and their state, so you know which connections exist in each environment. Resource names below are the commonly documented platform resources; confirm them in the platform API docs of your tenant.</p>
+    <div class="code"><div class="code-head"><span>Bash · list instances and connectors (platform APIs)</span></div><pre><code>source oc.env
+PLATFORM_AUTH="User $OC_USER, Organization $OC_ORG"
+
+# All instances of this organization: id, name, connector key, valid flag
+curl -s "$OC_BASE/instances" -H "Authorization: $PLATFORM_AUTH" \
+  | jq '.[] | {id, name, connector: .element.key, valid}'
+
+# Search the catalogue for connectors containing "sheets"
+curl -s "$OC_BASE/elements" -H "Authorization: $PLATFORM_AUTH" \
+  | jq '.[] | select(.name | test("sheets"; "i")) | {key, name}'</code></pre></div>
+    <p>Field names in the response (<code>element.key</code>, <code>valid</code>) may differ by release; print the raw JSON with <code>jq .</code> first. A weekly run of this script, stored in Git, is a lightweight instance register.</p>
+
+    <h3>5.10 Variation: events from the sheet into CPI</h3>
+    <p>When an instance has events enabled, Open Connectors detects changes (by polling the vendor at an interval or by the vendor's webhooks, depending on the connector) and POSTs a JSON event to a callback URL. For Google Sheets the method is typically polling; check the connector's feature list in the catalogue.</p>
+    <ol class="steps">
+      <li><strong>Create the receiving iFlow</strong> <code>ABC_GoogleSheets_Events_to_Log</code>, HTTPS sender address <code>/abc/sheets/events</code>. Because Open Connectors cannot fetch a CPI OAuth token itself, the simplest authentication for a lab is a dedicated role with Basic authentication on a CPI service key that allows it (check <a href="30-security-essentials.html">Topic 30</a> for the options in your tenant), or put API Management in front (<a href="37-api-management.html">Topic 37</a>).</li>
+      <li><strong>Edit the instance</strong> In <strong>Instances</strong>, edit <code>ABC_GoogleSheets_Dev</code>, switch events on, choose polling, set the interval (for example 15 minutes), and enter the callback URL of the iFlow. Labels may differ by release.</li>
+      <li><strong>Process the event</strong> In the iFlow, a Groovy script logs the event as an MPL attachment and extracts the changed object ids; a Content Modifier answers 200 quickly. Do slow work asynchronously (JMS or Event Mesh, <a href="35-event-mesh.html">Topic 35</a>) so Open Connectors does not time out and retry.</li>
+      <li><strong>Test</strong> Add a row manually in the sheet, wait for the polling interval, and check Monitor for a new MPL.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>JSON · shape of an event delivered to the callback (illustrative; real field names vary by connector)</span></div><pre><code>{
+  "message": {
+    "elementKey": "googlesheetsv4",
+    "instanceId": 123456,
+    "eventId": "Kx9...",
+    "events": [
+      { "objectType": "rows", "objectId": "7", "eventType": "CREATED", "date": "2026-12-02T10:00:00Z" }
+    ]
+  }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/LogConnectorEvent.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonSlurper
+
+def Message processData(Message message) {
+    String body = message.getBody(String)
+    def log = messageLogFactory.getMessageLog(message)
+    if (log != null) {
+        log.addAttachmentAsString("ConnectorEvent", body, "application/json")
+    }
+    def json = new JsonSlurper().parseText(body)
+    def events = json?.message?.events ?: []
+    message.setProperty("EventCount", events.size())
+    message.setProperty("ChangedIds", events.collect { it.objectId }.join(","))
+    return message
+}</code></pre></div>
+    <p>The script uses safe navigation (<code>?.</code>) and a default list so an unexpected event shape is logged instead of crashing the iFlow. Polling events cost vendor API quota on every interval, even when nothing changed; set intervals according to the business need, not "as fast as possible".</p>
+
+    <h3>5.11 Variation: bulk read for large sheets</h3>
+    <p>For connectors that support bulk, you start an asynchronous job instead of paging through thousands of records: create a bulk query job (with a CEQL query), poll the job status, then download the result (JSON or CSV). In CPI this becomes: Request Reply POST to start the job, a Looping Process Call that GETs the status until it is completed (with a wait between attempts, for example a short Groovy sleep or a Timer-based second iFlow), and a final GET to download. Whether Google Sheets supports bulk, and the exact bulk resource paths, are shown in the connector's API docs; check there before designing around it. For Google Sheets specifically, the direct <code>values.get</code> call on a range (5.6) is often the simpler "bulk" read.</p>
+
+    <h3>5.12 Comparison: three ways to write a row</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Open Connectors adapter</th><th>HTTP adapter plus OAuth2 Authorization Code</th><th>n8n or Camel outside CPI</th></tr></thead>
+      <tbody>
+        <tr><td>Setup effort</td><td>Capability, instance, credential</td><td>Google OAuth client, CPI artifact, authorize once</td><td>Separate runtime to host and secure</td></tr>
+        <tr><td>Data shape</td><td>Objects keyed by column header</td><td>Two-dimensional <code>values</code> arrays</td><td>Node or component specific</td></tr>
+        <tr><td>Batch writes</td><td>Usually one record per call (bulk if supported)</td><td>Many rows per <code>values:append</code></td><td>Depends on tool</td></tr>
+        <tr><td>Paging</td><td>Normalized token</td><td>Ranges (A1 notation)</td><td>Tool specific</td></tr>
+        <tr><td>Monitoring</td><td>CPI MPL plus Open Connectors activity</td><td>CPI MPL</td><td>Separate monitoring</td></tr>
+        <tr><td>Reuse for other SaaS</td><td>Same pattern for 160+ connectors</td><td>New OAuth setup per vendor</td><td>Many nodes/components, separate governance</td></tr>
+        <tr><td>Availability</td><td>Depends on licence, region, trial</td><td>Standard CPI features</td><td>Always (self-hosted)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.13 Other connectors you will meet</h3>
+    <table>
+      <thead><tr><th>Connector (examples)</th><th>Typical ABC use</th><th>Authentication at the vendor</th><th>Watch out</th></tr></thead>
+      <tbody>
+        <tr><td>Salesforce</td><td>Accounts and opportunities from S/4HANA orders</td><td>OAuth with a connected app</td><td>API limits per 24 hours; many projects call Salesforce REST directly (<a href="28-adapters-overview.html">Topic 28</a>)</td></tr>
+        <tr><td>HubSpot</td><td>Marketing contacts</td><td>OAuth app or private app token</td><td>Rate limits per 10 seconds</td></tr>
+        <tr><td>Dropbox / Box / Google Drive</td><td>Upload delivery notes as PDF</td><td>OAuth</td><td>Binary content handling: check the connector's file upload resource</td></tr>
+        <tr><td>Slack / Microsoft Teams</td><td>Notify the support channel on failures</td><td>OAuth app</td><td>Simple webhooks are often enough without a connector</td></tr>
+        <tr><td>Zendesk / ServiceNow</td><td>Create a ticket for a failed integration</td><td>API token or OAuth</td><td>Map priorities carefully</td></tr>
+        <tr><td>Shopify</td><td>Web shop orders into S/4HANA</td><td>App credentials</td><td>Events by webhook; idempotency on order id</td></tr>
+      </tbody>
+    </table>
+    <p>The catalogue changes over time; search it rather than relying on this list.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>Sales operations want every new S/4HANA sales order item in the shared Google Sheet <strong>ABC Order Tracker</strong> within 10 minutes, and every evening a summary of the day's rows mailed to the sales head. Marketing has asked for the same orders in HubSpot next quarter. The team does not want to maintain separate OAuth flows per SaaS tool.</p>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant S as S/4HANA S4D
+  participant E as Event Mesh queue
+  participant C as CPI append iFlow
+  participant O as Open Connectors
+  participant G as Google Sheets
+  participant R as CPI evening report iFlow
+  S->>E: SalesOrder Created event
+  E->>C: AMQP delivery
+  C->>C: read order via OData, flatten items
+  C->>O: POST rows, one per item
+  O->>G: append rows
+  G-->>O: OK
+  O-->>C: 200 with row JSON
+  R->>O: GET rows, paged, where LoadedAt today
+  O-->>R: rows
+  R->>R: summarise and mail via Mail adapter
+</pre>
+      <div class="diagram-caption">Figure: Events from <a href="35-event-mesh.html">Topic 35</a> trigger the append; a Timer iFlow reads back and reports.</div>
+    </div>
+
+    <h3>Configuration decisions with reasons</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Connectivity</td><td>Open Connectors instance per environment (<code>ABC_GoogleSheets_Dev</code>, <code>_QA</code>, <code>_Prod</code>)</td><td>Tokens and test data never mix; HubSpot later uses the same adapter pattern</td></tr>
+        <tr><td>Google account</td><td>Technical Google Workspace account owning the sheet, not a person</td><td>Instances break when a personal account leaves the company</td></tr>
+        <tr><td>OAuth client</td><td>Own Google Cloud OAuth client, app published internally</td><td>Avoids test-mode token expiry and consent limits</td></tr>
+        <tr><td>Row per item</td><td>Splitter with Stop On Exception</td><td>Sheet consumers filter by material; a failed row stops the order so it can be retried as a whole</td></tr>
+        <tr><td>Duplicates</td><td>Idempotent Process Call on <code>OrderID/Item</code> (<a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>)</td><td>Event redelivery must not create duplicate rows</td></tr>
+        <tr><td>Throttling</td><td>Small Event Mesh consumer concurrency</td><td>Google Sheets API has per-minute quotas; 429 responses otherwise</td></tr>
+        <tr><td>Externalization</td><td><code>OC_BASE_URI</code>, sheet and worksheet ids, credential name</td><td>Same iFlow in all tenants</td></tr>
+        <tr><td>Fallback design</td><td>HTTP adapter with OAuth2 Authorization Code prepared as plan B</td><td>Licence or availability changes do not stop the business</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build summary</h3>
+    <ol>
+      <li>Instance and credential per tenant; parameters configured per tenant.</li>
+      <li>Append iFlow from Chapter 4 with an AMQP sender instead of HTTPS, plus OData enrichment (<a href="32-s4hana-odata-adapter.html">Topic 32</a>).</li>
+      <li>Evening iFlow: Timer 19:00 IST, paged GET with CEQL or client-side filter on <code>LoadedAt</code>, Groovy summary, Mail receiver to the sales head (<a href="29-mail-sftp-compression.html">Topic 29</a>).</li>
+      <li>Exception subprocess: on 401 from Open Connectors, mail <code>integration-support@abc-manufacturing.example.com</code> "Reauthenticate Google Sheets instance".</li>
+    </ol>
+
+    <h3>Test data in, result out</h3>
+    <table>
+      <thead><tr><th>Input</th><th>Result in sheet</th><th>Report</th></tr></thead>
+      <tbody>
+        <tr><td>Order 4500000101 with 2 items</td><td>Rows for items 10 and 20</td><td>"2 rows, FG100 x 2, PACK01 x 10"</td></tr>
+        <tr><td>Order 4500000102 with 1 item (NZ)</td><td>1 row, Country NZ</td><td>Included in totals</td></tr>
+        <tr><td>Event 4500000101 redelivered</td><td>No new rows</td><td>Unchanged</td></tr>
+      </tbody>
+    </table>
+
+    <h3>How it is monitored in production</h3>
+    <ul>
+      <li>CPI MPL custom headers <code>OrderID</code> and <code>CurrentOrder</code>; alert on any Failed MPL of the append iFlow.</li>
+      <li>Open Connectors activity log for 401 and 429 trends per instance.</li>
+      <li>Google Cloud console quota dashboard for the Sheets API.</li>
+      <li>Monthly check that the technical Google account and OAuth client are still valid.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>7.1 Requests</h3>
+    <table>
+      <thead><tr><th>Call</th><th>Method</th><th>URL</th><th>Headers</th><th>Body</th></tr></thead>
+      <tbody>
+        <tr><td>Append</td><td>POST</td><td><code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/sheets/orders</code></td><td>Bearer token (Topic 7), <code>Content-Type: application/xml</code></td><td><code>orders-abc.xml</code></td></tr>
+        <tr><td>Read</td><td>GET</td><td><code>.../http/abc/sheets/orders/read</code></td><td>Bearer token</td><td>none</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · call both iFlows</span></div><pre><code>CPI_TOKEN=$(curl -s -X POST "$TOKEN_URL" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)
+RT='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com'
+
+curl -i -X POST "$RT/http/abc/sheets/orders" \
+  -H "Authorization: Bearer $CPI_TOKEN" -H "Content-Type: application/xml" \
+  --data-binary @orders-abc.xml
+# Expected: 200 and {"status":"appended","rows":3}
+
+curl -s "$RT/http/abc/sheets/orders/read" -H "Authorization: Bearer $CPI_TOKEN" | jq 'length'
+# Expected: 3 (or more if you ran the append several times)</code></pre></div>
+
+    <h3>7.2 What to check</h3>
+    <ul>
+      <li><span class="path">Monitor → Monitor Message Processing</span>: append MPL Completed; with Trace, each split shows the JSON row and the Open Connectors response (<a href="08-monitoring-debugging.html">Topic 8</a>).</li>
+      <li>Open Connectors API docs: run the GET rows call and compare with the iFlow response.</li>
+      <li>The sheet itself: row count and values, especially leading zeros and number formats.</li>
+      <li>Open Connectors activity log for the request count and errors.</li>
+    </ul>
+
+    <h3>7.3 Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1. Happy path append</td><td><code>orders-abc.xml</code></td><td>3 rows, response rows 3</td><td>Sheet and MPL</td></tr>
+        <tr><td>2. Read back</td><td>GET read iFlow</td><td>JSON array with the rows</td><td><code>jq length</code></td></tr>
+        <tr><td>3. Order without items</td><td>One <code>Order</code> without <code>Item</code></td><td>0 rows, response rows 0, no Open Connectors call</td><td>Trace shows empty split</td></tr>
+        <tr><td>4. Wrong element token (negative)</td><td>Redeploy credential with a broken token</td><td>MPL Failed, 401 from Open Connectors</td><td>MPL error details; activity log</td></tr>
+        <tr><td>5. Wrong worksheet id (negative)</td><td>Parameter <code>GS_WORKSHEET_ID</code> = <code>xyz</code></td><td>MPL Failed with 404 (or vendor error) at Request Reply</td><td>MPL error details</td></tr>
+        <tr><td>6. Google consent revoked (negative)</td><td>Remove app access in the Google account security settings</td><td>Calls fail until the instance is reauthenticated</td><td>Reauthenticate in Instances, rerun test 1</td></tr>
+        <tr><td>7. Paging</td><td>Append until more than 100 rows, read with page size 100</td><td>Without 5.4: 100 rows; with 5.4: all rows</td><td><code>jq length</code></td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.4 Test the scripts locally before deploying</h3>
+    <p>FlattenOrders and RowToJson are pure transformations, so you can test them on your laptop with the open-source Groovy CLI (<a href="https://groovy-lang.org/download.html" target="_blank" rel="noopener">groovy-lang.org</a>) and a tiny stand-in for the CPI Message class, as introduced in <a href="21-groovy-basics.html">Topic 21</a>. The harness below mimics only the methods the scripts use.</p>
+    <div class="code"><div class="code-head"><span>Groovy · local/TestFlatten.groovy (run: groovy TestFlatten.groovy, with orders-abc.xml next to it)</span></div><pre><code>// Minimal stand-in for com.sap.gateway.ip.core.customdev.util.Message
+class FakeMessage {
+    def body
+    Map headers = [:]
+    Map props = [:]
+    def getBody(Class c) { body.toString() }
+    void setBody(b) { body = b }
+    void setHeader(String k, v) { headers[k] = v }
+    // These two override Groovy's own getProperty/setProperty, exactly like
+    // CPI's Message API names them, so always use explicit method calls below
+    void setProperty(String k, v) { props[k] = v }
+    def getProperty(String k) { props[k] }
+    Map getHeaders() { headers }
+}
+
+// Load the script text, drop the CPI import, evaluate it, call processData
+def src = new File("../FlattenOrders.groovy").text
+        .replace("import com.sap.gateway.ip.core.customdev.util.Message", "")
+        .replace("def Message processData(Message message)", "def processData(message)")
+def shell = new GroovyShell()
+def script = shell.parse(src)
+
+def msg = new FakeMessage()
+msg.setBody(new File("orders-abc.xml").text)
+script.invokeMethod("processData", msg)
+
+println msg.getBody(String)
+assert msg.getProperty("RowCount") == 3
+println "OK: " + msg.getProperty("RowCount") + " rows"</code></pre></div>
+    <table>
+      <thead><tr><th>Line(s)</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>class FakeMessage</code></td><td>Implements only <code>getBody</code>, <code>setBody</code>, headers and properties, enough for these scripts</td></tr>
+        <tr><td><code>replace(...)</code></td><td>Removes the CPI-only import and the typed signature so the script runs without SAP libraries</td></tr>
+        <tr><td><code>GroovyShell().parse</code></td><td>Compiles the script text into a Script object you can call</td></tr>
+        <tr><td><code>assert</code></td><td>Fails loudly if the row count is wrong; extend with checks on the XML</td></tr>
+        <tr><td><code>msg.setBody(...)</code> instead of <code>new FakeMessage(body: ...)</code></td><td>Because the class overrides <code>setProperty</code>/<code>getProperty</code>, Groovy's named-argument constructor and <code>msg.body</code> shortcuts would go through them; explicit method calls avoid that trap</td></tr>
+      </tbody>
+    </table>
+    <p>Scripts that call <code>messageLogFactory</code> (such as LogConnectorEvent) need a binding variable for it, or a null check as written in 5.10, which makes them safe to run locally where the factory is absent. <code>XmlSlurper</code> lives in <code>groovy.util</code> in Groovy 2.x and in <code>groovy.xml</code> from Groovy 3; if your local Groovy version complains, add <code>import groovy.xml.XmlSlurper</code> locally only, and check which Groovy runtime your CPI tenant uses (SAP Help).</p>
+
+    <h3>7.5 Bruno or Postman collection for the harmonized API</h3>
+    <table>
+      <thead><tr><th>Request</th><th>Method</th><th>URL</th><th>Header</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td>List spreadsheets</td><td>GET</td><td><code>{{OC_BASE}}/spreadsheets?pageSize=20</code></td><td><code>Authorization: {{OC_AUTH}}</code></td><td>Find the spreadsheet id</td></tr>
+        <tr><td>List worksheets</td><td>GET</td><td><code>{{OC_BASE}}/spreadsheets/{{SHEET_ID}}/worksheets</code></td><td>Same</td><td>Find the worksheet id</td></tr>
+        <tr><td>Read rows page 1</td><td>GET</td><td><code>{{OC_BASE}}/spreadsheets/{{SHEET_ID}}/worksheets/{{WS_ID}}/rows?pageSize=2</code></td><td>Same</td><td>See paging header</td></tr>
+        <tr><td>Append row</td><td>POST</td><td>Same resource</td><td>Same plus <code>Content-Type: application/json</code></td><td>Write test</td></tr>
+        <tr><td>Call CPI append iFlow</td><td>POST</td><td><code>{{RT}}/http/abc/sheets/orders</code></td><td>OAuth 2.0 client credentials (Topic 7)</td><td>End-to-end</td></tr>
+      </tbody>
+    </table>
+    <p>Store <code>OC_USER</code>, <code>OC_ORG</code> and <code>OC_ELEMENT</code> as secret environment variables in Bruno (open source, files in Git without secrets) or Postman. Resource paths as in your API docs.</p>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+    <h3>Problem 1: redirect_uri_mismatch during instance creation</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Google error page "redirect_uri_mismatch" instead of the consent screen</td><td>Browser</td><td>Redirect URI on the Google OAuth client differs from the one Open Connectors sends</td><td>Copy the redirect URI from Google's error details into <span class="path">Credentials → OAuth client → Authorized redirect URIs</span>, save, retry after a minute</td><td>Document the redirect URI per region in your setup guide</td></tr></tbody>
+    </table>
+    <h3>Problem 2: "access blocked" or "app not verified"</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Google refuses consent or shows an access blocked page</td><td>Browser</td><td>Account not in the test users list, or organization policy blocks unverified apps</td><td>Add the account as test user, or have the Workspace admin trust the app / publish it internally</td><td>Use an internal app in the company's Workspace for production</td></tr></tbody>
+    </table>
+    <h3>Problem 3: 401 from Open Connectors in CPI</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Request Reply fails with HTTP 401</td><td>MPL error details</td><td>Wrong secret in the credential (often the element token of another instance), instance deleted and recreated, or user secret regenerated</td><td>Copy all three values again from API docs curl, redeploy <code>ABC_OC_GSHEETS</code></td><td>Never recreate instances casually; document the token owner</td></tr></tbody>
+    </table>
+    <h3>Problem 4: worked yesterday, fails today with an authorization error from Google</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Vendor error about invalid grant or expired token</td><td>MPL, Open Connectors activity</td><td>Refresh token revoked or expired (password change, consent removed, Google test-mode token lifetime)</td><td>Reauthenticate the instance in <strong>Instances</strong>; the element token normally stays the same</td><td>Publish the OAuth app; use a technical account; monitor 401s</td></tr></tbody>
+    </table>
+    <h3>Problem 5: 429 Too Many Requests</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Some splits fail with 429 during large loads</td><td>MPL</td><td>Google Sheets API per-minute quota exceeded by row-by-row appends</td><td>Disable parallel processing in the splitter, add retry with backoff (<a href="27-exception-handling-jms-retry.html">Topic 27</a>), or batch rows via the direct API (5.6)</td><td>Estimate calls per minute before go-live</td></tr></tbody>
+    </table>
+    <h3>Problem 6: rows appear with empty columns</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Row added but some cells empty</td><td>Google Sheet</td><td>JSON keys do not match the field names the connector derives from headers (case, spaces), or headers changed</td><td>GET a row in API docs, align keys in RowToJson or rename headers</td><td>Freeze and protect the header row; no spaces in headers</td></tr></tbody>
+    </table>
+    <h3>Problem 7: capability or adapter missing</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>No Open Connectors entry; activation not offered</td><td>Integration Suite</td><td>Not available in this trial or region, or not licensed</td><td>Use 5.6 (HTTP plus OAuth2 Authorization Code) or 5.7/5.8</td><td>Check availability during project scoping</td></tr></tbody>
+    </table>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Open Connectors call fails"] --> B{"HTTP status?"}
+  B -->|"401"| C{"Fails in API docs too?"}
+  C -->|"No"| D["Fix CPI credential secrets"]
+  C -->|"Yes"| E["Reauthenticate instance"]
+  B -->|"403"| F["Check Google scopes and sheet sharing"]
+  B -->|"404"| G["Check resource path and ids"]
+  B -->|"429"| H["Throttle, retry with backoff, batch"]
+  B -->|"5xx"| I["Retry, check vendor status and activity log"]
+</pre>
+      <div class="diagram-caption">Figure: Always reproduce in the API docs first: if it fails there too, the problem is the instance or the vendor, not CPI.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>Harmonization has a ceiling.</strong> Open Connectors exposes the common resources of each vendor. Special endpoints (Google batchUpdate formatting, Salesforce composite calls) may not be covered; then you either use a passthrough option if the connector offers one, or call the vendor directly with the HTTP adapter.</li>
+      <li><strong>Each call is a remote hop.</strong> CPI to Open Connectors to vendor adds latency. Row-by-row loops multiply it. For hundreds of rows prefer bulk features or the vendor's batch API.</li>
+      <li><strong>Instances are configuration you must transport by hand.</strong> They live in Open Connectors per tenant, not in the CPI package; cTMS (<a href="38-ctms-transport.html">Topic 38</a>) moves the iFlow, not the instance or its tokens. Keep a setup runbook per environment.</li>
+      <li><strong>Ownership of OAuth consent</strong> is a governance topic: the person who clicked "Allow" owns the access. Use technical accounts and record who authenticated what.</li>
+      <li><strong>Formulas hide logic.</strong> Keep business logic in CPI where it is monitored, versioned and transported; use formulas only for connector-side conveniences.</li>
+      <li><strong>Plan B.</strong> Because availability and licensing of Open Connectors have changed over time, senior designs isolate the connector call in one Local Integration Process or ProcessDirect sub-flow so it can be swapped for a direct HTTP call.</li>
+    </ul>
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Test every resource in API docs before building the iFlow</td><td>Guess resource paths and field names</td></tr>
+        <tr><td>One instance and one CPI credential per environment</td><td>Point dev and prod at the same Google account and sheet</td></tr>
+        <tr><td>Use your own vendor OAuth client for production</td><td>Rely on a shared default client with unknown limits</td></tr>
+        <tr><td>Externalize base URI, ids and credential name</td><td>Hard-code ids in the Resource field</td></tr>
+        <tr><td>Handle paging with the next page token</td><td>Raise page size until "it fits"</td></tr>
+        <tr><td>Throttle and retry on 429</td><td>Run parallel splitters against SaaS quotas</td></tr>
+        <tr><td>Wrap the connector call in a reusable sub-flow</td><td>Spread Open Connectors channels across 20 iFlows</td></tr>
+        <tr><td>Keep secrets only in security material</td><td>Paste the Authorization header into scripts or Content Modifiers</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">War story: the intern's Google account</span>A tracker integration ran for eight months on an instance authenticated by an intern. When the intern's account was deleted, every call returned authorization errors on a Monday morning. Nobody knew which account had been used. Lesson: technical accounts, a register of instances with owners, and an alert on 401s.</div>
+    <div class="callout warn"><span class="c-title">War story: the renamed column</span>A business user renamed the column "Qty" to "Quantity (pcs)". Appends kept returning success but the quantity column stayed empty for two weeks. Lesson: protect the header row, avoid spaces and special characters, and add a daily read-back check that key columns are filled.</div>
+    <div class="callout warn"><span class="c-title">War story: 6,000 rows, one at a time</span>A migration loaded 6,000 rows with a parallel splitter. Google's per-minute quota returned 429 for most calls and half the rows were missing. Lesson: batch writes (direct values:append with many rows), sequential processing with backoff, and reconciliation of counts.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is Open Connectors?</summary><div class="answer"><p>An Integration Suite capability offering 160+ prebuilt connectors to non-SAP SaaS applications through a harmonized REST API with common authentication, paging, querying, events and bulk.</p></div></details>
+    <details class="qa"><summary>Q2. What is an instance?</summary><div class="answer"><p>An authenticated connection of a connector to one vendor account. It stores the vendor tokens and is addressed by its instance (element) token.</p></div></details>
+    <details class="qa"><summary>Q3. What does the Authorization header look like?</summary><div class="answer"><p><code>User &lt;user secret&gt;, Organization &lt;organization secret&gt;, Element &lt;instance token&gt;</code>.</p></div></details>
+    <details class="qa"><summary>Q4. Which CPI security material type do you use?</summary><div class="answer"><p>The Open Connectors type with user secret, organization secret and element token, referenced in the adapter's Credential Name.</p></div></details>
+    <details class="qa"><summary>Q5. How does paging work?</summary><div class="answer"><p><code>pageSize</code> sets records per page; the response header <code>elements-next-page-token</code> carries a token you send as <code>nextPage</code> on the next call until no token is returned.</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. The customer wants to connect five SaaS tools within a month. Open Connectors or HTTP adapter?</summary><div class="answer"><p>If licensed and the connectors cover the needed resources, Open Connectors: one adapter pattern, no per-vendor OAuth code. Verify each resource in API docs first; fall back to the HTTP adapter for gaps or high-volume batch needs.</p></div></details>
+    <details class="qa"><summary>Q7. Open Connectors is not available on your trial. How do you still deliver the Google Sheets lab?</summary><div class="answer"><p>HTTP receiver to the Google Sheets API v4 with an OAuth2 Authorization Code credential (authorized once in the browser), <code>values:append</code> for writes and <code>values.get</code> for reads; or n8n/Camel for local learning.</p></div></details>
+    <details class="qa"><summary>Q8. You need to react when a row is added in the sheet.</summary><div class="answer"><p>Enable events on the instance (polling for Google Sheets, if supported) with a callback to a CPI HTTPS endpoint, or a Timer iFlow that reads with a filter on a timestamp column; consider quota impact.</p></div></details>
+    <details class="qa"><summary>Q9. How do you avoid duplicate rows when events are redelivered?</summary><div class="answer"><p>Idempotent Process Call on a business key such as <code>OrderID/Item</code>, or read-before-write with a CEQL filter (more calls).</p></div></details>
+    <details class="qa"><summary>Q10. How do you move this integration to production?</summary><div class="answer"><p>Transport the package with cTMS; in production create the instance with the production technical account and OAuth client, deploy the credential with the production tokens, set externalized parameters, run read-back tests.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. CPI gets 401 but API docs work. Where is the problem?</summary><div class="answer"><p>In the CPI credential: wrong or outdated secrets or token of a different instance. Copy the values again and redeploy.</p></div></details>
+    <details class="qa"><summary>Q12. API docs also fail with an authorization error from Google.</summary><div class="answer"><p>The instance's refresh token is no longer valid (revoked, expired, account changed). Reauthenticate the instance.</p></div></details>
+    <details class="qa"><summary>Q13. Only 100 rows come back although the sheet has 340.</summary><div class="answer"><p>Paging: only the first page was read. Loop with the next page token until none is returned.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. What are the risks of relying on Open Connectors?</summary><div class="answer"><p>Capability availability and licensing changes, coverage gaps per vendor, extra latency hop, instance configuration outside CPI transport, OAuth ownership. Mitigate with an isolated sub-flow, plan B via HTTP adapter, runbooks and technical accounts.</p></div></details>
+    <details class="qa"><summary>Q15. When are Common Resources worth it?</summary><div class="answer"><p>When several vendors deliver the same object (contacts from two CRMs) and consumers want one canonical shape. For a single vendor, mapping in CPI is simpler and more transparent.</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw "S/4HANA customers to HubSpot and Google Sheets, nightly, with error reporting".</summary><div class="answer"><p>Timer iFlow reads changed business partners via OData with a delta date (<a href="32-s4hana-odata-adapter.html">Topic 32</a>), splits per customer, ProcessDirect to two target sub-flows: HubSpot via Open Connectors (upsert by e-mail or external id) and Google Sheets via Open Connectors (append). Each sub-flow wraps the connector call, retries 429 with backoff, records failures in a data store; a final step mails a summary with counts and failures. Instances per environment, technical accounts, externalized parameters.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">U-O-E (User, Organization, Element)</div>
+      <p><strong>One-line trick:</strong> "Who am I (User), which company (Organization), which connection (Element)."</p>
+      <p><strong>Analogy:</strong> the universal TV remote: program it once per TV (instance), then the same buttons work for every brand.</p>
+      <div class="flow-line"><span>Activate capability</span><i>→</i><span>Vendor OAuth client</span><i>→</i><span>Authenticate instance</span><i>→</i><span>Test in API docs</span><i>→</i><span>CPI credential</span><i>→</i><span>Adapter call</span><i>→</i><span>Page</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Item</th><th>Remember</th></tr></thead>
+      <tbody>
+        <tr><td>Header</td><td><code>User x, Organization y, Element z</code></td></tr>
+        <tr><td>Paging</td><td><code>pageSize</code>, <code>nextPage</code>, <code>elements-next-page-token</code></td></tr>
+        <tr><td>Query</td><td>CEQL in <code>where</code></td></tr>
+        <tr><td>Google redirect</td><td><code>https://auth.cloudelements.io/oauth</code></td></tr>
+        <tr><td>Google APIs to enable</td><td>Sheets API and Drive API</td></tr>
+        <tr><td>Adapter fields</td><td>Base URI, Credential Name, Resource, Method, output format, Page Size, Expression</td></tr>
+        <tr><td>Plan B</td><td>HTTP adapter plus OAuth2 Authorization Code to <code>sheets.googleapis.com/v4</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Open Connectors: 3-minute revision</span><span>Topic 36</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Prebuilt SaaS connectors behind one harmonized REST API; instances hold vendor authentication</td></tr>
+          <tr><td>Why it exists</td><td>Avoid learning and coding each vendor's OAuth, paging and query style</td></tr>
+          <tr><td>Key settings</td><td>Instance with own OAuth client; adapter Base URI, Credential Name, Resource, Method, format, Page Size, Expression</td></tr>
+          <tr><td>Expressions/code</td><td><code>${property.SpreadsheetId}</code> in Resource; RowToJson Groovy; next page token loop</td></tr>
+          <tr><td>Typical errors</td><td>redirect_uri_mismatch, 401 wrong token, invalid grant after revocation, 404 resource, 429 quota, empty columns</td></tr>
+          <tr><td>Performance tip</td><td>Avoid row-by-row loops for volume; batch or bulk; sequential with backoff</td></tr>
+          <tr><td>Security tip</td><td>Technical accounts, secrets only in security material, one instance per environment</td></tr>
+          <tr><td>Interview one-liner</td><td>"One adapter, one header, one paging model for 160+ SaaS apps; test in API docs first."</td></tr>
+          <tr><td>Memory trick</td><td>U-O-E</td></tr>
+          <tr><td>Senior tip</td><td>Isolate the connector call in a sub-flow and keep an HTTP-adapter plan B</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>Q1. Which two Google APIs do you enable for the Google Sheets connector?</summary><div class="answer"><p>Google Sheets API and Google Drive API.</p></div></details>
+    <details class="qa"><summary>Q2. Where is the quickest place to learn the exact base URL and resource path?</summary><div class="answer"><p>The curl command shown after executing a call in the instance's API docs.</p></div></details>
+    <details class="qa"><summary>Q3. What tells you there are more records?</summary><div class="answer"><p>The response header <code>elements-next-page-token</code>.</p></div></details>
+    <details class="qa"><summary>Q4. What happens to CPI when the instance is reauthenticated?</summary><div class="answer"><p>Normally nothing: the element token stays and the new vendor tokens are used. If the instance is deleted and recreated, the token changes and the CPI credential must be updated.</p></div></details>
+    <details class="qa"><summary>Q5. Name one open-source and one source-available alternative.</summary><div class="answer"><p>Apache Camel (open source, Google Sheets component); n8n (source-available, fair-code).</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Mini-project: order status tracker with update</span>
+      <p><strong>Goal:</strong> keep one row per order item in the sheet and update its <code>Status</code> column when the warehouse confirms shipment.</p>
+      <p><strong>Input file:</strong> <code>orders-abc.xml</code> for the append, and <code>&lt;Shipment&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Item&gt;10&lt;/Item&gt;&lt;Status&gt;SHIPPED&lt;/Status&gt;&lt;/Shipment&gt;</code> for the update.</p>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>Add a <code>Status</code> column; new rows get <code>OPEN</code>.</li>
+        <li>Shipment iFlow finds the row (CEQL filter or read and filter in Groovy) and updates its Status with PATCH or PUT as offered by the connector.</li>
+        <li>No duplicate rows when the same order is posted twice.</li>
+        <li>All ids and the base URI externalized; one credential.</li>
+        <li>Plan B: the same update with the HTTP adapter and <code>values.update</code> on the Google API.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> row for 4500000101/10 shows SHIPPED; reposting the orders adds no rows; a shipment for an unknown order returns HTTP 404 from your iFlow with a JSON error.</p>
+      <p><strong>Stretch goal:</strong> nightly read-back that mails the count of OPEN rows older than 3 days.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Extend FlattenOrders with <code>Status</code> = <code>OPEN</code>; wrap the Request Reply in an Idempotent Process Call on <code>${property.CurrentOrder}</code>.</li>
+          <li>Shipment iFlow: XPath properties OrderID and Item; GET rows with Expression <code>OrderID='${property.OrderID}' and Item='${property.Item}'</code> (or read all and filter in Groovy); take the row id from the response.</li>
+          <li>Router: no row, then Content Modifier with <code>CamelHttpResponseCode</code> 404 and JSON error.</li>
+          <li>Otherwise Request Reply PATCH on the row resource with <code>{"Status":"SHIPPED"}</code>.</li>
+          <li>Plan B: compute the A1 range from the row number, PUT <code>values/Orders!J{row}?valueInputOption=RAW</code> with <code>{"values":[["SHIPPED"]]}</code>.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

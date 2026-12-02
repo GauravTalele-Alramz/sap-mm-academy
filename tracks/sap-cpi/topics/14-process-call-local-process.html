@@ -1,0 +1,1002 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Process Call, Local Processes &amp; Looping · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="14-process-call-local-process.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 14 · Phase 1 · Foundations</div>
+    <h1>Process Call, Local Processes &amp; Looping</h1>
+    <p>Cut a big iFlow into small named sub-flows (Local Integration Processes), call them once, in a loop or only once per message ID, and handle their errors locally.</p>
+    <div class="hero-chips"><span>Local Integration Process</span><span>Process Call</span><span>Looping Process Call</span><span>Idempotent Process Call</span><span>Error End</span><span>Escalation End</span><span>ProcessDirect</span><span>${property.hasMore}</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>After Topics 9 to 13 your iFlows already contain many steps. Real project iFlows grow to 40 or 60 steps: validation, enrichment, mapping, three receivers, error handling. Drawn as one long line on one canvas, such an iFlow is hard to read, hard to test and hard to change. Programmers solved this problem decades ago with <strong>functions</strong> (also called subroutines): give a block of logic a name, and call it from the main program.</p>
+    <p>CPI's equivalent is the <strong>Local Integration Process</strong> (often shortened to LIP). It is a second process box on the same canvas, with its own Start and End events, that never runs on its own. The main <strong>Integration Process</strong> runs it through a <strong>Process Call</strong> step. Three flavours of call exist:</p>
+    <ul>
+      <li><strong>Process Call</strong>: run the local process once, then continue.</li>
+      <li><strong>Looping Process Call</strong>: run it again and again while a condition is true (up to a maximum number of iterations). Classic use: reading a paged API page by page.</li>
+      <li><strong>Idempotent Process Call</strong>: run it only if this message ID has not been processed successfully before. Classic use: do not post the same invoice twice. Introduced here, covered in depth in <a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>.</li>
+    </ul>
+    <p>A local process can also carry its own <strong>Exception Subprocess</strong>, so an error in "fetch one page" can be handled right there, and you choose how the error leaves: handled (plain End), as a failure (<strong>Error End</strong>) or as an escalation (<strong>Escalation End</strong>).</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>The main Integration Process is the head chef reading the recipe. A Local Integration Process is a helper cook who knows one job, for example "chop onions". The head chef says "chop onions" (Process Call), or "keep chopping until the bowl is full, but stop after 10 bowls in any case" (Looping Process Call), or "chop onions for table 7, unless you already did that today" (Idempotent Process Call). The helper works on the <em>same</em> plate the chef hands over and gives it back; nothing is copied.</div>
+
+    <h3>Which call step when?</h3>
+    <div class="card-grid">
+      <div class="card"><h4>Process Call</h4><p>"Do this block once here." Validation, enrichment, mapping blocks that make the main flow readable.</p></div>
+      <div class="card"><h4>Looping Process Call</h4><p>"Repeat until done." Paging, polling a status until it changes, limited retries.</p></div>
+      <div class="card"><h4>Idempotent Process Call</h4><p>"Do this only once per business key." Posting invoices, creating orders, writing files on reruns.</p></div>
+      <div class="card"><h4>ProcessDirect (not a call step)</h4><p>"Use another iFlow's logic." Shared alerting, logging or mapping services on the same tenant.</p></div>
+    </div>
+
+    <h3>Where local processes sit</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  subgraph MAIN["Integration Process: main"]
+    S["Start Message"] --> I["Content Modifier: init"]
+    I --> L["Looping Process Call"]
+    L --> V["Process Call"]
+    V --> E["End Message"]
+  end
+  subgraph LIP1["Local Integration Process: Fetch one page"]
+    S1["Start"] --> R["Request Reply to OData"] --> G["Groovy: accumulate"] --> E1["End"]
+  end
+  subgraph LIP2["Local Integration Process: Validate result"]
+    S2["Start"] --> X["Groovy: validate"] --> E2["End"]
+  end
+  L -.->|calls| LIP1
+  V -.->|calls| LIP2
+</pre>
+      <div class="diagram-caption">Figure 14.1: One iFlow, three process boxes. The main process calls the local processes; they share the same message.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Meaning in plain words</th></tr></thead>
+      <tbody>
+        <tr><td>Integration Process</td><td>The main process of an iFlow. It starts with a Start Message event (connected to the sender) or a Timer start, and ends with End Message or another end event.</td></tr>
+        <tr><td>Local Integration Process (LIP)</td><td>A sub-process inside the same iFlow. Starts with a plain <strong>Start</strong> event, ends with a plain <strong>End</strong> event. Cannot be triggered from outside; only a call step runs it.</td></tr>
+        <tr><td>Process Call</td><td>Step in the main (or another local) process that runs a chosen LIP once.</td></tr>
+        <tr><td>Looping Process Call</td><td>Step that runs a LIP repeatedly while its <strong>Condition Expression</strong> is true, capped by <strong>Max. Number of Iterations</strong>.</td></tr>
+        <tr><td>Condition Expression</td><td>An XPath or Camel Simple condition (same syntax as a Router condition, <a href="11-router-filter.html">Topic 11</a>) evaluated by the Looping Process Call.</td></tr>
+        <tr><td>Iteration</td><td>One run of the local process inside a loop.</td></tr>
+        <tr><td>Paging</td><td>Reading a large result set in chunks (pages), for example 5 records per request using <code>$top</code> and <code>$skip</code>.</td></tr>
+        <tr><td>Idempotent Process Call</td><td>Step that runs the LIP only if the given message ID was not processed before; it remembers processed IDs in an idempotent repository.</td></tr>
+        <tr><td>Exception Subprocess</td><td>Error-handling area starting with an Error Start event. Can be placed in the main process and in each LIP.</td></tr>
+        <tr><td>End event</td><td>Normal end of a LIP (or of an exception subprocess). Control returns to the caller.</td></tr>
+        <tr><td>Error End event</td><td>Ends processing with an error: status <strong>Failed</strong>; the error propagates to the caller.</td></tr>
+        <tr><td>Escalation End event</td><td>Ends processing with status <strong>Escalated</strong>: a "known business problem" that needs attention, as opposed to a technical failure.</td></tr>
+        <tr><td>ProcessDirect</td><td>Adapter that connects two <em>different</em> iFlows on the same tenant in memory, without going over the network.</td></tr>
+        <tr><td>Exchange</td><td>The Camel message container (body, headers, properties). A Process Call hands over the same exchange, not a copy.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Common beginner misconceptions</h3>
+    <table>
+      <thead><tr><th>Misconception</th><th>Reality</th></tr></thead>
+      <tbody>
+        <tr><td>"A local process runs in parallel to the main process."</td><td>No. The caller waits until the local process ends, then continues.</td></tr>
+        <tr><td>"A local process gets a fresh, empty message."</td><td>No. It gets the current body, headers and properties.</td></tr>
+        <tr><td>"I can call a local process from another iFlow."</td><td>No. Use ProcessDirect between iFlows.</td></tr>
+        <tr><td>"The loop keeps all page bodies."</td><td>No. Only the last body remains; collect data in a property.</td></tr>
+        <tr><td>"Max. Number of Iterations is a performance setting."</td><td>No. It is a safety net against endless loops.</td></tr>
+        <tr><td>"An error in a local process always fails the message."</td><td>Not if its own exception subprocess ends with a plain End: then the error counts as handled.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC Manufacturing wants a daily list of all customers in one country from a partner API that returns at most 5 records per call. One iFlow, <code>ABC_Northwind_to_ABC_CustomerList</code>, loops over the pages with a Looping Process Call, collects the records, validates the result in a second local process and returns one XML list. We use the public Northwind OData service as the partner API so you can build it on a trial tenant.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Package</div><div class="v">ABC_Order_Integration</div></div>
+      <div class="data-card"><div class="k">iFlow</div><div class="v">ABC_Northwind_to_ABC_CustomerList</div></div>
+      <div class="data-card"><div class="k">Source</div><div class="v">Northwind V2 Customers</div></div>
+      <div class="data-card"><div class="k">Page size</div><div class="v">5</div></div>
+      <div class="data-card"><div class="k">Max iterations</div><div class="v">20</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>2.1 Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Tenant to build and run the iFlow.</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">sap.com BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite booster, Cloud Integration capability (<a href="05-integration-suite-setup.html">Topic 5</a>).</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Longer-lived tenant; project landscape.</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Idempotent repository and data store limits depend on the plan.</td></tr>
+        <tr><td>SAP Help Portal: Cloud Integration</td><td>Official pages for Local Integration Process, Process Call, Looping Process Call, Idempotent Process Call.</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com</a></td><td>Free</td><td>none needed</td><td>Search "Define Local Integration Process" and "Define Looping Process Call".</td></tr>
+        <tr><td>Northwind public OData</td><td>Paged partner API for the lab.</td><td><a href="https://services.odata.org" target="_blank" rel="noopener">services.odata.org</a></td><td>Free public service</td><td><a href="https://wiremock.org" target="_blank" rel="noopener">WireMock</a> or <a href="https://github.com/typicode/json-server" target="_blank" rel="noopener">json-server</a> to mock a paged API</td><td>Read-only; data can change. Open <code>https://services.odata.org/V2/Northwind/Northwind.svc/Customers?$top=5</code> in a browser to check it is reachable.</td></tr>
+        <tr><td>API client: Postman</td><td>Trigger the iFlow.</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a>, <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a>, <a href="https://curl.se" target="_blank" rel="noopener">curl</a></td><td>All calls shown as curl too.</td></tr>
+        <tr><td>Code editor: Visual Studio Code</td><td>Edit Groovy and XML.</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">code.visualstudio.com</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>Groovy and XML extensions.</td></tr>
+        <tr><td>Apache Groovy</td><td>Test the accumulate logic locally before pasting it into CPI.</td><td><a href="https://groovy-lang.org/download.html" target="_blank" rel="noopener">groovy-lang.org</a></td><td>Open source</td><td>is itself open source</td><td>Mock the Message class or test only the parsing part.</td></tr>
+        <tr><td>JDK</td><td>Needed by Groovy and Camel.</td><td><a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td><td>Open source</td><td>is itself open source</td><td>Use an LTS version.</td></tr>
+        <tr><td>Apache Camel (optional)</td><td>Local analogue: <code>direct:</code> routes are like local processes, the Loop EIP like Looping Process Call.</td><td><a href="https://camel.apache.org" target="_blank" rel="noopener">camel.apache.org</a></td><td>Open source</td><td>none needed</td><td>Concept practice only.</td></tr>
+        <tr><td>Git</td><td>Version your scripts.</td><td><a href="https://git-scm.com" target="_blank" rel="noopener">git-scm.com</a></td><td>Open source</td><td>none needed</td><td>Optional.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2.2 Roles and tenant capabilities</h3>
+    <ul>
+      <li><strong>PI_Integration_Developer</strong> to design and deploy; <strong>PI_Business_Expert</strong> or <strong>PI_Administrator</strong> to see payloads in trace and to set the log level. In setups created by the Integration Suite booster, role collection names may differ; check <span class="path">BTP Cockpit → Security → Role Collections</span>.</li>
+      <li>Process Integration Runtime instance (plan <strong>integration-flow</strong>) with a service key, as in <a href="07-first-iflow.html">Topic 7</a>.</li>
+      <li>Outbound internet access from the tenant to <code>services.odata.org</code> (works on trial tenants).</li>
+      <li>For Idempotent Process Call the tenant uses its internal database as repository; no extra setup is needed in the trial.</li>
+    </ul>
+
+    <h3>2.3 Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="06-cpi-architecture-camel.html">Topic 6</a>: exchange, headers vs properties.</li>
+      <li><a href="09-content-modifier.html">Topic 9</a>: Content Modifier.</li>
+      <li><a href="11-router-filter.html">Topic 11</a>: non-XML conditions such as <code>${property.hasMore} = 'true'</code>.</li>
+      <li><a href="13-multicast-join-gather.html">Topic 13</a>: Exception Subprocess and Error End basics.</li>
+      <li>Helpful but not required: <a href="21-groovy-basics.html">Topic 21</a> (Groovy) and <a href="15-request-reply-enrichers.html">Topic 15</a> (Request Reply with OData).</li>
+    </ul>
+
+    <h3>2.4 Sample files you will use</h3>
+    <ul>
+      <li><code>InitPaging.groovy</code>, <code>AccumulatePage.groovy</code>, <code>ValidateResult.groovy</code> (Chapter 4).</li>
+      <li>Northwind page response <code>page1.xml</code> (Chapter 4, section 4.4) for local tests.</li>
+      <li>Expected output <code>customers_germany.xml</code> (Chapter 4, section 4.7).</li>
+    </ul>
+
+    <h3>2.5 Readiness checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Needed?</th><th>How to confirm</th></tr></thead>
+      <tbody>
+        <tr><td>Tenant and package <code>ABC_Order_Integration</code></td><td><span class="badge mandatory">Mandatory</span></td><td>Design shows the package.</td></tr>
+        <tr><td>Service key for calling the iFlow</td><td><span class="badge mandatory">Mandatory</span></td><td>clientid, clientsecret, url visible.</td></tr>
+        <tr><td>Northwind reachable</td><td><span class="badge mandatory">Mandatory</span></td><td>Browser shows XML for the URL above.</td></tr>
+        <tr><td>Postman, Bruno or curl</td><td><span class="badge mandatory">Mandatory</span></td><td>Tool starts.</td></tr>
+        <tr><td>Local Groovy</td><td><span class="badge optional">Optional</span></td><td><code>groovy --version</code>.</td></tr>
+        <tr><td>WireMock</td><td><span class="badge optional">Optional</span></td><td>Only if you want to simulate a paging API offline.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 Runtime behaviour</h3>
+    <ol class="steps">
+      <li><strong>Same exchange, no copy</strong> When the main process reaches a Process Call, the runtime continues with the <em>same</em> exchange inside the local process. Unlike multicast (<a href="13-multicast-join-gather.html">Topic 13</a>) nothing is duplicated, so there is no extra memory cost.</li>
+      <li><strong>Everything goes in</strong> The body, all message headers and all exchange properties are visible in the local process exactly as they were before the call.</li>
+      <li><strong>Everything comes back</strong> Whatever the local process changes (new body, new or removed headers, new properties) is visible after the call step in the caller. There is no "return value" setting; the changed message <em>is</em> the return value.</li>
+      <li><strong>Looping</strong> A Looping Process Call runs the local process, evaluates the condition, and runs it again while the condition is true and the iteration cap is not reached. The body after the loop is the body produced by the <em>last</em> iteration. Anything you want to keep from earlier iterations must be collected in a property (or in a data store).</li>
+      <li><strong>Errors</strong> If a step in the local process fails and the local process has an Exception Subprocess, that subprocess runs. How it ends decides what the caller sees (see 3.7). Without a local exception subprocess, the error goes up to the caller's exception subprocess (if any), and otherwise the message fails.</li>
+    </ol>
+
+    <div class="callout warn"><span class="c-title">When does the loop check its condition?</span>In practice the local process runs once and the condition is evaluated after each run (do-while style); this is why the common paging pattern works even though <code>hasMore</code> is only set inside the first iteration. To be safe, also initialise the condition property before the loop (for example <code>hasMore = true</code>) so the design works whichever way your release evaluates it, and verify the iteration count in trace.</div>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Main: Looping Process Call"] --> B["Run local process: iteration n"]
+  B --> C{"Condition true?"}
+  C -->|No| D["Continue main process"]
+  C -->|Yes| F{"n below Max. Number of Iterations?"}
+  F -->|Yes| B
+  F -->|No| H["Loop stops at the cap: treat as abnormal"]
+  B -->|Step fails| X["Exception Subprocess of local process"]
+</pre>
+      <div class="diagram-caption">Figure 14.2: Looping Process Call internals. Design the condition so the cap is never reached in normal operation.</div>
+    </div>
+
+    <h3>3.2 Configuration reference: Local Integration Process</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Name shown in the Process Call dropdown and in the MPL.</td><td><code>Fetch one page</code></td><td>Use verb + object names; you pick it later from a list.</td></tr>
+        <tr><td>Processing</td><td><strong>Transaction Handling</strong></td><td>Typically: From Calling Process, Required for JDBC, Required for JMS, Not Required (values may differ by release; check SAP Help)</td><td>Whether steps in this process run in a transaction (relevant for JMS and JDBC steps).</td><td>From Calling Process</td><td>Leave the default unless the LIP writes to JMS or JDBC and you know why you need a separate transaction (<a href="27-exception-handling-jms-retry.html">Topic 27</a>).</td></tr>
+        <tr><td>(canvas)</td><td>Start event</td><td>One plain Start</td><td>Entry point when called.</td><td>Start</td><td>A LIP cannot have a sender channel or a Start Message.</td></tr>
+        <tr><td>(canvas)</td><td>End event</td><td>End, Error End, Escalation End</td><td>How the LIP finishes.</td><td>End</td><td>A normal LIP path ends with End; Error/Escalation End signal problems.</td></tr>
+        <tr><td>(canvas)</td><td>Exception Subprocess</td><td>0 or 1 per process</td><td>Local error handling.</td><td>Handle page error</td><td>Must be drawn inside the LIP box.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 Configuration reference: Process Call</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step label.</td><td><code>Call Validate result</code></td><td>none</td></tr>
+        <tr><td>Processing</td><td><strong>Local Integration Process</strong></td><td>Dropdown of LIPs in this iFlow (often via a Select button)</td><td>Which LIP to run.</td><td><code>Validate result</code></td><td>If you rename the LIP later, re-check the selection; an unselected call fails the model check.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 Configuration reference: Looping Process Call</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step label.</td><td><code>Loop over pages</code></td><td>none</td></tr>
+        <tr><td>Processing</td><td><strong>Local Integration Process</strong></td><td>Dropdown of LIPs</td><td>LIP executed per iteration.</td><td><code>Fetch one page</code></td><td>none</td></tr>
+        <tr><td>Processing</td><td><strong>Condition Expression</strong></td><td>XPath (for example <code>//hasMore = 'true'</code>) or non-XML Camel Simple condition</td><td>Loop continues while this is true.</td><td><code>${property.hasMore} = 'true'</code></td><td>Same operators as the Router (<code>=</code>, <code>!=</code>, <code>contains</code>, <code>and</code>, <code>or</code>). A typo that is always true runs until the cap.</td></tr>
+        <tr><td>Processing</td><td><strong>Max. Number of Iterations</strong></td><td>Positive integer (default and upper limit depend on release; SAP has used a default of 10 and an upper bound in the hundreds; check SAP Help)</td><td>Safety cap.</td><td><code>20</code></td><td>Set it from data volume: expected pages × 2. What happens at the cap (silent stop or error) must be tested in your release; never design to hit it.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 Configuration reference: Idempotent Process Call (preview)</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step label.</td><td><code>Post invoice once</code></td><td>none</td></tr>
+        <tr><td>Processing</td><td><strong>Idempotent Repository</strong></td><td>Database (in-memory options existed in older versions)</td><td>Where processed IDs are stored.</td><td>Database</td><td>Entries expire after a retention period (check SAP Help for the current value).</td></tr>
+        <tr><td>Processing</td><td><strong>Message ID</strong></td><td>Camel Simple or XPath</td><td>The business key checked for duplicates.</td><td><code>${header.InvoiceID}</code></td><td>Use a business key, not the technical MPL ID, which is new for every retry.</td></tr>
+        <tr><td>Processing</td><td><strong>Skip Process Call for Duplicates</strong></td><td>Checkbox</td><td>If ticked, duplicates skip the LIP. If unticked, the LIP runs and the header <code>CamelDuplicateMessage</code> tells you it is a duplicate.</td><td>Ticked</td><td>Details and the full lab are in <a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>.</td></tr>
+        <tr><td>Processing</td><td><strong>Local Integration Process</strong></td><td>Dropdown</td><td>LIP to protect.</td><td><code>Post to S4</code></td><td>The ID is recorded only when the LIP completes successfully.</td></tr>
+      </tbody>
+    </table>
+    <p>(Field labels may differ slightly by release; check SAP Help "Define Idempotent Process Call".)</p>
+
+    <h3>3.6 How headers, properties and body pass in and out</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Into the LIP</th><th>Out of the LIP</th><th>Across a Looping Process Call</th><th>Across ProcessDirect (other iFlow)</th></tr></thead>
+      <tbody>
+        <tr><td>Body</td><td>Yes, as is</td><td>Yes, whatever the LIP left</td><td>Each iteration starts with the body left by the previous one</td><td>Yes</td></tr>
+        <tr><td>Message headers</td><td>Yes</td><td>Yes, incl. new or removed ones</td><td>Yes, carried from iteration to iteration</td><td>Yes (in-memory call)</td></tr>
+        <tr><td>Exchange properties</td><td>Yes</td><td>Yes</td><td>Yes: ideal for counters and accumulators</td><td>No: properties stay in the calling iFlow. Copy what you need into headers first (verify on your release)</td></tr>
+        <tr><td>Attachments</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Check SAP Help for your adapter version</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Rule of thumb</span>Properties for internal state (counters, flags, accumulated data), headers for things that must travel to another iFlow or to an adapter (file names, HTTP headers). This rule makes the jump from Process Call to ProcessDirect painless.</div>
+
+    <h3>3.7 End events and what the caller sees</h3>
+    <table>
+      <thead><tr><th>Where</th><th>End event</th><th>Effect</th><th>MPL status</th><th>Synchronous sender gets</th></tr></thead>
+      <tbody>
+        <tr><td>LIP normal path</td><td>End</td><td>Return to the call step; caller continues.</td><td>(decided later)</td><td>(decided later)</td></tr>
+        <tr><td>LIP exception subprocess</td><td>End</td><td>Error is treated as handled; caller continues after the Process Call with the body the subprocess left (verify with trace).</td><td>Completed if the rest succeeds</td><td>Normal reply</td></tr>
+        <tr><td>LIP exception subprocess</td><td>Error End</td><td>Error is rethrown to the caller; caller's exception subprocess (if any) runs.</td><td>Failed (unless the caller handles it)</td><td>Error response (HTTP 500 for HTTPS)</td></tr>
+        <tr><td>LIP or main exception subprocess</td><td>Escalation End</td><td>Processing ends; marks a business-level problem.</td><td>Escalated</td><td>An error response for synchronous calls (exact behaviour may differ by release; test it)</td></tr>
+        <tr><td>Main exception subprocess</td><td>End Message</td><td>Error treated as handled; the sender gets the subprocess body as reply.</td><td>Completed</td><td>Normal reply (often an error document you built)</td></tr>
+        <tr><td>Main exception subprocess</td><td>Error End</td><td>Message fails.</td><td>Failed</td><td>Error response</td></tr>
+      </tbody>
+    </table>
+    <div class="callout interview"><span class="c-title">Interview point: Error End vs Escalation End</span>Error End means "technical failure, the message failed" (status Failed, typically retried or reprocessed). Escalation End means "processing stopped on purpose because of a known business condition that a human must look at" (status Escalated), for example "customer blocked" or "no records for this country". Monitoring tools and alert rules can treat the two statuses differently, which is the real reason to choose deliberately.</div>
+
+    <h3>3.8 ProcessDirect: reuse across iFlows</h3>
+    <p>A LIP lives inside one iFlow. If three iFlows need the same "send alert mail" logic, copying the LIP three times creates three places to maintain. Instead, build one iFlow <code>ABC_Common_Alert_Mail</code> with a <strong>ProcessDirect</strong> sender (Address <code>/abc/common/alert</code>) and call it from the others with a ProcessDirect receiver adapter (same Address) via Request Reply or Send.</p>
+    <table>
+      <thead><tr><th>Aspect</th><th>Local Integration Process</th><th>ProcessDirect iFlow</th><th>Script collection</th></tr></thead>
+      <tbody>
+        <tr><td>Reuse scope</td><td>Same iFlow only</td><td>Any iFlow on the same tenant</td><td>Scripts in any iFlow of the package or tenant (by reference)</td></tr>
+        <tr><td>Deployment</td><td>Deployed with the iFlow</td><td>Deployed separately; callee must be started</td><td>Collection deployed separately</td></tr>
+        <tr><td>Monitoring</td><td>One MPL</td><td>Separate MPLs, linked by correlation ID</td><td>Part of the calling MPL</td></tr>
+        <tr><td>Properties</td><td>Shared</td><td>Not passed</td><td>Shared (runs in the caller)</td></tr>
+        <tr><td>Change impact</td><td>Only this iFlow</td><td>All callers at once (good and dangerous)</td><td>All referencing iFlows</td></tr>
+        <tr><td>Best for</td><td>Structuring one iFlow, loops</td><td>Shared services (alerting, logging, common mapping)</td><td>Shared code snippets</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.9 Looping Process Call vs Splitter vs adapter paging</h3>
+    <table>
+      <thead><tr><th>Need</th><th>Best tool</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td>Data is already inside one message, process each record</td><td>Splitter (<a href="12-splitters.html">Topic 12</a>)</td><td>No extra calls; streaming options; Gather to recombine.</td></tr>
+        <tr><td>Data must be fetched in several calls (paging)</td><td>Looping Process Call</td><td>Each iteration makes one call and updates the state.</td></tr>
+        <tr><td>Adapter supports paging natively</td><td>Adapter option plus Looping Process Call as SAP documents it</td><td>Less custom code; adapter handles next links.</td></tr>
+        <tr><td>Wait until an external status changes</td><td>Looping Process Call with a small cap</td><td>Bounded polling; prefer events (Topic 35) if the source can push.</td></tr>
+        <tr><td>Millions of records, restart-safe</td><td>JMS or event-driven design</td><td>A loop inside one message cannot resume after a crash.</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout s4"><span class="c-title">Release and environment notes</span>Looping Process Call and Idempotent Process Call have existed for many releases, but newer step versions add fields (for example how Max. Number of Iterations is validated). On the legacy Neo environment the steps look the same; build new content on Cloud Foundry. Some releases allow Error End and Escalation End events directly in the main process path, not only inside exception subprocesses; check the palette under Events in your tenant.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>You will build <code>ABC_Northwind_to_ABC_CustomerList</code>: an HTTPS call with an optional header <code>Country</code> (default Germany) returns all customers of that country from Northwind, read 5 at a time with a Looping Process Call. A second local process validates the result and has its own exception subprocess so you can compare End, Error End and Escalation End.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  P["Postman"] --> SM["Start Message"]
+  SM --> IN["Groovy: InitPaging"]
+  IN --> LPC["Looping Process Call: Loop over pages"]
+  LPC --> BLD["Content Modifier: Build result"]
+  BLD --> PC["Process Call: Validate result"]
+  PC --> EM["End Message"]
+  LPC -.-> L1["LIP Fetch one page: Request Reply OData, Groovy AccumulatePage"]
+  PC -.-> L2["LIP Validate result: Groovy ValidateResult plus exception subprocess"]
+</pre>
+      <div class="diagram-caption">Figure 14.3: The lab iFlow. Dotted lines show which local process each call runs.</div>
+    </div>
+
+    <h3>4.1 Create the iFlow and the sender</h3>
+    <ol class="steps">
+      <li><strong>Open the package</strong> <span class="path">Integration Suite → Design → Integrations and APIs → ABC_Order_Integration</span>, click <strong>Edit</strong>.</li>
+      <li><strong>Create the iFlow</strong> <span class="path">Artifacts → Add → Integration Flow</span>. Name <code>ABC_Northwind_to_ABC_CustomerList</code>, Description <code>Topic 14 lab: looping process call with paging</code>. Click <strong>Add</strong>, open it, click <strong>Edit</strong>.</li>
+      <li><strong>HTTPS sender</strong> Connect <strong>Sender</strong> to <strong>Start</strong>, choose <strong>HTTPS</strong>, Address <code>/abc/customers/bycountry</code>, untick <strong>CSRF Protected</strong> (lab only).</li>
+      <li><strong>Allow the header</strong> Click the empty canvas, <strong>Runtime Configuration</strong> tab, <strong>Allowed Header(s)</strong>: <code>Country</code>.</li>
+    </ol>
+
+    <h3>4.2 Create the local process "Fetch one page"</h3>
+    <ol class="steps">
+      <li><strong>Add the LIP</strong> From the palette choose <span class="path">Process → Local Integration Process</span> and drop it <em>below</em> the main Integration Process (outside its box). Name it <code>Fetch one page</code>. It already contains Start and End.</li>
+      <li><strong>Add Request Reply</strong> Inside the LIP, between Start and End, add <span class="path">Call → External Call → Request Reply</span>. Name <code>Get page</code>.</li>
+      <li><strong>Add the receiver</strong> Drag a <strong>Receiver</strong> participant next to the LIP, name it <code>NORTHWIND</code>. Connect <strong>Get page</strong> to it and choose adapter <strong>OData</strong>, then <strong>OData V2</strong> if asked.</li>
+      <li><strong>OData Connection tab</strong> Address <code>https://services.odata.org/V2/Northwind/Northwind.svc</code>, Proxy Type <strong>Internet</strong>, Authentication <strong>None</strong>.</li>
+      <li><strong>OData Processing tab</strong> Operation Details <strong>Query (GET)</strong>, Resource Path <code>Customers</code>. In <strong>Query Options</strong> enter the string from section 4.3. (You can use the <strong>Select</strong> wizard to pick the entity and fields, then edit the query options text to add the dynamic parts.)</li>
+      <li><strong>Add the accumulate script</strong> After <strong>Get page</strong> add a Groovy Script step named <code>AccumulatePage</code>, click <strong>Create</strong>, paste the script from 4.5, click <strong>OK</strong>. Make sure the order is Start, Get page, AccumulatePage, End.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>A second box labelled "Fetch one page" under the main process, with Start, Get page, AccumulatePage and End, and an arrow from Get page to the NORTHWIND receiver showing "OData".</div>
+
+    <h3>4.3 Query Options (dynamic paging)</h3>
+    <div class="code"><div class="code-head"><span>OData query options · Get page</span></div><pre><code>$select=CustomerID,CompanyName,City,Country&amp;$filter=Country eq '${property.country}'&amp;$orderby=CustomerID&amp;$top=${property.pageSize}&amp;$skip=${property.skip}</code></pre></div>
+    <table>
+      <thead><tr><th>Part</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>$select=...</code></td><td>Only four fields: smaller pages.</td></tr>
+        <tr><td><code>$filter=Country eq '${property.country}'</code></td><td>Country from the init script (default Germany).</td></tr>
+        <tr><td><code>$orderby=CustomerID</code></td><td>Stable order. Paging without a sort order can return duplicates or gaps.</td></tr>
+        <tr><td><code>$top=${property.pageSize}</code></td><td>Page size, 5.</td></tr>
+        <tr><td><code>$skip=${property.skip}</code></td><td>How many records to skip: 0, 5, 10 ...</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">If the expressions are not resolved</span>The OData receiver resolves <code>${property...}</code> in Query Options on current releases. If your adapter version sends the literal text, switch the receiver to the <strong>HTTP</strong> adapter with Address <code>https://services.odata.org/V2/Northwind/Northwind.svc/Customers</code>, Method GET, and put the same string in <strong>Query</strong>; the response is then Atom XML and the script must look for <code>m:properties</code> elements instead. Check the outgoing URL in trace.</div>
+
+    <h3>4.4 What one page looks like (input to AccumulatePage)</h3>
+    <p>The OData adapter converts the response to a simple XML of the form entity set / entity type. Page 1 for Germany (element order inside <code>Customer</code> can differ; check trace):</p>
+    <div class="code"><div class="code-head"><span>XML · page1.xml (body after Get page, iteration 1)</span></div><pre><code>&lt;Customers&gt;
+  &lt;Customer&gt;&lt;CustomerID&gt;ALFKI&lt;/CustomerID&gt;&lt;CompanyName&gt;Alfreds Futterkiste&lt;/CompanyName&gt;&lt;City&gt;Berlin&lt;/City&gt;&lt;Country&gt;Germany&lt;/Country&gt;&lt;/Customer&gt;
+  &lt;Customer&gt;&lt;CustomerID&gt;BLAUS&lt;/CustomerID&gt;&lt;CompanyName&gt;Blauer See Delikatessen&lt;/CompanyName&gt;&lt;City&gt;Mannheim&lt;/City&gt;&lt;Country&gt;Germany&lt;/Country&gt;&lt;/Customer&gt;
+  &lt;Customer&gt;&lt;CustomerID&gt;DRACD&lt;/CustomerID&gt;&lt;CompanyName&gt;Drachenblut Delikatessen&lt;/CompanyName&gt;&lt;City&gt;Aachen&lt;/City&gt;&lt;Country&gt;Germany&lt;/Country&gt;&lt;/Customer&gt;
+  &lt;Customer&gt;&lt;CustomerID&gt;FRANK&lt;/CustomerID&gt;&lt;CompanyName&gt;Frankenversand&lt;/CompanyName&gt;&lt;City&gt;München&lt;/City&gt;&lt;Country&gt;Germany&lt;/Country&gt;&lt;/Customer&gt;
+  &lt;Customer&gt;&lt;CustomerID&gt;KOENE&lt;/CustomerID&gt;&lt;CompanyName&gt;Königlich Essen&lt;/CompanyName&gt;&lt;City&gt;Brandenburg&lt;/City&gt;&lt;Country&gt;Germany&lt;/Country&gt;&lt;/Customer&gt;
+&lt;/Customers&gt;</code></pre></div>
+
+    <h3>4.5 The scripts</h3>
+    <div class="code"><div class="code-head"><span>Groovy · InitPaging.groovy (main process, before the loop)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    def country = message.getHeader("Country", String) ?: "Germany"
+    // Allow letters and spaces only: protects the $filter from injection
+    if (!(country ==~ /[A-Za-z ]{2,30}/)) {
+        throw new IllegalArgumentException("Invalid Country header: " + country)
+    }
+    message.setProperty("country",   country)
+    message.setProperty("pageSize",  "5")
+    message.setProperty("skip",      "0")
+    message.setProperty("total",     "0")
+    message.setProperty("iteration", "0")
+    message.setProperty("acc",       "")
+    message.setProperty("hasMore",   "true")
+    return message
+}</code></pre></div>
+
+    <div class="code"><div class="code-head"><span>Groovy · AccumulatePage.groovy (inside LIP Fetch one page)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.xml.XmlUtil
+// On the newer Groovy 4 script runtime, also add: import groovy.xml.XmlSlurper
+
+def Message processData(Message message) {
+    def body      = message.getBody(String) ?: ""
+    def rows      = []
+    if (body.trim()) {
+        def page = new XmlSlurper().parseText(body)
+        rows = page.'**'.findAll { it.name() == 'Customer' }
+    }
+    int pageSize  = (message.getProperty("pageSize") as String).toInteger()
+    int skip      = (message.getProperty("skip") as String).toInteger()
+    int total     = (message.getProperty("total") as String).toInteger()
+    int iteration = (message.getProperty("iteration") as String).toInteger() + 1
+
+    def sb = new StringBuilder(message.getProperty("acc") as String ?: "")
+    rows.each { c -&gt;
+        sb &lt;&lt; "&lt;Customer&gt;"
+        sb &lt;&lt; "&lt;CustomerID&gt;"  &lt;&lt; XmlUtil.escapeXml(c.CustomerID.text())  &lt;&lt; "&lt;/CustomerID&gt;"
+        sb &lt;&lt; "&lt;CompanyName&gt;" &lt;&lt; XmlUtil.escapeXml(c.CompanyName.text()) &lt;&lt; "&lt;/CompanyName&gt;"
+        sb &lt;&lt; "&lt;City&gt;"        &lt;&lt; XmlUtil.escapeXml(c.City.text())        &lt;&lt; "&lt;/City&gt;"
+        sb &lt;&lt; "&lt;/Customer&gt;"
+    }
+
+    message.setProperty("acc",       sb.toString())
+    message.setProperty("skip",      String.valueOf(skip + rows.size()))
+    message.setProperty("total",     String.valueOf(total + rows.size()))
+    message.setProperty("iteration", String.valueOf(iteration))
+    message.setProperty("hasMore",   rows.size() == pageSize ? "true" : "false")
+    return message
+}</code></pre></div>
+
+    <div class="code"><div class="code-head"><span>Groovy · ValidateResult.groovy (inside LIP Validate result)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    int total = (message.getProperty("total") as String).toInteger()
+    if (total == 0) {
+        throw new IllegalStateException("No customers found for country " +
+                message.getProperty("country"))
+    }
+    return message
+}</code></pre></div>
+
+    <h3>4.6 Build the main process and the second local process</h3>
+    <ol class="steps">
+      <li><strong>InitPaging</strong> In the main Integration Process add a Groovy Script after Start, name <code>InitPaging</code>, paste the init script.</li>
+      <li><strong>Looping Process Call</strong> Add <span class="path">Call → Local Call → Looping Process Call</span> after InitPaging. Name <code>Loop over pages</code>. On <strong>Processing</strong>: <strong>Local Integration Process</strong> = <code>Fetch one page</code> (click <strong>Select</strong> if shown), <strong>Condition Expression</strong> = <code>${property.hasMore} = 'true'</code>, <strong>Max. Number of Iterations</strong> = <code>20</code>.</li>
+      <li><strong>Build result</strong> Add a Content Modifier <code>Build result</code> after the loop. Message Body, Type <strong>Expression</strong>: the template from 4.7.</li>
+      <li><strong>Second LIP</strong> Add another <span class="path">Process → Local Integration Process</span> below the first, name <code>Validate result</code>. Inside it add a Groovy Script <code>ValidateResult</code> between Start and End.</li>
+      <li><strong>Local exception subprocess</strong> Inside <strong>Validate result</strong> add <span class="path">Process → Exception Subprocess</span>. After its Error Start add a Content Modifier <code>Build empty answer</code> with the body from 4.8, and keep the plain <strong>End</strong> event for now.</li>
+      <li><strong>Process Call</strong> Back in the main process add <span class="path">Call → Local Call → Process Call</span> after Build result. Name <code>Call Validate result</code>, Local Integration Process = <code>Validate result</code>. Connect it to End Message.</li>
+      <li><strong>Save, Deploy</strong> Click <strong>Save</strong>, then <strong>Deploy</strong>. Watch <span class="path">Monitor → Integrations and APIs → Manage Integration Content</span> until the status is <strong>Started</strong>; copy the endpoint.</li>
+      <li><strong>Trace</strong> In Manage Integration Content select the iFlow, set <strong>Log Level</strong> to <strong>Trace</strong> (it falls back automatically after a short time).</li>
+      <li><strong>Call it</strong> POST (or GET) to the endpoint with no body and no header. curl is shown below.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Shell · curl</span></div><pre><code># Default country (Germany)
+curl -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/customers/bycountry" \
+  -u "&lt;clientid&gt;:&lt;clientsecret&gt;"
+
+# Other country
+curl -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/customers/bycountry" \
+  -u "&lt;clientid&gt;:&lt;clientsecret&gt;" -H "Country: France"</code></pre></div>
+
+    <h3>4.7 Result template and expected output</h3>
+    <div class="code"><div class="code-head"><span>XML + Camel Simple · Build result (Message Body)</span></div><pre><code>&lt;CustomerList country="${property.country}" total="${property.total}" pages="${property.iteration}"&gt;${property.acc}&lt;/CustomerList&gt;</code></pre></div>
+    <p>How the loop runs for Germany (11 customers in the public data at the time of writing; the data may change):</p>
+    <table>
+      <thead><tr><th>Iteration</th><th>skip before</th><th>Rows returned</th><th>total after</th><th>hasMore after</th><th>Loop again?</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>0</td><td>5 (ALFKI to KOENE)</td><td>5</td><td>true</td><td>Yes</td></tr>
+        <tr><td>2</td><td>5</td><td>5 (LEHMS to TOMSP)</td><td>10</td><td>true</td><td>Yes</td></tr>
+        <tr><td>3</td><td>10</td><td>1 (WANDK)</td><td>11</td><td>false</td><td>No</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>XML · customers_germany.xml (HTTP 200 response, formatted for reading)</span></div><pre><code>&lt;CustomerList country="Germany" total="11" pages="3"&gt;
+  &lt;Customer&gt;&lt;CustomerID&gt;ALFKI&lt;/CustomerID&gt;&lt;CompanyName&gt;Alfreds Futterkiste&lt;/CompanyName&gt;&lt;City&gt;Berlin&lt;/City&gt;&lt;/Customer&gt;
+  &lt;Customer&gt;&lt;CustomerID&gt;BLAUS&lt;/CustomerID&gt;&lt;CompanyName&gt;Blauer See Delikatessen&lt;/CompanyName&gt;&lt;City&gt;Mannheim&lt;/City&gt;&lt;/Customer&gt;
+  &lt;Customer&gt;&lt;CustomerID&gt;DRACD&lt;/CustomerID&gt;&lt;CompanyName&gt;Drachenblut Delikatessen&lt;/CompanyName&gt;&lt;City&gt;Aachen&lt;/City&gt;&lt;/Customer&gt;
+  &lt;Customer&gt;&lt;CustomerID&gt;FRANK&lt;/CustomerID&gt;&lt;CompanyName&gt;Frankenversand&lt;/CompanyName&gt;&lt;City&gt;München&lt;/City&gt;&lt;/Customer&gt;
+  &lt;Customer&gt;&lt;CustomerID&gt;KOENE&lt;/CustomerID&gt;&lt;CompanyName&gt;Königlich Essen&lt;/CompanyName&gt;&lt;City&gt;Brandenburg&lt;/City&gt;&lt;/Customer&gt;
+  &lt;Customer&gt;&lt;CustomerID&gt;LEHMS&lt;/CustomerID&gt;&lt;CompanyName&gt;Lehmanns Marktstand&lt;/CompanyName&gt;&lt;City&gt;Frankfurt a.M.&lt;/City&gt;&lt;/Customer&gt;
+  &lt;Customer&gt;&lt;CustomerID&gt;MORGK&lt;/CustomerID&gt;&lt;CompanyName&gt;Morgenstern Gesundkost&lt;/CompanyName&gt;&lt;City&gt;Leipzig&lt;/City&gt;&lt;/Customer&gt;
+  &lt;Customer&gt;&lt;CustomerID&gt;OTTIK&lt;/CustomerID&gt;&lt;CompanyName&gt;Ottilies Käseladen&lt;/CompanyName&gt;&lt;City&gt;Köln&lt;/City&gt;&lt;/Customer&gt;
+  &lt;Customer&gt;&lt;CustomerID&gt;QUICK&lt;/CustomerID&gt;&lt;CompanyName&gt;QUICK-Stop&lt;/CompanyName&gt;&lt;City&gt;Cunewalde&lt;/City&gt;&lt;/Customer&gt;
+  &lt;Customer&gt;&lt;CustomerID&gt;TOMSP&lt;/CustomerID&gt;&lt;CompanyName&gt;Toms Spezialitäten&lt;/CompanyName&gt;&lt;City&gt;Münster&lt;/City&gt;&lt;/Customer&gt;
+  &lt;Customer&gt;&lt;CustomerID&gt;WANDK&lt;/CustomerID&gt;&lt;CompanyName&gt;Die Wandernde Kuh&lt;/CompanyName&gt;&lt;City&gt;Stuttgart&lt;/City&gt;&lt;/Customer&gt;
+&lt;/CustomerList&gt;</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>HTTP 200. The real response is on one line (the script adds no line breaks). In the MPL the processing log shows "Fetch one page" three times. In trace, click the Looping Process Call and the steps inside the LIP for each iteration to see <code>skip</code>, <code>total</code> and <code>hasMore</code> change.</div>
+
+    <h3>4.8 Exception handling inside the local process: End vs Error End vs Escalation End</h3>
+    <div class="code"><div class="code-head"><span>XML + Camel Simple · Build empty answer (exception subprocess body)</span></div><pre><code>&lt;CustomerList country="${property.country}" total="0" pages="${property.iteration}"&gt;
+  &lt;Message&gt;${exception.message}&lt;/Message&gt;
+&lt;/CustomerList&gt;</code></pre></div>
+    <ol class="steps">
+      <li><strong>Test A: plain End</strong> Call with header <code>Country: Atlantis</code>. The loop runs once (0 rows, hasMore false), ValidateResult throws, the local exception subprocess builds the answer and ends with End. The main process continues to End Message.</li>
+      <li><strong>Test B: Error End</strong> Edit the iFlow, delete the End event inside the local exception subprocess and add <span class="path">Events → Error End Event</span>. Save, deploy, call again with <code>Country: Atlantis</code>.</li>
+      <li><strong>Test C: Escalation End</strong> Replace Error End with <span class="path">Events → Escalation End Event</span>. Save, deploy, call again.</li>
+    </ol>
+    <table>
+      <thead><tr><th>Test</th><th>HTTP result in Postman</th><th>Response body</th><th>MPL status</th></tr></thead>
+      <tbody>
+        <tr><td>A plain End</td><td>200</td><td>The CustomerList with total 0 and the message (below)</td><td>Completed</td></tr>
+        <tr><td>B Error End</td><td>500</td><td>Error text (format depends on release and settings)</td><td>Failed</td></tr>
+        <tr><td>C Escalation End</td><td>Error status (typically 500; test on your tenant)</td><td>Error text</td><td>Escalated</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>XML · Test A response (Country: Atlantis)</span></div><pre><code>&lt;CustomerList country="Atlantis" total="0" pages="1"&gt;
+  &lt;Message&gt;No customers found for country Atlantis&lt;/Message&gt;
+&lt;/CustomerList&gt;</code></pre></div>
+    <p>(Depending on the release, <code>${exception.message}</code> may include the exception class name, for example <code>java.lang.IllegalStateException: No customers found for country Atlantis</code>.)</p>
+    <div class="callout tip"><span class="c-title">What you should see</span>Three different statuses in <span class="path">Monitor → Monitor Message Processing</span> for the same input: Completed, Failed and Escalated. Filter the list by status to see how operations teams would find each case.</div>
+
+    <h3>4.9 Part C: reuse across iFlows with ProcessDirect</h3>
+    <p>Now move the "build an error answer" logic out of the iFlow into a shared iFlow, so that other ABC interfaces can reuse it. This shows the difference between a LIP (inside one iFlow) and ProcessDirect (between iFlows) in practice.</p>
+    <ol class="steps">
+      <li><strong>Create the shared iFlow</strong> In <code>ABC_Order_Integration</code> choose <span class="path">Add → Integration Flow</span>, Name <code>ABC_Common_Error_Answer</code>. Open it, click <strong>Edit</strong>.</li>
+      <li><strong>ProcessDirect sender</strong> Connect <strong>Sender</strong> to Start, choose adapter <strong>ProcessDirect</strong>, Address <code>/abc/common/erroranswer</code>.</li>
+      <li><strong>Build the answer from headers</strong> Add a Content Modifier <code>Build error answer</code>, Message Body Type <strong>Expression</strong>, body shown below. It reads <strong>headers</strong>, because exchange properties of the caller are not available here.</li>
+      <li><strong>Deploy the shared iFlow first</strong> Save, Deploy, wait for <strong>Started</strong>.</li>
+      <li><strong>Change the caller</strong> In <code>ABC_Northwind_to_ABC_CustomerList</code>, inside the local exception subprocess of <strong>Validate result</strong>, replace the Content Modifier <code>Build empty answer</code> with: a Content Modifier <code>Prepare headers</code> (Message Header tab: <code>ErrCountry</code> = Expression <code>${property.country}</code>, <code>ErrText</code> = Expression <code>${exception.message}</code>), then a <strong>Request Reply</strong> step <code>Get error answer</code>.</li>
+      <li><strong>ProcessDirect receiver</strong> Add a Receiver participant <code>COMMON_ERROR_ANSWER</code>, connect the Request Reply to it with adapter <strong>ProcessDirect</strong>, Address <code>/abc/common/erroranswer</code>. Keep the plain End in the subprocess.</li>
+      <li><strong>Save, deploy, test</strong> Call with <code>Country: Atlantis</code>. The answer now comes from the shared iFlow.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML + Camel Simple · Build error answer (in ABC_Common_Error_Answer)</span></div><pre><code>&lt;CustomerList country="${header.ErrCountry}" total="0"&gt;
+  &lt;Message&gt;${header.ErrText}&lt;/Message&gt;
+  &lt;Source&gt;ABC_Common_Error_Answer&lt;/Source&gt;
+&lt;/CustomerList&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · response with Country: Atlantis after Part C</span></div><pre><code>&lt;CustomerList country="Atlantis" total="0"&gt;
+  &lt;Message&gt;No customers found for country Atlantis&lt;/Message&gt;
+  &lt;Source&gt;ABC_Common_Error_Answer&lt;/Source&gt;
+&lt;/CustomerList&gt;</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>Two MPL entries in Monitor: one for <code>ABC_Northwind_to_ABC_CustomerList</code> and one for <code>ABC_Common_Error_Answer</code>, linked by the same correlation ID. Experiment: in <code>Build error answer</code> add <code>${property.country}</code>; it stays empty, which proves properties do not cross the ProcessDirect boundary.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 Expressions used in the lab</h3>
+    <table>
+      <thead><tr><th>Expression</th><th>Where</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>${property.hasMore} = 'true'</code></td><td>Looping Process Call condition</td><td>Non-XML condition; properties are strings here, so compare with quoted <code>'true'</code>.</td></tr>
+        <tr><td><code>${property.skip}</code>, <code>${property.pageSize}</code></td><td>OData Query Options</td><td>Resolved per iteration, so each call asks for the next page.</td></tr>
+        <tr><td><code>${property.acc}</code></td><td>Build result body</td><td>Inserts the accumulated Customer elements.</td></tr>
+        <tr><td><code>${property.iteration}</code></td><td>Build result body</td><td>Number of pages read; useful for monitoring.</td></tr>
+        <tr><td><code>${exception.message}</code></td><td>Local exception subprocess</td><td>Text of the error thrown by ValidateResult.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 AccumulatePage, line by line</h3>
+    <table>
+      <thead><tr><th>Code</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td><code>message.getBody(String) ?: ""</code></td><td>Read page; protect against a null body.</td></tr>
+        <tr><td><code>if (body.trim())</code></td><td>An empty page must not crash the parser.</td></tr>
+        <tr><td><code>page.'**'.findAll { it.name() == 'Customer' }</code></td><td>Find Customer nodes at any depth, independent of the root name.</td></tr>
+        <tr><td><code>(message.getProperty("skip") as String).toInteger()</code></td><td>Properties were set as strings; convert to do arithmetic.</td></tr>
+        <tr><td><code>new StringBuilder(... "acc" ...)</code></td><td>Continue the accumulator from previous iterations.</td></tr>
+        <tr><td><code>XmlUtil.escapeXml(...)</code></td><td>Keep the output valid when names contain <code>&amp;</code> or <code>&lt;</code>.</td></tr>
+        <tr><td><code>hasMore = rows.size() == pageSize</code></td><td>A full page means there may be more; a short page is the last one.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">The exact-multiple case</span>If a country had exactly 10 customers, iteration 2 returns a full page (hasMore true) and iteration 3 returns 0 rows (hasMore false). One extra empty call is the price of this simple rule. APIs that return a total count or a next link (OData <code>__next</code>, <code>$inlinecount</code>) avoid it; see Variation 2.</div>
+
+    <h3>Variation 1: XPath condition instead of a property</h3>
+    <p>Instead of a property, the LIP can leave a small status document as body, and the loop condition reads it with XPath. Last step of the LIP: Content Modifier body <code>&lt;Paging&gt;&lt;HasMore&gt;${property.hasMore}&lt;/HasMore&gt;&lt;/Paging&gt;</code>. Condition: <code>/Paging/HasMore = 'true'</code>. Useful when there is no script. Downside: the body is overwritten every iteration, so the data must still live in a property.</p>
+    <div class="code"><div class="code-head"><span>XML + XPath · body left by the last LIP step, and the loop condition</span></div><pre><code>&lt;!-- Last step of LIP "Fetch one page": Content Modifier, Message Body --&gt;
+&lt;Paging&gt;
+  &lt;HasMore&gt;${property.hasMore}&lt;/HasMore&gt;
+  &lt;Skip&gt;${property.skip}&lt;/Skip&gt;
+&lt;/Paging&gt;
+
+&lt;!-- Looping Process Call, Condition Expression (XPath) --&gt;
+/Paging/HasMore = 'true'</code></pre></div>
+
+    <h3>Variation 2: stop on the server's next link</h3>
+    <p>OData V2 services that use server-driven paging include a next link in the response. If you call such a service with the HTTP adapter (raw Atom or JSON), store the next link and loop while it is present:</p>
+    <div class="code"><div class="code-head"><span>Groovy · NextLink.groovy (JSON response of an OData V2 service)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonSlurper
+
+def Message processData(Message message) {
+    def json = new JsonSlurper().parseText(message.getBody(String))
+    def next = json?.d?.__next          // present only when more pages exist
+    message.setProperty("nextUrl", next ?: "")
+    message.setProperty("hasMore", next ? "true" : "false")
+    return message
+}</code></pre></div>
+    <p>Condition stays <code>${property.hasMore} = 'true'</code>. The OData receiver adapter also offers its own paging support for some scenarios (an option to process in pages, which works together with a Looping Process Call); details in <a href="32-s4hana-odata-adapter.html">Topic 32</a>.</p>
+
+    <h3>Variation 3: counting loop (fixed number of iterations)</h3>
+    <p>Sometimes you need "do this 3 times", for example to retry a flaky step a limited number of times. Init <code>attempt = 0</code>, the LIP increments it and sets <code>done</code>. Condition:</p>
+    <div class="code"><div class="code-head"><span>Camel Simple · retry-style condition</span></div><pre><code>${property.done} = 'false' and ${property.attempt} &lt; 3</code></pre></div>
+    <p>Numeric comparison works when the value is numeric text; to be safe, compare strings or keep the arithmetic in Groovy and expose a single boolean flag. (Real retry strategies with JMS are in <a href="27-exception-handling-jms-retry.html">Topic 27</a>.)</p>
+
+    <h3>Variation 4: local processes calling local processes</h3>
+    <p>A LIP can contain a Process Call to another LIP. Example: <code>Fetch one page</code> calls <code>Map page</code>. Keep the depth to two levels; deeper nesting makes the MPL hard to read and you cannot call a LIP recursively.</p>
+
+    <h3>Variation 5: move the alert logic to a ProcessDirect iFlow</h3>
+    <p>Producer side (caller): in the main exception subprocess, a Content Modifier sets <strong>headers</strong> (not properties) <code>AlertSubject</code> and <code>AlertText</code>, then a Send step to receiver <code>COMMON_ALERT</code> with adapter <strong>ProcessDirect</strong>, Address <code>/abc/common/alert</code>. Consumer side: iFlow <code>ABC_Common_Alert_Mail</code> with sender adapter <strong>ProcessDirect</strong>, Address <code>/abc/common/alert</code>, then Content Modifier body <code>${header.AlertText}</code>, Send to Mail receiver with Subject <code>${header.AlertSubject}</code>.</p>
+    <div class="code"><div class="code-head"><span>Text · headers set by the caller before the ProcessDirect call</span></div><pre><code>AlertSubject = [CPI] ABC_Northwind_to_ABC_CustomerList failed
+AlertText    = Country ${property.country}, MPL ${property.SAP_MessageProcessingLogID}: ${exception.message}</code></pre></div>
+    <div class="callout tip"><span class="c-title">Deployment order</span>Deploy the consumer (<code>ABC_Common_Alert_Mail</code>) first. A caller whose ProcessDirect address has no started consumer fails at runtime with a "no consumer" style error (exact text varies).</div>
+
+    <h3>Variation 6: Idempotent Process Call in five minutes (preview of Topic 26)</h3>
+    <p>Protect a "post invoice" LIP against duplicates. Input arrives twice with the same invoice number:</p>
+    <div class="code"><div class="code-head"><span>XML · input (sent twice)</span></div><pre><code>&lt;Invoice&gt;
+  &lt;InvoiceID&gt;INV-2026-000451&lt;/InvoiceID&gt;
+  &lt;OrderID&gt;4500000107&lt;/OrderID&gt;
+  &lt;Customer&gt;500000&lt;/Customer&gt;
+  &lt;Amount currency="INR"&gt;30240&lt;/Amount&gt;
+&lt;/Invoice&gt;</code></pre></div>
+    <ol class="steps">
+      <li><strong>Read the key</strong> Content Modifier: header <code>InvoiceID</code>, XPath <code>/Invoice/InvoiceID</code>.</li>
+      <li><strong>Add the step</strong> <span class="path">Call → Local Call → Idempotent Process Call</span>, Message ID <code>${header.InvoiceID}</code>, tick <strong>Skip Process Call for Duplicates</strong>, Local Integration Process <code>Post invoice</code>.</li>
+      <li><strong>LIP Post invoice</strong> For the lab a Content Modifier body <code>&lt;Result&gt;&lt;InvoiceID&gt;${header.InvoiceID}&lt;/InvoiceID&gt;&lt;Status&gt;POSTED&lt;/Status&gt;&lt;/Result&gt;</code>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · output of the first call, then of the second call</span></div><pre><code>&lt;!-- 1st call: LIP executed --&gt;
+&lt;Result&gt;&lt;InvoiceID&gt;INV-2026-000451&lt;/InvoiceID&gt;&lt;Status&gt;POSTED&lt;/Status&gt;&lt;/Result&gt;
+
+&lt;!-- 2nd call: LIP skipped, so the body is still the original input --&gt;
+&lt;Invoice&gt;
+  &lt;InvoiceID&gt;INV-2026-000451&lt;/InvoiceID&gt;
+  ...
+&lt;/Invoice&gt;</code></pre></div>
+    <p>To answer duplicates nicely, add a Router after the call on <code>${header.CamelDuplicateMessage} = 'true'</code> (set when a duplicate is detected; verify the header in trace on your release) that builds a "DUPLICATE_IGNORED" reply.</p>
+
+    <h3>Variation 7: the same ideas in open-source Apache Camel</h3>
+    <p>For local practice: <code>direct:</code> routes behave like local processes (same exchange, called synchronously), and Camel's Loop EIP with <code>doWhile</code> behaves like a Looping Process Call.</p>
+    <div class="code"><div class="code-head"><span>Java · Apache Camel route (local practice only)</span></div><pre><code>from("timer:paging?repeatCount=1")
+    .setProperty("skip", constant(0))
+    .setProperty("hasMore", constant(true))
+    .loopDoWhile(exchangeProperty("hasMore"))      // like Looping Process Call
+        .to("direct:fetchOnePage")                 // like Process Call into a LIP
+    .end()
+    .log("Done after skip=${exchangeProperty.skip}");
+
+from("direct:fetchOnePage")                         // like a Local Integration Process
+    .log("Fetching page at skip=${exchangeProperty.skip}")
+    .process(e -&gt; {
+        int skip = e.getProperty("skip", Integer.class) + 5;
+        e.setProperty("skip", skip);
+        e.setProperty("hasMore", skip &lt; 11);       // pretend 11 records exist
+    });</code></pre></div>
+    <p>Camel does not have a built-in iteration cap on <code>loopDoWhile</code> by default, which is exactly why CPI forces you to set Max. Number of Iterations.</p>
+
+    <h3>5.3 Test AccumulatePage locally with open-source Groovy</h3>
+    <div class="code"><div class="code-head"><span>Groovy · local_test.groovy (run: groovy local_test.groovy)</span></div><pre><code>// Minimal stand-in for the CPI Message class, enough for this script
+class Message {
+    def body; Map props = [:]; Map headers = [:]
+    def getBody(Class c) { body }
+    void setBody(b) { body = b }
+    def getProperty(String k) { props[k] }
+    void setProperty(String k, v) { props[k] = v }
+    def getHeader(String k, Class c) { headers[k] }
+}
+
+def msg = new Message(body: new File("page1.xml").text,
+        props: [pageSize: "5", skip: "0", total: "0", iteration: "0", acc: ""])
+// paste the body of processData(...) from AccumulatePage here as a closure, or
+// evaluate the script file with GroovyShell and call processData(msg)
+def shell  = new GroovyShell()
+def script = shell.parse(new File("AccumulatePage_local.groovy"))
+script.processData(msg)
+println msg.props</code></pre></div>
+    <p>For the local copy (<code>AccumulatePage_local.groovy</code>) remove the CPI <code>import com.sap...Message</code> line so the stand-in class is used. Expected print: <code>skip:5, total:5, iteration:1, hasMore:true</code> plus the acc string.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+
+    <h3>6.1 Business requirement</h3>
+    <p>Every night ABC Manufacturing must pull all open sales orders created in the last day from S/4HANA <code>S4D</code> (through Cloud Connector, location ID <code>ABC_PUNE</code>), map each page to the warehouse format, and write one file per page to <code>sftp.abc-warehouse.example.com/inbound/orders</code>. The OData service returns at most 100 orders per call. An order must never be written twice, even if the job reruns. Failures must alert support; an empty day is not an error but must be visible.</p>
+
+    <h3>6.2 Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  T["Timer Start: daily 01:00"] --> I["Init paging properties"]
+  I --> L["Looping Process Call: Read and ship page"]
+  L --> V["Process Call: Check day result"]
+  V --> E["End"]
+  subgraph RSP["LIP: Read and ship page"]
+    R1["Request Reply: S4D OData via Cloud Connector"] --> R2["Message Mapping to warehouse XML"]
+    R2 --> R3["Idempotent Process Call: Write file once per page key"]
+    R3 --> R4["Groovy: update skip and hasMore"]
+  end
+  subgraph CDR["LIP: Check day result"]
+    C1["Router: total equals 0"] --> C2["Escalation End: no orders today"]
+  end
+</pre>
+      <div class="diagram-caption">Figure 14.4: Nightly paging job split into named local processes; the idempotent call protects the SFTP write.</div>
+    </div>
+
+    <h3>6.3 Configuration decisions and reasons</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Loop mechanism</td><td>Looping Process Call, condition <code>${property.hasMore} = 'true'</code></td><td>Number of pages unknown at design time.</td></tr>
+        <tr><td>Max. Number of Iterations</td><td>50</td><td>Normal day is 3 to 8 pages; 50 pages means 5,000 orders, which is abnormal and should stop the job.</td></tr>
+        <tr><td>Page processing</td><td>Map and write inside the loop</td><td>Memory stays at one page; no giant accumulated payload.</td></tr>
+        <tr><td>Duplicate protection</td><td>Idempotent Process Call, Message ID <code>${property.runDate}_${property.skip}</code></td><td>A rerun of the same night skips pages already written (<a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>).</td></tr>
+        <tr><td>Empty day</td><td>Escalation End in "Check day result"</td><td>Business signal, not a technical failure; ops filter on Escalated.</td></tr>
+        <tr><td>Technical errors</td><td>Main exception subprocess: alert via ProcessDirect <code>/abc/common/alert</code>, Error End</td><td>One shared alerting iFlow for all ABC interfaces.</td></tr>
+        <tr><td>Transaction Handling</td><td>Default</td><td>No JMS or JDBC steps inside the LIPs.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>6.4 Test data in and result out</h3>
+    <div class="code"><div class="code-head"><span>XML · one page returned by S4D (simplified, page 1 of 2, page size 100 shortened to 2 records here)</span></div><pre><code>&lt;A_SalesOrder&gt;
+  &lt;A_SalesOrderType&gt;&lt;SalesOrder&gt;4500000105&lt;/SalesOrder&gt;&lt;SoldToParty&gt;500000&lt;/SoldToParty&gt;&lt;CreationDate&gt;2026-12-01&lt;/CreationDate&gt;&lt;/A_SalesOrderType&gt;
+  &lt;A_SalesOrderType&gt;&lt;SalesOrder&gt;4500000106&lt;/SalesOrder&gt;&lt;SoldToParty&gt;500000&lt;/SoldToParty&gt;&lt;CreationDate&gt;2026-12-01&lt;/CreationDate&gt;&lt;/A_SalesOrderType&gt;
+&lt;/A_SalesOrder&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · file written to /inbound/orders/ABC_ORDERS_20261201_0000.xml</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000105&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000106&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <p>(The S/4HANA entity names shown are those of the standard sales order API; the exact XML produced by the OData adapter for your service is visible in trace. Building the real S/4HANA connection is covered in <a href="31-cloud-connector.html">Topic 31</a> and <a href="32-s4hana-odata-adapter.html">Topic 32</a>.)</p>
+
+    <h3>6.5 Production monitoring</h3>
+    <ul>
+      <li>Custom MPL headers <code>runDate</code>, <code>pages</code> and <code>total</code> (set with <code>messageLog.addCustomHeaderProperty</code>) make each night searchable.</li>
+      <li>Status Escalated means "empty day": the business checks whether S/4HANA was down or it was a holiday.</li>
+      <li>Status Failed triggers the common alert mail to <code>integration-support@abc-manufacturing.example.com</code>.</li>
+      <li>Rerun procedure: trigger the iFlow again (or deploy a copy with a manual trigger); the idempotent call skips pages already written.</li>
+    </ul>
+
+    <h3>6.6 Support runbook</h3>
+    <table>
+      <thead><tr><th>Observation</th><th>Meaning</th><th>Action</th></tr></thead>
+      <tbody>
+        <tr><td>Escalated, total 0</td><td>No orders created yesterday</td><td>Confirm with sales whether that is plausible (holiday, S/4HANA downtime)</td></tr>
+        <tr><td>Failed in "Read and ship page", Cloud Connector error</td><td>S4D not reachable</td><td>Check Cloud Connector status for location <code>ABC_PUNE</code>, then rerun</td></tr>
+        <tr><td>Failed in SFTP step</td><td>Partner server issue</td><td>Run the SFTP connectivity test in Monitor, rerun once fixed (idempotency prevents duplicates)</td></tr>
+        <tr><td>Completed but pages = 50</td><td>Cap reached: abnormal volume or broken condition</td><td>Check volume in S/4HANA and the hasMore logic before the next night</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+
+    <h3>7.1 How to test</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Method</td><td>POST (GET also works with the HTTPS sender)</td></tr>
+        <tr><td>URL pattern</td><td><code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/customers/bycountry</code> (exact host on the Endpoints tab)</td></tr>
+        <tr><td>Headers</td><td>Optional <code>Country: France</code></td></tr>
+        <tr><td>Auth</td><td>OAuth 2.0 client credentials or Basic with clientid/clientsecret</td></tr>
+        <tr><td>Body</td><td>Empty</td></tr>
+      </tbody>
+    </table>
+    <p><strong>Simulation:</strong> the Request Reply to Northwind cannot be simulated, but you can simulate from <strong>Build result</strong> to <strong>End</strong> by providing properties (<code>acc</code>, <code>total</code>) in the simulation input, and you can simulate the LIP "Validate result" logic the same way.</p>
+    <p><strong>Trace:</strong> set Log Level Trace, run, open the MPL. The step list shows the Looping Process Call and each iteration of the LIP. Click a step to see properties: watch <code>skip</code> go 0, 5, 10, 11.</p>
+
+    <h3>7.2 Reading the MPL of a loop, click by click</h3>
+    <ol class="steps">
+      <li><strong>Open the list</strong> <span class="path">Monitor → Integrations and APIs → Monitor Message Processing</span>, filter Artifact <code>ABC_Northwind_to_ABC_CustomerList</code>, Time last hour.</li>
+      <li><strong>Open the message</strong> Click the newest entry. The right pane shows Status, Duration and the Logs tab.</li>
+      <li><strong>Open the processing log</strong> On the <strong>Logs</strong> tab click the log level link (for example Trace) to open the step list.</li>
+      <li><strong>Find the iterations</strong> Expand the Looping Process Call; you see "Fetch one page" steps repeated once per iteration.</li>
+      <li><strong>Inspect a step</strong> Select <strong>AccumulatePage</strong> in iteration 2, open <strong>Message Content</strong>, then the <strong>Exchange Properties</strong> tab: <code>skip</code> = 10, <code>total</code> = 10, <code>hasMore</code> = true.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>Three iterations for Germany. If you see 20, your condition never became false (Problem 2 in Chapter 8). Labels such as "Message Content" may differ by release.</div>
+
+    <h3>7.3 What to check in Monitor</h3>
+    <ul>
+      <li>Status Completed, Failed or Escalated as expected.</li>
+      <li>Number of LIP executions equals the number of pages.</li>
+      <li>The outgoing OData URL (in trace or in the adapter step details) contains the resolved <code>$skip</code> value.</li>
+      <li>Processing time: one Northwind call takes well under a second normally; many seconds per page indicates network or service problems.</li>
+    </ul>
+
+    <h3>7.4 Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>T1 Default country</td><td>No header</td><td>200, Germany, total 11, pages 3</td><td>Response attributes</td></tr>
+        <tr><td>T2 Other country</td><td><code>Country: France</code></td><td>200, French customers, pages = ceil(total / 5), plus one if total is a multiple of 5</td><td>Count Customer elements</td></tr>
+        <tr><td>T3 Unknown country, plain End</td><td><code>Country: Atlantis</code></td><td>200, total 0 with Message</td><td>MPL Completed</td></tr>
+        <tr><td>T4 Unknown country, Error End</td><td><code>Country: Atlantis</code></td><td>500</td><td>MPL Failed</td></tr>
+        <tr><td>T5 Unknown country, Escalation End</td><td><code>Country: Atlantis</code></td><td>Error status</td><td>MPL Escalated</td></tr>
+        <tr><td>T6 Injection attempt (negative)</td><td><code>Country: X' or 1 eq 1</code></td><td>Error from InitPaging, no OData call</td><td>MPL Failed at InitPaging</td></tr>
+        <tr><td>T7 Iteration cap (negative)</td><td>Set Max. Number of Iterations to 2, no header</td><td>Loop stops after 2 pages; either an error or a result with total 10 (release dependent)</td><td>Record your tenant's behaviour in the team wiki</td></tr>
+        <tr><td>T8 Broken condition (negative)</td><td>Condition <code>${property.hasMore} = 'TRUE'</code></td><td>Only one page (condition never true)</td><td>Values are case sensitive</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h3>Problem 1: Loop runs only once</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>total 5, pages 1, although more data exists</td><td>Response, trace</td><td>Condition never true: wrong property name, case mismatch (<code>'TRUE'</code>), or the script sets a Boolean while the condition compares text</td><td>Check the property value in trace after the LIP; align the condition text exactly</td><td>Always store flags as the strings <code>true</code>/<code>false</code></td></tr></tbody></table>
+
+    <h3>Problem 2: Loop hits the cap, same page every time</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>20 iterations, duplicated customers, or an error about the iteration limit</td><td>MPL, response</td><td><code>skip</code> never increases (script did not set it, or the query uses a static value)</td><td>Check the resolved OData URL in trace; fix the property update</td><td>Log <code>skip</code> as a custom header per iteration during testing</td></tr></tbody></table>
+
+    <h3>Problem 3: Data from earlier pages is missing</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Only the last page is in the result</td><td>Response</td><td>The result was built from the body, which each iteration overwrites</td><td>Accumulate in a property (or process each page inside the loop)</td><td>Remember: after a loop, the body is the last iteration's body</td></tr></tbody></table>
+
+    <h3>Problem 4: Process Call has no target</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Model check or deployment complains that the call step has no local process assigned</td><td>Design editor, deployment status</td><td>LIP not selected, or the LIP was deleted or renamed</td><td>Select the step, Processing tab, choose the LIP again</td><td>Create LIPs before the call steps</td></tr></tbody></table>
+
+    <h3>Problem 5: Error does not reach the main exception subprocess</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>No alert mail although a LIP step failed; MPL Completed</td><td>MPL</td><td>The LIP's own exception subprocess ended with a plain End, so the error was treated as handled</td><td>End the local exception subprocess with Error End to propagate</td><td>Decide per LIP: handle locally or propagate</td></tr></tbody></table>
+
+    <h3>Problem 6: ProcessDirect callee does not see a value</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Value empty in the called iFlow</td><td>Trace of the consumer iFlow</td><td>Value was an exchange property; properties do not cross iFlow boundaries</td><td>Copy to a header before the ProcessDirect call</td><td>Use headers for interface contracts between iFlows</td></tr></tbody></table>
+
+    <h3>Problem 7: Groovy fails with an unknown XmlSlurper class</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Script compilation error mentioning XmlSlurper</td><td>MPL error details</td><td>On the newer Groovy runtime XmlSlurper lives in <code>groovy.xml</code> and is not auto-imported</td><td>Add <code>import groovy.xml.XmlSlurper</code></td><td>Know which script runtime version your iFlow uses (<a href="21-groovy-basics.html">Topic 21</a>)</td></tr></tbody></table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Local process or loop problem"] --> B{"Deployment or model error?"}
+  B -->|Yes| C["Check call step has a LIP selected"]
+  B -->|No| D{"Wrong number of iterations?"}
+  D -->|Too few| E["Check condition text and flag values"]
+  D -->|Too many| F["Check skip update and resolved URL"]
+  D -->|No| G{"Data missing?"}
+  G -->|Only last page| H["Accumulate in a property"]
+  G -->|In other iFlow| I["Use headers with ProcessDirect"]
+  G -->|No| J{"Error not alerted?"}
+  J -->|Yes| K["Use Error End in the local exception subprocess"]
+</pre>
+      <div class="diagram-caption">Figure 14.5: Troubleshooting decision tree for local processes and loops.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+
+    <h3>9.1 Breaking a large iFlow into fragments</h3>
+    <ol class="steps">
+      <li><strong>Find the seams</strong> Look for blocks with one clear job: validate, enrich, map, deliver, notify. Each becomes a LIP named with a verb (<code>Validate order</code>, <code>Enrich customer</code>).</li>
+      <li><strong>Define the contract</strong> For each LIP write down which properties and headers it reads and which it sets. Put this in the LIP description or the iFlow documentation.</li>
+      <li><strong>Keep the main process a table of contents</strong> Ideally the main process is Start, a few calls, Router, End. Anyone opening the iFlow understands the flow in 10 seconds.</li>
+      <li><strong>Decide where errors are handled</strong> Local handling for expected problems (empty page, optional enrichment failed), propagation (Error End) for everything that must fail the message.</li>
+      <li><strong>Promote to ProcessDirect only when shared</strong> If two or more iFlows need the logic, move it into its own iFlow behind ProcessDirect. Do not do it "just in case": every ProcessDirect hop is another artifact to deploy, transport and monitor.</li>
+    </ol>
+
+    <h3>9.2 Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Name LIPs with verbs and keep each under about 10 steps.</td><td>Call them "Local Integration Process 1, 2, 3".</td></tr>
+        <tr><td>Initialise every loop variable before the Looping Process Call.</td><td>Rely on a property that is first created inside the loop.</td></tr>
+        <tr><td>Set Max. Number of Iterations from real volumes with headroom.</td><td>Use the maximum allowed "to be safe": a broken condition then hammers the partner API.</td></tr>
+        <tr><td>Process each page inside the loop when volumes are large.</td><td>Accumulate 100,000 records in one property string.</td></tr>
+        <tr><td>Use a stable sort order for offset paging.</td><td>Page with <code>$skip</code> without <code>$orderby</code>.</td></tr>
+        <tr><td>Use Escalation End for known business conditions.</td><td>Use Error End for "no data today" and flood the support mailbox.</td></tr>
+        <tr><td>Use headers for ProcessDirect contracts.</td><td>Expect properties to cross into another iFlow.</td></tr>
+        <tr><td>Validate external input used in queries.</td><td>Paste a header straight into <code>$filter</code>.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>9.3 Naming and documentation conventions</h3>
+    <table>
+      <thead><tr><th>Object</th><th>Convention</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td>Local Integration Process</td><td>Verb + object, Title Case</td><td><code>Fetch one page</code>, <code>Validate result</code></td></tr>
+        <tr><td>Call step</td><td>"Call" or "Loop" + LIP name</td><td><code>Loop over pages</code>, <code>Call Validate result</code></td></tr>
+        <tr><td>Loop state properties</td><td>Short camelCase, documented in the iFlow description</td><td><code>skip</code>, <code>pageSize</code>, <code>hasMore</code>, <code>total</code></td></tr>
+        <tr><td>ProcessDirect address</td><td><code>/abc/&lt;area&gt;/&lt;service&gt;/v&lt;n&gt;</code></td><td><code>/abc/common/alert/v1</code></td></tr>
+        <tr><td>Shared iFlow</td><td><code>ABC_Common_&lt;Service&gt;</code></td><td><code>ABC_Common_Alert_Mail</code></td></tr>
+        <tr><td>Contract headers for ProcessDirect</td><td>Prefix per service</td><td><code>AlertSubject</code>, <code>AlertText</code></td></tr>
+      </tbody>
+    </table>
+
+    <h3>9.4 Performance and limits</h3>
+    <ul>
+      <li>A LIP call itself is cheap: same exchange, same thread. Splitting an iFlow into LIPs costs no measurable performance.</li>
+      <li>The accumulator pattern is O(n) in memory: fine for thousands of small records, wrong for hundreds of thousands. For big volumes, write each page out (SFTP, JMS, data store) inside the loop.</li>
+      <li>Offset paging (<code>$skip</code>) on a source that changes during the run can skip or duplicate records. If the source supports it, prefer server-driven paging (next links) or keyset paging (filter <code>CustomerID gt 'last ID'</code>).</li>
+      <li>Every iteration is a separate HTTP call; with 200 pages at 2 seconds each the run lasts almost 7 minutes. Check the sender's timeout for synchronous calls and the partner's rate limits.</li>
+      <li>Trace on a long loop produces a very large trace; enable it briefly with a small test filter.</li>
+    </ul>
+
+    <div class="callout warn"><span class="c-title">War story 1: the endless partner bill</span>A team set the loop condition on a JSON flag the partner renamed in a new API version. The flag became empty, a "not equal false" style condition stayed true, and the iFlow requested the same page up to the maximum iterations every 5 minutes for a weekend. The partner billed per API call. Fix: conditions that are true only on a positive signal (<code>= 'true'</code>), a realistic cap, and an alert when the cap is hit.</div>
+    <div class="callout warn"><span class="c-title">War story 2: the silent success</span>An enrichment LIP had its own exception subprocess with a plain End "to be robust". When the master-data API was down for a day, every order went out without customer data and every MPL was Completed. Nobody noticed until the warehouse complained. Fix: Error End for mandatory enrichment, plain End only for truly optional data, plus a custom header flag <code>EnrichmentSkipped</code> for visibility.</div>
+    <div class="callout warn"><span class="c-title">War story 3: the shared subflow that broke ten interfaces</span>A common mapping was moved into a ProcessDirect iFlow used by ten interfaces. A developer "improved" it for one interface and redeployed. Nine others broke instantly in production. Fix: version the address (<code>/abc/common/map/v1</code>, <code>/v2</code>), treat ProcessDirect iFlows like APIs with a contract, and regression-test all callers.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is a Local Integration Process?</summary><div class="answer"><p>A sub-process inside the same iFlow with its own Start and End events. It cannot be triggered by a sender; it runs only when a Process Call, Looping Process Call or Idempotent Process Call invokes it. It structures and reuses logic within one iFlow.</p></div></details>
+    <details class="qa"><summary>Q2. Does a Process Call copy the message?</summary><div class="answer"><p>No. The same exchange is used: body, headers and properties go in and all changes come back to the caller.</p></div></details>
+    <details class="qa"><summary>Q3. What two settings make a Looping Process Call?</summary><div class="answer"><p>Condition Expression (loop while true; XPath or Camel Simple) and Max. Number of Iterations (safety cap), plus the selected Local Integration Process.</p></div></details>
+    <details class="qa"><summary>Q4. Difference between Error End and Escalation End?</summary><div class="answer"><p>Error End ends with status Failed and propagates an error. Escalation End ends with status Escalated, meant for known business conditions that need attention but are not technical failures.</p></div></details>
+    <details class="qa"><summary>Q5. What is an Idempotent Process Call for?</summary><div class="answer"><p>Running a local process only once per business message ID, for example to avoid posting the same document twice on a retry. Duplicates are skipped or flagged with the header <code>CamelDuplicateMessage</code>.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. An API returns 100 records per call and you need all 2,350. Design?</summary><div class="answer"><p>Init properties (skip 0, pageSize 100, hasMore true), Looping Process Call with condition <code>${property.hasMore} = 'true'</code> and a cap of about 50, LIP with Request Reply using <code>$top</code>, <code>$skip</code> and a stable <code>$orderby</code>, then process or accumulate the page and update skip and hasMore. 24 calls expected.</p></div></details>
+    <details class="qa"><summary>Q7. Three iFlows need the same alert logic. LIP or ProcessDirect?</summary><div class="answer"><p>ProcessDirect: one alert iFlow with a ProcessDirect sender, called by the three iFlows. Pass data as headers. A LIP would have to be copied into each iFlow.</p></div></details>
+    <details class="qa"><summary>Q8. An optional enrichment call may fail; the order must still be delivered. How?</summary><div class="answer"><p>Put the enrichment in a LIP with its own exception subprocess that sets a flag header and ends with a plain End. The main process continues and can route on the flag.</p></div></details>
+    <details class="qa"><summary>Q9. "No data found" should not trigger the technical alert but be visible. How?</summary><div class="answer"><p>Detect it (Router or script) and end with an Escalation End; operations filter on status Escalated, and the technical alert is attached only to Failed.</p></div></details>
+    <details class="qa"><summary>Q10. A nightly job may be rerun after a partial failure. How do you avoid duplicate files?</summary><div class="answer"><p>Write each page inside an Idempotent Process Call keyed by a business key (run date plus page offset or document IDs). On rerun, pages already written are skipped.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. The loop always reaches the cap and returns duplicated data. First check?</summary><div class="answer"><p>Whether the offset property is updated and actually resolved in the outgoing URL (trace). Then whether the condition can become false.</p></div></details>
+    <details class="qa"><summary>Q12. After the loop only the last page is present. Why?</summary><div class="answer"><p>Each iteration overwrites the body. Collect data in a property or process each page inside the loop.</p></div></details>
+    <details class="qa"><summary>Q13. A LIP step failed but the message is Completed and no alert came. Why?</summary><div class="answer"><p>The LIP's exception subprocess ended with a plain End, so the error was handled locally. Use Error End to propagate.</p></div></details>
+
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. How do you structure a 60-step iFlow?</summary><div class="answer"><p>Main process as a table of contents calling verb-named LIPs (validate, enrich, map, deliver), each with a documented property/header contract and a deliberate error strategy; shared cross-iFlow logic behind versioned ProcessDirect addresses; code in script collections.</p></div></details>
+    <details class="qa"><summary>Q15. When is a Looping Process Call the wrong tool?</summary><div class="answer"><p>When the data is already in one message (use a Splitter), when the number of items is huge and must survive restarts (use JMS or event-driven processing), or when the adapter offers built-in paging that does the job.</p></div></details>
+
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw a nightly job reading paged S/4HANA orders, writing one SFTP file per page, rerunnable, with business and technical alerting.</summary><div class="answer"><p>Timer Start, init properties, Looping Process Call (condition hasMore, cap 50) over LIP "Read and ship page": Request Reply OData through Cloud Connector, mapping, Idempotent Process Call around the SFTP write keyed by run date and offset, Groovy updating skip and hasMore. Then Process Call "Check day result": total 0 leads to Escalation End. Main exception subprocess: headers for alert, Send via ProcessDirect to the common alert iFlow, Error End.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">O-L-I: Once, Loop, If-new</div>
+      <p><strong>Memory trick:</strong> Process Call runs <strong>Once</strong>, Looping Process Call runs in a <strong>Loop</strong>, Idempotent Process Call runs only <strong>If new</strong>.</p>
+      <p><strong>One-line trick:</strong> A local process is a function that edits the same plate; ProcessDirect is a phone call to another kitchen (properties stay behind).</p>
+      <p><strong>Real-life analogy:</strong> a bank teller counting a stack of notes in bundles of 100 (loop), stopping when the stack is empty (condition), and calling the supervisor if more than 50 bundles appear (cap). A missing signature is an escalation; a broken counting machine is an error.</p>
+      <div class="flow-line"><span>Init</span><i>→</i><span>Loop call</span><i>→</i><span>Fetch page</span><i>→</i><span>Update flag</span><i>→</i><span>Validate</span><i>→</i><span>Reply</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Item</th><th>Remember</th></tr></thead>
+      <tbody>
+        <tr><td>Local Integration Process</td><td>Start and End, no sender, same exchange</td></tr>
+        <tr><td>Looping Process Call</td><td>Condition Expression plus Max. Number of Iterations</td></tr>
+        <tr><td>Body after loop</td><td>Last iteration only</td></tr>
+        <tr><td>Idempotent Process Call</td><td>Message ID, skip duplicates, <code>CamelDuplicateMessage</code></td></tr>
+        <tr><td>Error End</td><td>Failed, propagates</td></tr>
+        <tr><td>Escalation End</td><td>Escalated, business condition</td></tr>
+        <tr><td>ProcessDirect</td><td>Other iFlow, same tenant, headers yes, properties no</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Process Call, Local Processes &amp; Looping: 3-minute revision</span><span>Topic 14</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Local Integration Processes are named sub-flows inside one iFlow, run by Process Call (once), Looping Process Call (while condition) or Idempotent Process Call (once per ID).</td></tr>
+          <tr><td>Why it exists</td><td>Readability, reuse within an iFlow, loops over paged data, local error handling.</td></tr>
+          <tr><td>Key settings</td><td>Local Integration Process selection; Condition Expression; Max. Number of Iterations; Message ID and Skip Process Call for Duplicates; Transaction Handling.</td></tr>
+          <tr><td>Expressions to remember</td><td><code>${property.hasMore} = 'true'</code>, <code>$top=${property.pageSize}&amp;$skip=${property.skip}</code>, <code>${exception.message}</code>.</td></tr>
+          <tr><td>Typical errors</td><td>Loop runs once (condition text), loop hits cap (skip not updated), only last page (body overwritten), swallowed errors (plain End), properties lost over ProcessDirect.</td></tr>
+          <tr><td>Performance tip</td><td>LIP calls are free; accumulation is not. Process pages inside the loop for large volumes.</td></tr>
+          <tr><td>Security tip</td><td>Validate any external value before putting it into <code>$filter</code> or a URL.</td></tr>
+          <tr><td>Interview one-liner</td><td>"Same exchange in and out; Error End fails, Escalation End escalates, plain End swallows."</td></tr>
+          <tr><td>Memory trick</td><td>O-L-I: Once, Loop, If-new.</td></tr>
+          <tr><td>Senior tip</td><td>Main process as a table of contents; promote to ProcessDirect only when two iFlows really share the logic, and version the address.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>Q1. A header set inside a LIP: is it visible after the Process Call?</summary><div class="answer"><p>Yes. The LIP works on the same exchange.</p></div></details>
+    <details class="qa"><summary>Q2. Which body do you have after a Looping Process Call?</summary><div class="answer"><p>The body produced by the last iteration.</p></div></details>
+    <details class="qa"><summary>Q3. Why add <code>$orderby</code> when paging with <code>$skip</code>?</summary><div class="answer"><p>Without a stable order, the server may return records in a different order per call, causing gaps or duplicates.</p></div></details>
+    <details class="qa"><summary>Q4. Your local exception subprocess ends with End. What does the caller see?</summary><div class="answer"><p>The error is treated as handled; the caller continues after the call step with whatever body the subprocess left.</p></div></details>
+    <details class="qa"><summary>Q5. Name one reason to choose ProcessDirect over a LIP.</summary><div class="answer"><p>The logic is needed by several iFlows (shared service), so it should be maintained and deployed once.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Mini-project "Products in stock, page by page"</span>
+      <p><strong>Goal:</strong> build <code>ABC_Northwind_to_ABC_ProductList</code> that returns all Northwind products of one category with stock, read 10 per page.</p>
+      <p><strong>Input:</strong> HTTPS call with header <code>CategoryID</code> (default 1). No body. Northwind entity set <code>Products</code>, fields <code>ProductID</code>, <code>ProductName</code>, <code>UnitsInStock</code>, <code>CategoryID</code>.</p>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>InitPaging validates <code>CategoryID</code> is 1 to 2 digits.</li>
+        <li>Looping Process Call over LIP <code>Fetch product page</code> with <code>$filter=CategoryID eq ${property.categoryId} and UnitsInStock gt 0</code>, <code>$orderby=ProductID</code>, <code>$top=10</code>, <code>$skip</code>.</li>
+        <li>LIP <code>Validate products</code> with an exception subprocess: zero products ends with Escalation End.</li>
+        <li>Main exception subprocess with Error End for technical errors.</li>
+        <li>Output: <code>&lt;ProductList category="1" total="..." pages="..."&gt;&lt;Product&gt;&lt;ProductID/&gt;&lt;ProductName/&gt;&lt;Stock/&gt;&lt;/Product&gt;...&lt;/ProductList&gt;</code></li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> category 1 returns every in-stock product exactly once (compare with the browser URL <code>https://services.odata.org/V2/Northwind/Northwind.svc/Products?$filter=CategoryID eq 1 and UnitsInStock gt 0</code>); category 99 gives status Escalated; <code>CategoryID: abc</code> fails in InitPaging.</p>
+      <p><strong>Stretch goal:</strong> replace offset paging with keyset paging (<code>ProductID gt ${property.lastId}</code>) and explain in two sentences why it is more robust.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <p>Copy the lab iFlow. InitPaging: read header <code>CategoryID</code> (default "1"), check <code>==~ /\d{1,2}/</code>, set <code>categoryId</code>, <code>pageSize</code> "10", <code>skip</code> "0", <code>total</code> "0", <code>iteration</code> "0", <code>acc</code> "", <code>hasMore</code> "true". OData Resource Path <code>Products</code>, Query Options <code>$select=ProductID,ProductName,UnitsInStock&amp;$filter=CategoryID eq ${property.categoryId} and UnitsInStock gt 0&amp;$orderby=ProductID&amp;$top=${property.pageSize}&amp;$skip=${property.skip}</code>. AccumulatePage: find nodes named <code>Product</code>, append <code>&lt;Product&gt;&lt;ProductID&gt;..&lt;/ProductID&gt;&lt;ProductName&gt;..&lt;/ProductName&gt;&lt;Stock&gt;UnitsInStock&lt;/Stock&gt;&lt;/Product&gt;</code>. Build result with <code>ProductList</code>. Validate products: Groovy throws if total is 0; its exception subprocess ends with Escalation End. Keyset stretch: keep <code>lastId</code> from the last row, filter <code>ProductID gt lastId</code>, no <code>$skip</code>; robust because inserts or deletes during the run do not shift the window.</p>
+        <div class="code"><div class="code-head"><span>XML · expected output shape (values from the public data)</span></div><pre><code>&lt;ProductList category="1" total="..." pages="..."&gt;
+  &lt;Product&gt;&lt;ProductID&gt;1&lt;/ProductID&gt;&lt;ProductName&gt;Chai&lt;/ProductName&gt;&lt;Stock&gt;39&lt;/Stock&gt;&lt;/Product&gt;
+  &lt;Product&gt;&lt;ProductID&gt;2&lt;/ProductID&gt;&lt;ProductName&gt;Chang&lt;/ProductName&gt;&lt;Stock&gt;17&lt;/Stock&gt;&lt;/Product&gt;
+  ...
+&lt;/ProductList&gt;</code></pre></div>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

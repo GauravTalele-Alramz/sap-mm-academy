@@ -1,0 +1,1203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dynamic Mapping &amp; XSLT Basics · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="19-dynamic-mapping-xslt-basics.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 19 · Phase 2 · Production Readiness</div>
+    <h1>Dynamic Mapping &amp; XSLT Basics</h1>
+    <p>Choose which mapping runs at runtime from a header (per partner or per country), configure the XSLT Mapping step, and write your first real XSLT: templates, match, apply-templates, value-of, for-each, copy-of, the identity transform, attributes and namespaces, all tested locally with the open-source Saxon-HE processor before you deploy.</p>
+    <div class="hero-chips"><span>XSLT Mapping step</span><span>Mapping Source: Header</span><span>xsl:template match</span><span>xsl:apply-templates</span><span>Identity transform</span><span>XPath 2.0 / 3.0</span><span>exclude-result-prefixes</span><span>Saxon-HE</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>This topic joins two ideas that belong together in real projects.</p>
+    <ol>
+      <li><strong>Dynamic mapping</strong>: instead of hard-wiring one mapping into a Mapping step, the step reads the <em>name of the mapping to run</em> from a message header at runtime. One iFlow can then serve India and Germany, or ten trading partners, each with its own mapping file, without one Router branch per partner.</li>
+      <li><strong>XSLT</strong> (Extensible Stylesheet Language Transformations): a W3C standard language that transforms one XML document into another XML, text (CSV, fixed length) or JSON document. In CPI it runs in the <strong>XSLT Mapping</strong> step. It is the code-based sibling of the graphical Message Mapping you learned in <a href="16-message-mapping-basics.html">Topic 16</a>.</li>
+    </ol>
+    <p>Why does dynamic mapping exist? Because partner-specific formats multiply. ABC Manufacturing sends the same sales order to an Indian warehouse (wants <code>DD-MM-YYYY</code> dates and GST flags) and to a German 3PL (wants German element names in its own namespace and <code>DD.MM.YYYY</code> dates). Without dynamic mapping you build one Router route plus one mapping step per country. With it, a single step picks <code>ABC_Order_IN.xsl</code> or <code>ABC_Order_DE.xsl</code> by looking at a header that you computed from the payload.</p>
+    <p>Why XSLT when Message Mapping exists? XSLT is plain text (diff-friendly in Git), testable on your laptop with free tools, very strong at restructuring (grouping, sorting, copying whole subtrees, removing one element and keeping the rest) and portable: the same stylesheet runs in SAP PI/PO, CPI, Apache Camel, Java, .NET or a browser. Message Mapping is better when business analysts must maintain the logic visually, or when you need value mapping lookups and the graphical test tool.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Think of a translator's office. The <strong>XSLT stylesheet</strong> is a set of instruction cards: "when you see an Order, write an Auftrag; when you see an Item, write a Position". The <strong>XSLT processor</strong> (Saxon) is the translator who walks through the original letter and follows the cards. <strong>Dynamic mapping</strong> is the receptionist who reads the country on the envelope and hands the letter to the German or the Indian translator. The receptionist does not translate anything; she only chooses.</div>
+
+    <h3>Where it sits</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["HTTPS sender: order XML"] --> B["Content Modifier: read Country into property"]
+  B --> C{"Router: country known?"}
+  C -- "IN or DE" --> D["Content Modifier: header ABC_MappingPath"]
+  D --> E["XSLT Mapping: source Header"]
+  E --> F["Reply: warehouse format"]
+  C -- "other" --> G["Error reply HTTP 400"]
+  E -. "reads header value" .-> H[("iFlow resources: ABC_Order_IN.xsl and ABC_Order_DE.xsl")]
+</pre>
+      <div class="diagram-caption">Figure: The lab flow. A header holds the path of the stylesheet; the XSLT step loads that stylesheet at runtime from the iFlow resources.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Stylesheet</td><td>An XSLT program, a file usually ending in <code>.xsl</code> or <code>.xslt</code>. Root element <code>xsl:stylesheet</code> (or the synonym <code>xsl:transform</code>).</td></tr>
+        <tr><td>XSLT processor</td><td>The engine that executes the stylesheet. CPI uses Saxon. Saxon-HE (Home Edition) is the free, open-source edition you install locally.</td></tr>
+        <tr><td>Source tree / result tree</td><td>The input XML parsed into a tree of nodes, and the output being built.</td></tr>
+        <tr><td>Node</td><td>One item in the tree: document node (the invisible root above the root element), element, attribute, text, comment, processing instruction, namespace.</td></tr>
+        <tr><td>Template rule</td><td><code>xsl:template match="..."</code>: "when the processor visits a node that matches this pattern, produce this output".</td></tr>
+        <tr><td>Match pattern</td><td>The XPath-like pattern in <code>match</code>, for example <code>Order</code>, <code>Item[Plant='1000']</code>, <code>/</code>.</td></tr>
+        <tr><td>Context node</td><td>The node the processor is currently "standing on". Relative XPaths such as <code>OrderID</code> are evaluated from here.</td></tr>
+        <tr><td>apply-templates</td><td>Instruction that says "now visit these child nodes and apply whichever templates match them".</td></tr>
+        <tr><td>Built-in template rules</td><td>Default rules used when no template matches: for elements they process children, for text nodes they output the text. They cause the classic "all text glued together" output.</td></tr>
+        <tr><td>Literal result element</td><td>Any non-<code>xsl:</code> element written in a template, for example <code>&lt;PONumber&gt;</code>. It is copied to the output.</td></tr>
+        <tr><td>Attribute value template (AVT)</td><td>Curly braces inside an output attribute: <code>id="{OrderID}"</code> evaluates the XPath.</td></tr>
+        <tr><td>Identity transform</td><td>A stylesheet that copies everything unchanged, plus a few templates that override specific nodes. The best pattern for "change only this little thing".</td></tr>
+        <tr><td>Namespace</td><td>A URI that qualifies element names. <code>de:Auftrag</code> with <code>xmlns:de="http://abc-manufacturing.example.com/3pl/de"</code>. XPath must use a prefix bound to the same URI.</td></tr>
+        <tr><td>exclude-result-prefixes</td><td>Stylesheet attribute that stops namespace declarations used only inside the stylesheet (for example <code>xs</code>) from leaking into the output.</td></tr>
+        <tr><td>XPath 1.0 / 2.0 / 3.0 / 3.1</td><td>Versions of the query language. XSLT 1.0 uses XPath 1.0, XSLT 2.0 uses XPath 2.0, XSLT 3.0 uses XPath 3.0/3.1 (maps, arrays, the <code>!</code> and <code>||</code> operators).</td></tr>
+        <tr><td>xsl:param</td><td>A named input to the stylesheet. In CPI, headers and exchange properties are offered to the stylesheet as parameters with the same name.</td></tr>
+        <tr><td>Mapping Source</td><td>Setting on the CPI mapping step: take the stylesheet from the iFlow (static) or from a header (dynamic). Label may differ by release.</td></tr>
+        <tr><td>Resource</td><td>A file stored inside the iFlow (in the <code>mapping</code>, <code>script</code>, <code>xsd</code> folders of the iFlow bundle). You see them on the iFlow's <strong>References</strong> tab.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC Manufacturing's partner portal posts every sales order to CPI. Orders for <strong>India</strong> go to the Pune warehouse which wants a simple English XML with GST flag and <code>DD-MM-YYYY</code> dates. Orders for <strong>Germany</strong> go to a German 3PL that insists on German element names in the namespace <code>http://abc-manufacturing.example.com/3pl/de</code> and <code>DD.MM.YYYY</code> dates. More countries (US, NZ) are planned. The team builds one iFlow, <code>ABC_Partner_to_CPI_OrderByCountry</code>, that picks the stylesheet by country.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Package</div><div class="v">ABC_Order_Integration</div></div>
+      <div class="data-card"><div class="k">iFlow</div><div class="v">ABC_Partner_to_CPI_OrderByCountry</div></div>
+      <div class="data-card"><div class="k">Address</div><div class="v">/abc/order/bycountry</div></div>
+      <div class="data-card"><div class="k">Header with mapping</div><div class="v">ABC_MappingPath</div></div>
+      <div class="data-card"><div class="k">Stylesheet IN</div><div class="v">ABC_Order_IN.xsl</div></div>
+      <div class="data-card"><div class="k">Stylesheet DE</div><div class="v">ABC_Order_DE.xsl</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Tenant to build and run the dynamic mapping lab</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite via booster (<a href="05-integration-suite-setup.html">Topic 5</a>)</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Same lab on a project tenant</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Check entitlements</td></tr>
+        <tr><td>Saxon-HE</td><td>Run every stylesheet on your laptop before uploading; same family of processor as CPI</td><td><a href="https://www.saxonica.com/download/java.xml" target="_blank" rel="noopener">saxonica.com/download/java.xml</a></td><td>Open source (MPL 2.0)</td><td>Itself open source; <a href="https://gitlab.gnome.org/GNOME/libxml2" target="_blank" rel="noopener">xsltproc/libxml2</a> supports XSLT 1.0 only</td><td>Download the Java zip (SaxonHE12-x). Needs a Java runtime</td></tr>
+        <tr><td>Java runtime (JDK 11 or later)</td><td>Saxon-HE is a Java program</td><td><a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td><td>Open source</td><td>Itself open source (also any OpenJDK build)</td><td>Check with <code>java -version</code></td></tr>
+        <tr><td>Code editor</td><td>Write XSLT with syntax help and tag completion</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a> (fully open-source build)</td><td>Install an XML extension from the Open VSX registry, for example "XML" by Red Hat</td></tr>
+        <tr><td>xmllint (libxml2)</td><td>Quick well-formedness check and XPath 1.0 queries</td><td><a href="https://gitlab.gnome.org/GNOME/libxml2" target="_blank" rel="noopener">libxml2</a></td><td>Open source</td><td>Itself open source</td><td>Preinstalled on most Linux/macOS systems</td></tr>
+        <tr><td>Postman</td><td>Post IN and DE orders to the iFlow</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a> (open source)</td><td>Reuse the Topic 7 environment</td></tr>
+        <tr><td>curl</td><td>Every HTTP call on this page</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td>Use <code>curl.exe</code> in Windows PowerShell</td></tr>
+        <tr><td>Git</td><td>Version your stylesheets next to the iFlow</td><td><a href="https://git-scm.com" target="_blank" rel="noopener">git-scm.com</a></td><td>Open source</td><td>Itself open source</td><td>One folder per package: <code>mapping/</code>, <code>test/</code></td></tr>
+        <tr><td>SAP Help Portal</td><td>Reference for the XSLT Mapping step and dynamic mapping</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "XSLT Mapping" and "dynamic mapping"</td></tr>
+        <tr><td>W3C specifications</td><td>The authoritative XSLT 3.0 and XPath function reference</td><td><a href="https://www.w3.org/TR/xslt-30/" target="_blank" rel="noopener">XSLT 3.0</a>, <a href="https://www.w3.org/TR/xpath-functions-31/" target="_blank" rel="noopener">XPath functions 3.1</a></td><td>Free</td><td>None needed</td><td>Bookmark the functions page</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Create the iFlow, upload stylesheets, deploy</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Names may differ in setups created by the Integration Suite booster</td></tr>
+        <tr><td>View trace payloads before and after the XSLT step</td><td><code>PI_Business_Expert</code> or <code>PI_Administrator</code></td><td>Trace log level, <a href="08-monitoring-debugging.html">Topic 8</a></td></tr>
+        <tr><td>Call the endpoint</td><td>Service key of a Process Integration Runtime instance (plan <code>integration-flow</code>) with role <code>ESBMessaging.send</code></td><td>Reuse <code>abc-iflow-client</code> from <a href="07-first-iflow.html">Topic 7</a></td></tr>
+      </tbody>
+    </table>
+    <p>Everything in this topic works in the BTP trial. The XSLT Mapping step and dynamic selection by header need no extra capability.</p>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="03-data-formats-xml-json-csv.html">Topic 3</a>: XML, namespaces, XPath basics.</li>
+      <li><a href="07-first-iflow.html">Topic 7</a>: create, deploy and call an HTTPS iFlow (OAuth token with curl).</li>
+      <li><a href="09-content-modifier.html">Topic 9</a>: headers and properties from XPath and Expression.</li>
+      <li><a href="11-router-filter.html">Topic 11</a>: Router with non-XML conditions and the default route.</li>
+      <li><a href="16-message-mapping-basics.html">Topic 16</a>: Mapping step and resources, useful for comparison.</li>
+    </ul>
+
+    <h3>4. Sample files you will use</h3>
+    <table>
+      <thead><tr><th>File</th><th>Purpose</th><th>Shown in</th></tr></thead>
+      <tbody>
+        <tr><td><code>test/order_IN.xml</code></td><td>Order 4500000101 for India, three items</td><td>Chapter 4, step 1</td></tr>
+        <tr><td><code>test/order_DE.xml</code></td><td>Order 4500000102 for Germany, two items</td><td>Chapter 4, step 1</td></tr>
+        <tr><td><code>mapping/ABC_Order_IN.xsl</code></td><td>India warehouse format</td><td>Chapter 4</td></tr>
+        <tr><td><code>mapping/ABC_Order_DE.xsl</code></td><td>German 3PL format with namespace</td><td>Chapter 4</td></tr>
+        <tr><td><code>mapping/ABC_Fundamentals.xsl</code></td><td>One stylesheet showing every basic instruction</td><td>Chapter 5</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5. Local setup: Saxon-HE in five minutes</h3>
+    <ol class="steps">
+      <li><strong>Check Java</strong> Open a terminal and run <code>java -version</code>. If the command is missing, install SapMachine (JDK 17 or 21 LTS) and open a new terminal.</li>
+      <li><strong>Download Saxon-HE</strong> On <a href="https://www.saxonica.com/download/java.xml" target="_blank" rel="noopener">saxonica.com/download/java.xml</a> take the latest SaxonHE 12 Java package (a zip). Unzip it to <code>C:\tools\saxon</code> (Windows) or <code>~/tools/saxon</code>. You get <code>saxon-he-12.x.jar</code> and a <code>lib</code> folder with the xmlresolver jars Saxon 12 needs.</li>
+      <li><strong>Create a project folder</strong> <code>C:\work\abc-xslt</code> with subfolders <code>mapping</code> and <code>test</code>. Run <code>git init</code> inside it.</li>
+      <li><strong>Run a smoke test</strong> Use the command below. Seeing <code>SaxonJ-HE 12.x from Saxonica</code> means it works.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash / PowerShell · Saxon-HE smoke test</span></div><pre><code># Windows (classpath separator ;)
+java -cp "C:\tools\saxon\saxon-he-12.5.jar;C:\tools\saxon\lib\*" net.sf.saxon.Transform -t
+
+# Linux / macOS (classpath separator :)
+java -cp "$HOME/tools/saxon/saxon-he-12.5.jar:$HOME/tools/saxon/lib/*" net.sf.saxon.Transform -t
+
+# Expected first line (version number follows your download):
+# SaxonJ-HE 12.5 from Saxonica</code></pre></div>
+    <div class="callout tip"><span class="c-title">Alternative download</span>Saxon-HE is also published on Maven Central as <code>net.sf.saxon:Saxon-HE</code>. If you use Maven, <code>mvn dependency:get -Dartifact=net.sf.saxon:Saxon-HE:12.5</code> downloads the jar and its xmlresolver dependency to your local repository. File names in the commands follow the version you actually download.</div>
+
+    <h3>6. Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Tenant with Integration Suite and developer role</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Service key and working token call from Topic 7</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Java and Saxon-HE installed, smoke test passes</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>VSCodium or VS Code with an XML extension</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Bruno or Postman collection</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Git repository for stylesheets</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 What happens at runtime</h3>
+    <ol>
+      <li><strong>Resolve the stylesheet.</strong> With a static source the step uses the resource you selected at design time. With <strong>Header</strong> as source the step reads the header you named, takes its value as the stylesheet reference and looks it up among the iFlow resources at runtime.</li>
+      <li><strong>Compile.</strong> The processor parses and compiles the stylesheet. Syntax errors (unknown prefix, bad XPath) surface here, before any data is touched. Compiled stylesheets are typically cached, so the cost is paid mainly on first use.</li>
+      <li><strong>Build the source tree.</strong> The message body is parsed into an in-memory tree. This is the important memory fact: classic XSLT needs the <em>whole</em> document in memory (a tree is several times bigger than the file). Large files belong behind a splitter (<a href="12-splitters.html">Topic 12</a>).</li>
+      <li><strong>Pass parameters.</strong> Message headers and exchange properties are made available to the stylesheet as <code>xsl:param</code> values with the same names. A param you declare but that does not exist keeps its default.</li>
+      <li><strong>Transform.</strong> Starting at the document node, templates fire and build the result tree.</li>
+      <li><strong>Serialize.</strong> The result is written using <code>xsl:output</code> (method xml, text, json) and becomes the new body. Headers and properties are untouched unless you set them explicitly (<a href="20-xslt-advanced.html">Topic 20</a>).</li>
+    </ol>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Message arrives at XSLT step"] --> B{"Mapping Source"}
+  B -- "Integration Flow" --> C["Use selected resource"]
+  B -- "Header" --> D["Read header value"]
+  D --> E{"Resource found?"}
+  E -- "no" --> X["Step fails, MPL Failed"]
+  E -- "yes" --> C
+  C --> F["Compile stylesheet, cached"]
+  F --> G["Parse body into tree in memory"]
+  G --> H["Headers and properties offered as xsl:param"]
+  H --> I["Apply templates from document node"]
+  I --> J["Serialize per xsl:output"]
+  J --> K["New body, headers unchanged"]
+</pre>
+      <div class="diagram-caption">Figure: Inside the XSLT Mapping step.</div>
+    </div>
+
+    <h3>3.2 XSLT Mapping step: configuration reference</h3>
+    <p>Add it from the palette under <span class="path">Mapping → XSLT Mapping</span>. Labels below are those of recent Cloud Foundry tenants; label may differ by release; check SAP Help.</p>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Label on the canvas and in the MPL step list</td><td><code>XSLT by country</code></td><td>Name it after the business purpose; the MPL shows this text</td></tr>
+        <tr><td>Processing</td><td><strong>Mapping Source</strong></td><td>Integration Flow, Header (newer releases may offer more, such as a global resource)</td><td>Static stylesheet from the iFlow, or dynamic stylesheet named in a header</td><td><code>Header</code></td><td>The fields below change with this choice</td></tr>
+        <tr><td>Processing</td><td><strong>Resource</strong> (source Integration Flow)</td><td>An <code>.xsl</code>/<code>.xslt</code> file in the iFlow</td><td>Selects, uploads or creates the stylesheet</td><td><code>ABC_Order_IN.xsl</code></td><td>Clicking the file name opens the built-in editor; editing there changes the iFlow resource</td></tr>
+        <tr><td>Processing</td><td><strong>Header Name</strong> (source Header)</td><td>Name of a message header</td><td>The header whose value identifies the stylesheet to run</td><td><code>ABC_MappingPath</code></td><td>Must be a <em>header</em>. If your value is in a property, copy it into a header with a Content Modifier first</td></tr>
+        <tr><td>Processing</td><td><strong>Output Format</strong></td><td>Bytes, String</td><td>Java type of the new body</td><td><code>Bytes</code></td><td>Bytes is the safe default; String keeps a Java string in memory (useful when a following script reads it as a string, but costs memory for big outputs)</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Format of the header value</span>The value must identify a stylesheet that is stored as a resource of the same iFlow (for example <code>mapping/ABC_Order_IN.xsl</code>, the folder and file name inside the iFlow bundle). The exact expected notation (with or without folder, with or without extension) has varied between releases and step versions. Before building the logic, test once with a Content Modifier that sets a <strong>Constant</strong> value, check SAP Help for your release, and only then switch to the computed value.</div>
+
+    <h3>3.3 Message Mapping step with dynamic source</h3>
+    <p>The graphical <strong>Message Mapping</strong> step can also be made dynamic in the same way: its <strong>Mapping Source</strong> can be set to read the mapping reference from a header (label may differ by release; check SAP Help). The rules are identical: the mapping must exist in the iFlow (or where your release allows referencing it), and the header must be set before the step. Use it when the partner-specific logic is maintained graphically; use XSLT when it is code.</p>
+    <table>
+      <thead><tr><th>Aspect</th><th>Dynamic XSLT</th><th>Dynamic Message Mapping</th></tr></thead>
+      <tbody>
+        <tr><td>Artifact selected</td><td><code>.xsl</code> stylesheet</td><td><code>.mmap</code> message mapping</td></tr>
+        <tr><td>Local testing</td><td>Saxon-HE on your laptop</td><td>Simulate in the mapping editor only</td></tr>
+        <tr><td>Parameters</td><td>Headers and properties as <code>xsl:param</code></td><td>Headers and properties via mapping functions (Topic 17)</td></tr>
+        <tr><td>Best for</td><td>Developers, restructuring, Git diffs</td><td>Analysts, field-to-field mappings, value mapping lookups</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 The XSLT building blocks you meet in this topic</h3>
+    <table>
+      <thead><tr><th>Instruction</th><th>Purpose</th><th>Key attributes</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>xsl:stylesheet</code></td><td>Root of the file</td><td><code>version</code>, <code>xmlns:xsl</code>, <code>exclude-result-prefixes</code>, <code>xpath-default-namespace</code> (2.0+)</td><td><code>version="3.0"</code></td><td>The XSL namespace URI must be exactly <code>http://www.w3.org/1999/XSL/Transform</code></td></tr>
+        <tr><td><code>xsl:output</code></td><td>How the result is serialized</td><td><code>method</code> (xml, text, html, json), <code>indent</code>, <code>encoding</code>, <code>omit-xml-declaration</code></td><td><code>method="xml" indent="yes"</code></td><td>Indentation adds whitespace; switch it off for partners that compare bytes</td></tr>
+        <tr><td><code>xsl:template</code></td><td>A rule (with <code>match</code>) or a callable block (with <code>name</code>)</td><td><code>match</code>, <code>name</code>, <code>mode</code>, <code>priority</code></td><td><code>match="Order"</code></td><td>Two templates matching the same node with equal priority is an error or "last one wins" depending on settings: avoid it</td></tr>
+        <tr><td><code>xsl:apply-templates</code></td><td>Process selected nodes with matching templates</td><td><code>select</code>, <code>mode</code></td><td><code>select="Item"</code></td><td>Without <code>select</code> it processes all children, including whitespace text</td></tr>
+        <tr><td><code>xsl:value-of</code></td><td>Write the string value of an expression</td><td><code>select</code>, <code>separator</code> (2.0+)</td><td><code>select="OrderID"</code></td><td>For an element it outputs only text, never tags</td></tr>
+        <tr><td><code>xsl:for-each</code></td><td>Loop over a node sequence inline</td><td><code>select</code></td><td><code>select="Item"</code></td><td>Inside the loop the context node changes; use <code>../Currency</code> to reach the parent</td></tr>
+        <tr><td><code>xsl:copy-of</code></td><td>Deep copy nodes (tags, attributes, children)</td><td><code>select</code></td><td><code>select="Item"</code></td><td>Copies namespaces of the source too</td></tr>
+        <tr><td><code>xsl:copy</code></td><td>Shallow copy the current node (tag only)</td><td>none essential</td><td>used in the identity transform</td><td>Children and attributes must be added with apply-templates</td></tr>
+        <tr><td><code>xsl:attribute</code></td><td>Create an attribute on the element being built</td><td><code>name</code>, <code>select</code> (2.0+)</td><td><code>name="ref"</code></td><td>Must come before any child element or text of that element</td></tr>
+        <tr><td><code>xsl:element</code></td><td>Create an element with a computed name</td><td><code>name</code>, <code>namespace</code></td><td><code>name="{local-name()}"</code></td><td>Prefer literal result elements when the name is fixed</td></tr>
+        <tr><td><code>xsl:param</code> / <code>xsl:variable</code></td><td>Inputs and immutable values</td><td><code>name</code>, <code>select</code>, <code>as</code></td><td><code>&lt;xsl:param name="ABC_MappingPath"/&gt;</code></td><td>Variables cannot be reassigned. More in Topic 20</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout s4"><span class="c-title">Release and Neo vs Cloud Foundry notes</span>Current Cloud Foundry tenants run XSLT with Saxon and support XSLT 1.0, 2.0 and 3.0 stylesheets; the exact Saxon edition and version are SAP's choice and change with updates (check SAP Help for your release). Older Neo tenants and very old step versions had fewer options (for example no dynamic source). Saxon-HE locally lacks some Saxon-PE/EE features (schema awareness, some extension functions); if you write only standard XSLT 3.0 without schema-aware features, a stylesheet that runs in Saxon-HE runs in CPI.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>Goal: build <code>ABC_Partner_to_CPI_OrderByCountry</code>. A partner posts an order; for <code>Country</code> = IN the India stylesheet runs, for DE the German one, anything else returns HTTP 400. You first develop and test both stylesheets locally, then build the iFlow.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  S["Partner: POST /http/abc/order/bycountry"] --> CM1["CM: property ABC_Country via XPath"]
+  CM1 --> R{"Router"}
+  R -- "Known: IN or DE" --> CM2["CM: header ABC_MappingPath"]
+  CM2 --> X["XSLT Mapping: source Header"]
+  X --> E1["End: 200 with mapped XML"]
+  R -- "Default" --> CM3["CM: error body and HTTP 400"]
+  CM3 --> E2["End: 400"]
+</pre>
+      <div class="diagram-caption">Figure: Lab iFlow design.</div>
+    </div>
+
+    <h3>Part A: Develop the stylesheets locally</h3>
+    <ol class="steps">
+      <li><strong>Create the India test file</strong> In <code>C:\work\abc-xslt\test</code> create <code>order_IN.xml</code> with the content below.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · test/order_IN.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;OrderDate&gt;2026-11-28&lt;/OrderDate&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;CustomerName&gt;XYZ Retail Ltd.&lt;/CustomerName&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Currency&gt;INR&lt;/Currency&gt;
+    &lt;Item lineNo="10"&gt;
+      &lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;Description&gt;Steel Cabinet&lt;/Description&gt;
+      &lt;Plant&gt;1000&lt;/Plant&gt;
+      &lt;Quantity&gt;2&lt;/Quantity&gt;
+      &lt;Price&gt;15000&lt;/Price&gt;
+    &lt;/Item&gt;
+    &lt;Item lineNo="20"&gt;
+      &lt;Material&gt;RAW001&lt;/Material&gt;
+      &lt;Description&gt;Steel Sheet&lt;/Description&gt;
+      &lt;Plant&gt;1000&lt;/Plant&gt;
+      &lt;Quantity&gt;50&lt;/Quantity&gt;
+      &lt;Price&gt;850&lt;/Price&gt;
+    &lt;/Item&gt;
+    &lt;Item lineNo="30"&gt;
+      &lt;Material&gt;PACK01&lt;/Material&gt;
+      &lt;Description&gt;Carton Box&lt;/Description&gt;
+      &lt;Plant&gt;2000&lt;/Plant&gt;
+      &lt;Quantity&gt;100&lt;/Quantity&gt;
+      &lt;Price&gt;12.50&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <ol class="steps" start="2">
+      <li><strong>Create the Germany test file</strong> Same folder, <code>order_DE.xml</code>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · test/order_DE.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000102&lt;/OrderID&gt;
+    &lt;OrderDate&gt;2026-11-29&lt;/OrderDate&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;CustomerName&gt;XYZ Retail Ltd.&lt;/CustomerName&gt;
+    &lt;Country&gt;DE&lt;/Country&gt;
+    &lt;Currency&gt;INR&lt;/Currency&gt;
+    &lt;Item lineNo="10"&gt;
+      &lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;Description&gt;Steel Cabinet&lt;/Description&gt;
+      &lt;Plant&gt;1000&lt;/Plant&gt;
+      &lt;Quantity&gt;4&lt;/Quantity&gt;
+      &lt;Price&gt;15000&lt;/Price&gt;
+    &lt;/Item&gt;
+    &lt;Item lineNo="20"&gt;
+      &lt;Material&gt;PACK01&lt;/Material&gt;
+      &lt;Description&gt;Carton Box&lt;/Description&gt;
+      &lt;Plant&gt;1000&lt;/Plant&gt;
+      &lt;Quantity&gt;40&lt;/Quantity&gt;
+      &lt;Price&gt;12.50&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <ol class="steps" start="3">
+      <li><strong>Write the India stylesheet</strong> In <code>mapping</code> create <code>ABC_Order_IN.xsl</code>. Note the <code>xsl:param</code> with the same name as the header: CPI fills it, locally you pass it on the command line.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XSLT 3.0 · mapping/ABC_Order_IN.xsl</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="3.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    exclude-result-prefixes="xs"&gt;
+
+  &lt;xsl:output method="xml" indent="yes" encoding="UTF-8"/&gt;
+
+  &lt;!-- CPI passes headers and exchange properties as parameters with the same name --&gt;
+  &lt;xsl:param name="ABC_MappingPath" select="'unknown'"/&gt;
+
+  &lt;xsl:template match="/"&gt;
+    &lt;WarehouseOrdersIN&gt;
+      &lt;xsl:apply-templates select="Orders/Order"/&gt;
+    &lt;/WarehouseOrdersIN&gt;
+  &lt;/xsl:template&gt;
+
+  &lt;xsl:template match="Order"&gt;
+    &lt;Order source="ABC" mapping="{$ABC_MappingPath}"&gt;
+      &lt;PONumber&gt;&lt;xsl:value-of select="OrderID"/&gt;&lt;/PONumber&gt;
+      &lt;OrderDate&gt;&lt;xsl:value-of select="format-date(xs:date(OrderDate), '[D01]-[M01]-[Y0001]')"/&gt;&lt;/OrderDate&gt;
+      &lt;Buyer code="{Customer}"&gt;&lt;xsl:value-of select="CustomerName"/&gt;&lt;/Buyer&gt;
+      &lt;GSTApplicable&gt;true&lt;/GSTApplicable&gt;
+      &lt;Lines&gt;
+        &lt;xsl:for-each select="Item"&gt;
+          &lt;Line no="{@lineNo}"&gt;
+            &lt;SKU&gt;&lt;xsl:value-of select="Material"/&gt;&lt;/SKU&gt;
+            &lt;Qty&gt;&lt;xsl:value-of select="Quantity"/&gt;&lt;/Qty&gt;
+            &lt;Amount currency="{../Currency}"&gt;
+              &lt;xsl:value-of select="format-number(Quantity * Price, '0.00')"/&gt;
+            &lt;/Amount&gt;
+          &lt;/Line&gt;
+        &lt;/xsl:for-each&gt;
+      &lt;/Lines&gt;
+    &lt;/Order&gt;
+  &lt;/xsl:template&gt;
+
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <ol class="steps" start="4">
+      <li><strong>Run it with Saxon-HE</strong> From the project folder. <code>-s:</code> is the source, <code>-xsl:</code> the stylesheet, <code>-o:</code> the output file, and <code>name=value</code> pairs at the end set parameters.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>PowerShell · run the India mapping</span></div><pre><code>$SAXON = 'C:\tools\saxon\saxon-he-12.5.jar;C:\tools\saxon\lib\*'
+java -cp $SAXON net.sf.saxon.Transform `
+  -s:test\order_IN.xml `
+  -xsl:mapping\ABC_Order_IN.xsl `
+  -o:test\out_IN.xml `
+  ABC_MappingPath=mapping/ABC_Order_IN.xsl</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · expected test/out_IN.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;WarehouseOrdersIN&gt;
+   &lt;Order source="ABC" mapping="mapping/ABC_Order_IN.xsl"&gt;
+      &lt;PONumber&gt;4500000101&lt;/PONumber&gt;
+      &lt;OrderDate&gt;28-11-2026&lt;/OrderDate&gt;
+      &lt;Buyer code="500000"&gt;XYZ Retail Ltd.&lt;/Buyer&gt;
+      &lt;GSTApplicable&gt;true&lt;/GSTApplicable&gt;
+      &lt;Lines&gt;
+         &lt;Line no="10"&gt;
+            &lt;SKU&gt;FG100&lt;/SKU&gt;
+            &lt;Qty&gt;2&lt;/Qty&gt;
+            &lt;Amount currency="INR"&gt;30000.00&lt;/Amount&gt;
+         &lt;/Line&gt;
+         &lt;Line no="20"&gt;
+            &lt;SKU&gt;RAW001&lt;/SKU&gt;
+            &lt;Qty&gt;50&lt;/Qty&gt;
+            &lt;Amount currency="INR"&gt;42500.00&lt;/Amount&gt;
+         &lt;/Line&gt;
+         &lt;Line no="30"&gt;
+            &lt;SKU&gt;PACK01&lt;/SKU&gt;
+            &lt;Qty&gt;100&lt;/Qty&gt;
+            &lt;Amount currency="INR"&gt;1250.00&lt;/Amount&gt;
+         &lt;/Line&gt;
+      &lt;/Lines&gt;
+   &lt;/Order&gt;
+&lt;/WarehouseOrdersIN&gt;</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>The file <code>out_IN.xml</code> exactly as above. If the <code>mapping</code> attribute says <code>unknown</code>, you forgot the parameter: that is the default from <code>select="'unknown'"</code>. Note how <code>xs</code> does not appear in the output thanks to <code>exclude-result-prefixes</code>.</div>
+    <ol class="steps" start="5">
+      <li><strong>Write the German stylesheet</strong> <code>mapping/ABC_Order_DE.xsl</code>. It writes elements in the 3PL namespace with the prefix <code>de</code>, uses <code>apply-templates</code> for items instead of <code>for-each</code>, and a different date picture.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XSLT 3.0 · mapping/ABC_Order_DE.xsl</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="3.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:de="http://abc-manufacturing.example.com/3pl/de"
+    exclude-result-prefixes="xs"&gt;
+
+  &lt;xsl:output method="xml" indent="yes" encoding="UTF-8"/&gt;
+
+  &lt;xsl:template match="/"&gt;
+    &lt;de:Auftraege&gt;
+      &lt;xsl:apply-templates select="Orders/Order"/&gt;
+    &lt;/de:Auftraege&gt;
+  &lt;/xsl:template&gt;
+
+  &lt;xsl:template match="Order"&gt;
+    &lt;de:Auftrag&gt;
+      &lt;de:Auftragsnummer&gt;&lt;xsl:value-of select="OrderID"/&gt;&lt;/de:Auftragsnummer&gt;
+      &lt;de:Datum&gt;&lt;xsl:value-of select="format-date(xs:date(OrderDate), '[D01].[M01].[Y0001]')"/&gt;&lt;/de:Datum&gt;
+      &lt;de:Kunde&gt;&lt;xsl:value-of select="Customer"/&gt;&lt;/de:Kunde&gt;
+      &lt;xsl:apply-templates select="Item"/&gt;
+    &lt;/de:Auftrag&gt;
+  &lt;/xsl:template&gt;
+
+  &lt;xsl:template match="Item"&gt;
+    &lt;de:Position nr="{@lineNo}"&gt;
+      &lt;de:Material&gt;&lt;xsl:value-of select="Material"/&gt;&lt;/de:Material&gt;
+      &lt;de:Menge&gt;&lt;xsl:value-of select="Quantity"/&gt;&lt;/de:Menge&gt;
+      &lt;de:Werk&gt;&lt;xsl:value-of select="Plant"/&gt;&lt;/de:Werk&gt;
+    &lt;/de:Position&gt;
+  &lt;/xsl:template&gt;
+
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <ol class="steps" start="6">
+      <li><strong>Run it</strong> <code>java -cp $SAXON net.sf.saxon.Transform -s:test\order_DE.xml -xsl:mapping\ABC_Order_DE.xsl -o:test\out_DE.xml</code></li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · expected test/out_DE.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;de:Auftraege xmlns:de="http://abc-manufacturing.example.com/3pl/de"&gt;
+   &lt;de:Auftrag&gt;
+      &lt;de:Auftragsnummer&gt;4500000102&lt;/de:Auftragsnummer&gt;
+      &lt;de:Datum&gt;29.11.2026&lt;/de:Datum&gt;
+      &lt;de:Kunde&gt;500000&lt;/de:Kunde&gt;
+      &lt;de:Position nr="10"&gt;
+         &lt;de:Material&gt;FG100&lt;/de:Material&gt;
+         &lt;de:Menge&gt;4&lt;/de:Menge&gt;
+         &lt;de:Werk&gt;1000&lt;/de:Werk&gt;
+      &lt;/de:Position&gt;
+      &lt;de:Position nr="20"&gt;
+         &lt;de:Material&gt;PACK01&lt;/de:Material&gt;
+         &lt;de:Menge&gt;40&lt;/de:Menge&gt;
+         &lt;de:Werk&gt;1000&lt;/de:Werk&gt;
+      &lt;/de:Position&gt;
+   &lt;/de:Auftrag&gt;
+&lt;/de:Auftraege&gt;</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>The namespace is declared once on the root and every element carries the <code>de:</code> prefix. Attributes (<code>nr</code>) have no prefix: unprefixed attributes are in no namespace, which is what most partner schemas expect.</div>
+    <ol class="steps" start="7">
+      <li><strong>Commit</strong> <code>git add . &amp;&amp; git commit -m "IN and DE order stylesheets"</code>. You now have a tested baseline.</li>
+    </ol>
+
+    <h3>Part B: Build the iFlow</h3>
+    <ol class="steps" start="8">
+      <li><strong>Open the package</strong> <span class="path">Integration Suite → Design → Integrations and APIs → ABC_Order_Integration</span>, click <strong>Edit</strong>.</li>
+      <li><strong>Add the iFlow</strong> <span class="path">Artifacts → Add → Integration Flow</span>. <strong>Name</strong>: <code>ABC_Partner_to_CPI_OrderByCountry</code>, keep the proposed ID, description <code>Dynamic XSLT by country (Topic 19)</code>. Click <strong>OK</strong> (or <strong>Add</strong>, depending on release). Open it and click <strong>Edit</strong>.</li>
+      <li><strong>Configure the sender</strong> Rename the sender participant to <code>Partner</code>. Draw a connection from it to the Start event and choose adapter <strong>HTTPS</strong>. On the <strong>Connection</strong> tab set <strong>Address</strong> <code>/abc/order/bycountry</code>; keep CSRF Protected unchecked for this lab (as in Topic 7).</li>
+      <li><strong>Upload the stylesheets as resources</strong> Click an empty area of the canvas, open the <strong>References</strong> tab of the iFlow and use <strong>Add → XSLT Mapping</strong> (or the upload option offered there) to upload <code>ABC_Order_IN.xsl</code> and <code>ABC_Order_DE.xsl</code> from your <code>mapping</code> folder. Labels may differ by release; check SAP Help.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>Both files listed under References with type XSLT Mapping. They are stored in the <code>mapping</code> folder of the iFlow bundle; you can confirm this later by downloading the iFlow as a zip and opening <code>src/main/resources/mapping</code>.</div>
+    <ol class="steps" start="12">
+      <li><strong>Content Modifier 1: read the country</strong> From the palette add <span class="path">Transformation → Content Modifier</span> after Start. Name it <code>Read country</code>. On <strong>Exchange Property</strong> click <strong>Add</strong>: Action <code>Create</code>, Name <code>ABC_Country</code>, Source Type <code>XPath</code>, Source Value <code>/Orders/Order[1]/Country</code>, Data Type <code>java.lang.String</code>.</li>
+      <li><strong>Add the Router</strong> <span class="path">Routing → Router</span> after the Content Modifier. Name it <code>Country known?</code>.</li>
+      <li><strong>Route "Known"</strong> Draw a route from the Router to where the XSLT branch will go (add a Content Modifier there first, step 16). Select the route line: <strong>Name</strong> <code>Known</code>, <strong>Expression Type</strong> <code>Non-XML</code>, <strong>Condition</strong> <code>${property.ABC_Country} in 'IN,DE'</code>.</li>
+      <li><strong>Default route</strong> Draw a second route to a new Content Modifier named <code>Error 400</code>. Select the route and tick <strong>Default Route</strong>. In <code>Error 400</code> add header <code>CamelHttpResponseCode</code> = Constant <code>400</code>, and on <strong>Message Body</strong> type: <code>&lt;Error&gt;Unsupported country ${property.ABC_Country}&lt;/Error&gt;</code>. Connect it to an End event.</li>
+      <li><strong>Content Modifier 2: the mapping header</strong> On the Known branch, the Content Modifier is named <code>Choose mapping</code>. On <strong>Message Header</strong> add: Action <code>Create</code>, Name <code>ABC_MappingPath</code>, Source Type <code>Expression</code>, Source Value <code>mapping/ABC_Order_${property.ABC_Country}.xsl</code>, Data Type <code>java.lang.String</code>.</li>
+    </ol>
+    <div class="callout warn"><span class="c-title">First prove the format with a constant</span>Before relying on the expression, temporarily set Source Type <code>Constant</code> with value <code>mapping/ABC_Order_IN.xsl</code>, deploy and test. If the step reports that the resource cannot be found, try the notation documented for your release (for example the file name without folder). Then switch back to the expression.</div>
+    <ol class="steps" start="17">
+      <li><strong>Add the XSLT Mapping step</strong> <span class="path">Mapping → XSLT Mapping</span> after <code>Choose mapping</code>. Name it <code>XSLT by country</code>.</li>
+      <li><strong>Make it dynamic</strong> On <strong>Processing</strong> set <strong>Mapping Source</strong> to <code>Header</code>, <strong>Header Name</strong> <code>ABC_MappingPath</code>, <strong>Output Format</strong> <code>Bytes</code>.</li>
+      <li><strong>Content-Type of the reply</strong> Optional but clean: after the XSLT step add a Content Modifier header <code>Content-Type</code> = Constant <code>application/xml</code>. Connect to the End event.</li>
+      <li><strong>Log level for the lab</strong> Click the canvas, on <strong>Runtime Configuration</strong> nothing to change. You will raise the log level to Trace in Monitor after deployment.</li>
+      <li><strong>Save and deploy</strong> Click <strong>Save</strong>, then <strong>Deploy</strong>. Confirm the dialog.</li>
+      <li><strong>Watch deployment</strong> <span class="path">Monitor → Integrations and APIs → Manage Integration Content → All</span>. Wait for <strong>Started</strong>. Copy the endpoint from the <strong>Endpoints</strong> tab: <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/bycountry</code> (the exact host is shown in your own tenant).</li>
+      <li><strong>Set Trace</strong> In the same screen set <strong>Log Level</strong> to <strong>Trace</strong> so you can see the payload before and after the XSLT step.</li>
+    </ol>
+
+    <h3>Part C: Call it</h3>
+    <ol class="steps" start="24">
+      <li><strong>Get a token</strong> Exactly as in Topic 7, client credentials against your <code>tokenurl</code>.</li>
+      <li><strong>Post the India order</strong> and compare with <code>out_IN.xml</code>.</li>
+      <li><strong>Post the Germany order</strong> and compare with <code>out_DE.xml</code>.</li>
+      <li><strong>Post an NZ order</strong> (change <code>&lt;Country&gt;</code> to <code>NZ</code>) and expect HTTP 400.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · token and three test calls</span></div><pre><code>TOKEN_URL='https://&lt;subdomain&gt;.authentication.eu10.hana.ondemand.com/oauth/token'
+CLIENT_ID='&lt;clientid from service key&gt;'
+CLIENT_SECRET='&lt;clientsecret from service key&gt;'
+ENDPOINT='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/bycountry'
+
+TOKEN=$(curl -s -X POST "$TOKEN_URL" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)
+
+# 1. India: expect 200 and WarehouseOrdersIN
+curl -i -X POST "$ENDPOINT" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" --data-binary @test/order_IN.xml
+
+# 2. Germany: expect 200 and de:Auftraege
+curl -i -X POST "$ENDPOINT" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" --data-binary @test/order_DE.xml
+
+# 3. New Zealand: expect 400 and &lt;Error&gt;Unsupported country NZ&lt;/Error&gt;
+sed 's/&lt;Country&gt;IN&lt;/&lt;Country&gt;NZ&lt;/' test/order_IN.xml &gt; test/order_NZ.xml
+curl -i -X POST "$ENDPOINT" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" --data-binary @test/order_NZ.xml</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>Call 1 returns the India XML with <code>mapping="mapping/ABC_Order_IN.xsl"</code>, proving that the header reached the stylesheet as a parameter. Call 2 returns the German XML. Call 3 returns HTTP 400 and the error body. In <span class="path">Monitor → Monitor Message Processing</span> calls 1 and 2 are <strong>Completed</strong>; call 3 is also <strong>Completed</strong> (you handled it on purpose), which is fine for a validation reply.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 How the processor walks the tree</h3>
+    <p>XSLT is <em>rule based</em>, not step by step. The processor starts at the document node (<code>/</code>), looks for the best matching template, runs it, and every <code>xsl:apply-templates</code> inside sends it further down. If no template matches, built-in rules apply: for an element "process the children", for text "copy the text". That is why an empty stylesheet still outputs all text content run together: <code>4500000101 2026-11-28 500000 XYZ Retail Ltd. IN INR FG100 ...</code>. Whenever your output contains unexpected loose text, a node was handled by a built-in rule.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Visit document node"] --> B{"Template matches?"}
+  B -- "yes" --> C["Run template body"]
+  B -- "no" --> D["Built-in rule: process children or copy text"]
+  C --> E{"apply-templates inside?"}
+  E -- "yes" --> F["Visit selected children"]
+  F --> B
+  E -- "no" --> G["Done with this node"]
+  D --> F
+</pre>
+      <div class="diagram-caption">Figure: Template matching loop.</div>
+    </div>
+
+    <h3>5.2 One stylesheet with every basic instruction</h3>
+    <div class="code"><div class="code-head"><span>XSLT 2.0 · mapping/ABC_Fundamentals.xsl</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="2.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:wh="http://abc-manufacturing.example.com/warehouse"
+    xmlns:tmp="urn:abc:scratch"
+    exclude-result-prefixes="tmp"&gt;
+
+  &lt;xsl:output method="xml" indent="yes" encoding="UTF-8"/&gt;
+  &lt;xsl:strip-space elements="*"/&gt;
+
+  &lt;!-- 1. Entry point: matches the document node --&gt;
+  &lt;xsl:template match="/"&gt;
+    &lt;wh:Shipments created="2026-12-02"&gt;
+      &lt;xsl:apply-templates select="Orders/Order"/&gt;
+    &lt;/wh:Shipments&gt;
+  &lt;/xsl:template&gt;
+
+  &lt;!-- 2. One template per Order --&gt;
+  &lt;xsl:template match="Order"&gt;
+    &lt;wh:Shipment&gt;
+      &lt;!-- attribute value template: {...} inside an attribute --&gt;
+      &lt;xsl:attribute name="ref" select="concat('SO-', OrderID)"/&gt;
+      &lt;wh:Customer id="{Customer}"&gt;
+        &lt;xsl:value-of select="CustomerName"/&gt;
+      &lt;/wh:Customer&gt;
+      &lt;!-- copy-of: deep copy of the original node, tags and all --&gt;
+      &lt;wh:Original&gt;
+        &lt;xsl:copy-of select="Country"/&gt;
+      &lt;/wh:Original&gt;
+      &lt;!-- for-each: inline loop --&gt;
+      &lt;wh:Lines&gt;
+        &lt;xsl:for-each select="Item"&gt;
+          &lt;wh:Line pos="{position()}"&gt;
+            &lt;xsl:value-of select="Material"/&gt;
+          &lt;/wh:Line&gt;
+        &lt;/xsl:for-each&gt;
+      &lt;/wh:Lines&gt;
+      &lt;!-- apply-templates with a mode: same nodes, different rules --&gt;
+      &lt;xsl:apply-templates select="Item" mode="weight"/&gt;
+    &lt;/wh:Shipment&gt;
+  &lt;/xsl:template&gt;
+
+  &lt;xsl:template match="Item" mode="weight"&gt;
+    &lt;wh:Pick material="{Material}" qty="{Quantity}"/&gt;
+  &lt;/xsl:template&gt;
+
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · output for test/order_IN.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;wh:Shipments xmlns:wh="http://abc-manufacturing.example.com/warehouse"
+              created="2026-12-02"&gt;
+   &lt;wh:Shipment ref="SO-4500000101"&gt;
+      &lt;wh:Customer id="500000"&gt;XYZ Retail Ltd.&lt;/wh:Customer&gt;
+      &lt;wh:Original&gt;
+         &lt;Country&gt;IN&lt;/Country&gt;
+      &lt;/wh:Original&gt;
+      &lt;wh:Lines&gt;
+         &lt;wh:Line pos="1"&gt;FG100&lt;/wh:Line&gt;
+         &lt;wh:Line pos="2"&gt;RAW001&lt;/wh:Line&gt;
+         &lt;wh:Line pos="3"&gt;PACK01&lt;/wh:Line&gt;
+      &lt;/wh:Lines&gt;
+      &lt;wh:Pick material="FG100" qty="2"/&gt;
+      &lt;wh:Pick material="RAW001" qty="50"/&gt;
+      &lt;wh:Pick material="PACK01" qty="100"/&gt;
+   &lt;/wh:Shipment&gt;
+&lt;/wh:Shipments&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>Line / instruction</th><th>What it does here</th></tr></thead>
+      <tbody>
+        <tr><td><code>xmlns:wh=...</code></td><td>Declares the output namespace. Because <code>wh</code> is used in the output, the declaration appears there.</td></tr>
+        <tr><td><code>xmlns:tmp=...</code> plus <code>exclude-result-prefixes="tmp"</code></td><td><code>tmp</code> is declared but not used in output elements. Without the exclusion Saxon would copy <code>xmlns:tmp</code> onto the root of the result. Use exclusion for <code>xs</code>, function prefixes and source namespaces.</td></tr>
+        <tr><td><code>xsl:strip-space elements="*"</code></td><td>Removes whitespace-only text nodes from the source, so <code>position()</code> and built-in rules are not disturbed by indentation.</td></tr>
+        <tr><td><code>match="/"</code></td><td>Entry point. Writes the root element and hands the orders to other templates.</td></tr>
+        <tr><td><code>xsl:attribute name="ref" select="concat(...)"</code></td><td>Creates an attribute from an expression. Must come first, before child elements.</td></tr>
+        <tr><td><code>id="{Customer}"</code></td><td>Attribute value template: short form for computed attributes.</td></tr>
+        <tr><td><code>xsl:copy-of select="Country"</code></td><td>Copies the whole <code>&lt;Country&gt;</code> element, not just its text. Compare with <code>value-of</code>, which would output only <code>IN</code>.</td></tr>
+        <tr><td><code>xsl:for-each</code> and <code>position()</code></td><td>Inline loop; <code>position()</code> is the 1-based index within the selected sequence.</td></tr>
+        <tr><td><code>mode="weight"</code></td><td>The same <code>Item</code> nodes processed by a second set of rules. Modes let you visit a node twice with different output.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.3 apply-templates vs for-each</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>apply-templates (push)</th><th>for-each (pull)</th></tr></thead>
+      <tbody>
+        <tr><td>Style</td><td>"Here are nodes, find rules for them"</td><td>"Loop here and write this"</td></tr>
+        <tr><td>Best for</td><td>Document-like data, optional or recurring structures, identity transforms</td><td>Regular tabular data with a fixed output shape</td></tr>
+        <tr><td>Reuse</td><td>Template reused wherever the node appears</td><td>Code lives only inside this loop</td></tr>
+        <tr><td>Extension</td><td>Add a template, no change to existing ones</td><td>Edit the loop body</td></tr>
+        <tr><td>Both</td><td colspan="2">Support <code>xsl:sort</code> as the first child; both change the context node</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.4 The identity transform: change only what you must</h3>
+    <p>Requirement: forward the order unchanged, but drop <code>Price</code> (the warehouse must not see prices), rename <code>CustomerName</code> to <code>CustomerText</code> and add <code>&lt;Source&gt;CPI&lt;/Source&gt;</code> at the end of each order.</p>
+    <div class="code"><div class="code-head"><span>XSLT 3.0 · mapping/ABC_Order_StripPrice.xsl</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"&gt;
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+  &lt;xsl:mode on-no-match="shallow-copy"/&gt;
+  &lt;!-- remove price, rename CustomerName, add an element --&gt;
+  &lt;xsl:template match="Price"/&gt;
+  &lt;xsl:template match="CustomerName"&gt;
+    &lt;CustomerText&gt;&lt;xsl:value-of select="."/&gt;&lt;/CustomerText&gt;
+  &lt;/xsl:template&gt;
+  &lt;xsl:template match="Order"&gt;
+    &lt;xsl:copy&gt;
+      &lt;xsl:apply-templates select="@* | node()"/&gt;
+      &lt;Source&gt;CPI&lt;/Source&gt;
+    &lt;/xsl:copy&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XSLT 1.0 / 2.0 · the classic identity template (same effect as xsl:mode on-no-match)</span></div><pre><code>&lt;xsl:template match="@* | node()"&gt;
+  &lt;xsl:copy&gt;
+    &lt;xsl:apply-templates select="@* | node()"/&gt;
+  &lt;/xsl:copy&gt;
+&lt;/xsl:template&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · output for test/order_DE.xml (first lines)</span></div><pre><code>&lt;Orders&gt;
+   &lt;Order&gt;
+      &lt;OrderID&gt;4500000102&lt;/OrderID&gt;
+      &lt;OrderDate&gt;2026-11-29&lt;/OrderDate&gt;
+      &lt;Customer&gt;500000&lt;/Customer&gt;
+      &lt;CustomerText&gt;XYZ Retail Ltd.&lt;/CustomerText&gt;
+      &lt;Country&gt;DE&lt;/Country&gt;
+      &lt;Currency&gt;INR&lt;/Currency&gt;
+      &lt;Item lineNo="10"&gt;
+         &lt;Material&gt;FG100&lt;/Material&gt;
+         &lt;Description&gt;Steel Cabinet&lt;/Description&gt;
+         &lt;Plant&gt;1000&lt;/Plant&gt;
+         &lt;Quantity&gt;4&lt;/Quantity&gt;
+      &lt;/Item&gt;
+      ...
+      &lt;Source&gt;CPI&lt;/Source&gt;
+   &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <ul>
+      <li><code>xsl:mode on-no-match="shallow-copy"</code> (XSLT 3.0) makes every node without a template copy itself and continue with its children.</li>
+      <li>An <strong>empty template</strong> <code>&lt;xsl:template match="Price"/&gt;</code> deletes the node: it matches, and outputs nothing.</li>
+      <li>A template with a new literal element renames. A template that calls <code>xsl:copy</code> plus extra content enriches.</li>
+    </ul>
+
+    <h3>5.5 Namespaces: the number one beginner trap</h3>
+    <p>If the input has a default namespace (<code>xmlns="..."</code> with no prefix), every element in it is namespaced even though you see no prefix. An XPath <code>Orders/Order</code> without a prefix looks for elements in <em>no</em> namespace and finds nothing. There is no error, just empty output.</p>
+    <div class="code"><div class="code-head"><span>XML · input with a default namespace</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders xmlns="http://abc-manufacturing.example.com/orders"&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XSLT · wrong: returns &lt;Ids&gt;0&lt;/Ids&gt;</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"&gt;
+  &lt;xsl:template match="/"&gt;
+    &lt;Ids&gt;&lt;xsl:value-of select="count(Orders/Order)"/&gt;&lt;/Ids&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XSLT 2.0+ · fix 1: xpath-default-namespace returns &lt;Ids&gt;1&lt;/Ids&gt;</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xpath-default-namespace="http://abc-manufacturing.example.com/orders"&gt;
+  &lt;xsl:template match="/"&gt;
+    &lt;Ids&gt;&lt;xsl:value-of select="count(Orders/Order)"/&gt;&lt;/Ids&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XSLT · fix 2 (works in 1.0 too): bind your own prefix, and keep it out of the output</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xsl:stylesheet version="3.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:o="http://abc-manufacturing.example.com/orders"
+    exclude-result-prefixes="o"&gt;
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+  &lt;xsl:template match="/o:Orders"&gt;
+    &lt;Result count="{count(o:Order)}"&gt;
+      &lt;xsl:for-each select="o:Order"&gt;
+        &lt;Id&gt;&lt;xsl:value-of select="o:OrderID"/&gt;&lt;/Id&gt;
+      &lt;/xsl:for-each&gt;
+    &lt;/Result&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <p>Fix 2, run against an input with prefix <code>ord:</code> bound to the same URI, returns <code>&lt;Result count="1"&gt;&lt;Id&gt;4500000101&lt;/Id&gt;&lt;/Result&gt;</code>. The prefix in the stylesheet (<code>o</code>) and in the document (<code>ord</code> or none) do not have to match; only the URI must match.</p>
+    <table>
+      <thead><tr><th>Situation</th><th>Solution</th></tr></thead>
+      <tbody>
+        <tr><td>Source has default namespace, XSLT 2.0/3.0</td><td><code>xpath-default-namespace="uri"</code> on <code>xsl:stylesheet</code></td></tr>
+        <tr><td>Source has default namespace, XSLT 1.0</td><td>Declare a prefix and use it in every step: <code>o:Orders/o:Order</code></td></tr>
+        <tr><td>Source namespace leaks into output</td><td>Add the prefix to <code>exclude-result-prefixes</code></td></tr>
+        <tr><td><code>copy-of</code> brings unwanted namespaces</td><td>XSLT 2.0+: <code>xsl:copy-of select="..." copy-namespaces="no"</code>, or rebuild elements with <code>xsl:element name="{local-name()}"</code></td></tr>
+        <tr><td>Output must be in a default namespace</td><td>Put <code>xmlns="uri"</code> on the literal root element in the stylesheet</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.6 XPath 1.0, 2.0 and 3.0 essentials on one ABC order</h3>
+    <p>All results below were produced by Saxon-HE against <code>test/order_IN.xml</code> (one order, three items: FG100 2 x 15000 in plant 1000, RAW001 50 x 850 in plant 1000, PACK01 100 x 12.50 in plant 2000). Results are shown as their string value.</p>
+    <table>
+      <thead><tr><th>Expression</th><th>Result</th><th>Min. version</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td><code>/Orders/Order/OrderID</code></td><td><code>4500000101</code></td><td>1.0</td><td>Absolute path</td></tr>
+        <tr><td><code>count(//Item)</code></td><td><code>3</code></td><td>1.0</td><td><code>//</code> searches all descendants (convenient, slower on big documents)</td></tr>
+        <tr><td><code>//Item[2]/Material</code></td><td><code>RAW001</code></td><td>1.0</td><td>Positional predicate, 1-based</td></tr>
+        <tr><td><code>//Item[last()]/Material</code></td><td><code>PACK01</code></td><td>1.0</td><td>Last item</td></tr>
+        <tr><td><code>//Item[@lineNo='30']/Description</code></td><td><code>Carton Box</code></td><td>1.0</td><td>Attribute predicate</td></tr>
+        <tr><td><code>//Item[Quantity &gt; 10]/Material</code></td><td><code>RAW001</code>, <code>PACK01</code></td><td>1.0</td><td>Numeric comparison. Inside an XSLT attribute <code>&gt;</code> may stay as is, but <code>&lt;</code> must be written <code>&amp;lt;</code></td></tr>
+        <tr><td><code>//Item[Plant='1000']/@lineNo</code></td><td><code>10</code>, <code>20</code></td><td>1.0</td><td>Returns attribute nodes</td></tr>
+        <tr><td><code>count(//Item[Plant='2000'])</code></td><td><code>1</code></td><td>1.0</td><td>Count with filter</td></tr>
+        <tr><td><code>sum(//Item/Quantity)</code></td><td><code>152</code></td><td>1.0</td><td>Sum of untyped values becomes a double</td></tr>
+        <tr><td><code>/Orders/Order/Country = 'IN'</code></td><td><code>true</code></td><td>1.0</td><td>Boolean; useful in Router and <code>xsl:if</code></td></tr>
+        <tr><td><code>substring(//OrderID, 1, 2)</code></td><td><code>45</code></td><td>1.0</td><td>Start position 1, length 2</td></tr>
+        <tr><td><code>concat(//OrderID, '-', //Country)</code></td><td><code>4500000101-IN</code></td><td>1.0</td><td>Join strings</td></tr>
+        <tr><td><code>//Item[starts-with(Material,'RAW')]/Description</code></td><td><code>Steel Sheet</code></td><td>1.0</td><td>String test in predicate</td></tr>
+        <tr><td><code>sum(//Item/(Quantity * Price))</code></td><td><code>73750</code></td><td>2.0</td><td>Path step that computes per item; impossible in 1.0 without a loop</td></tr>
+        <tr><td><code>for $i in //Item return $i/Quantity * $i/Price</code></td><td><code>30000 42500 1250</code></td><td>2.0</td><td>A sequence of three numbers</td></tr>
+        <tr><td><code>string-join(//Item/Material, ',')</code></td><td><code>FG100,RAW001,PACK01</code></td><td>2.0</td><td>Join a sequence with a separator</td></tr>
+        <tr><td><code>distinct-values(//Item/Plant)</code></td><td><code>1000 2000</code></td><td>2.0</td><td>Unique values</td></tr>
+        <tr><td><code>upper-case(//CustomerName)</code></td><td><code>XYZ RETAIL LTD.</code></td><td>2.0</td><td>Also <code>lower-case</code>; 1.0 needs <code>translate()</code></td></tr>
+        <tr><td><code>max(//Item/Price/number())</code></td><td><code>15000</code></td><td>2.0</td><td>Also <code>min</code>, <code>avg</code></td></tr>
+        <tr><td><code>xs:date(//OrderDate) + xs:dayTimeDuration('P30D')</code></td><td><code>2026-12-28</code></td><td>2.0</td><td>Date arithmetic; needs <code>xmlns:xs</code></td></tr>
+        <tr><td><code>format-number(sum(//Item/(Quantity * Price)), '#,##0.00')</code></td><td><code>73,750.00</code></td><td>2.0 (function in 1.0 too)</td><td>Formatting pictures</td></tr>
+        <tr><td><code>if (//Country = 'IN') then 'mapping/ABC_Order_IN.xsl' else 'mapping/ABC_Order_DE.xsl'</code></td><td><code>mapping/ABC_Order_IN.xsl</code></td><td>2.0</td><td>Inline conditional expression</td></tr>
+        <tr><td><code>//Item ! (Material || ':' || Quantity)</code></td><td><code>FG100:2 RAW001:50 PACK01:100</code></td><td>3.0</td><td><code>!</code> simple map operator, <code>||</code> string concatenation</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · evaluate any XPath above with Saxon-HE (Query)</span></div><pre><code># XPath 3.1 / XQuery evaluated against a file; !method=adaptive prints typed results
+java -cp "$SAXON" net.sf.saxon.Query -s:test/order_IN.xml \
+  -qs:"string-join(//Item/Material, ',')" '!method=text'
+
+# XPath 1.0 only, with xmllint (libxml2)
+xmllint --xpath "count(//Item[Plant='1000'])" test/order_IN.xml</code></pre></div>
+
+    <h3>5.7 Developing in VSCodium</h3>
+    <ol class="steps">
+      <li><strong>Install VSCodium</strong> from <a href="https://vscodium.com" target="_blank" rel="noopener">vscodium.com</a> (or VS Code). Open the folder <code>C:\work\abc-xslt</code>.</li>
+      <li><strong>Add an XML extension</strong> Extensions view, search "XML" (Red Hat's extension is on Open VSX). It gives syntax checks, tag completion and formatting for <code>.xsl</code> files.</li>
+      <li><strong>Create a task</strong> that runs Saxon on the current stylesheet with a test file, so <strong>Ctrl+Shift+B</strong> transforms and shows errors in the terminal.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>JSON · .vscode/tasks.json</span></div><pre><code>{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Saxon: run current XSLT on test input",
+      "type": "shell",
+      "command": "java",
+      "args": [
+        "-cp", "C:/tools/saxon/saxon-he-12.5.jar;C:/tools/saxon/lib/*",
+        "net.sf.saxon.Transform",
+        "-s:${workspaceFolder}/test/${input:testFile}",
+        "-xsl:${file}",
+        "-o:${workspaceFolder}/test/out_${fileBasenameNoExtension}.xml"
+      ],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    { "id": "testFile", "type": "pickString", "description": "Test input",
+      "options": ["order_IN.xml", "order_DE.xml"] }
+  ]
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Saxon option</th><th>Meaning</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td><code>-s:file</code></td><td>Source document</td><td><code>-s:test/order_IN.xml</code></td></tr>
+        <tr><td><code>-xsl:file</code></td><td>Stylesheet</td><td><code>-xsl:mapping/ABC_Order_IN.xsl</code></td></tr>
+        <tr><td><code>-o:file</code></td><td>Output file (default: console)</td><td><code>-o:test/out_IN.xml</code></td></tr>
+        <tr><td><code>name=value</code></td><td>Set a string parameter (simulates a CPI header or property)</td><td><code>ABC_MappingPath=mapping/ABC_Order_IN.xsl</code></td></tr>
+        <tr><td><code>?name=expr</code></td><td>Set a parameter from an XPath expression (typed)</td><td><code>?ABC_Limit=xs:decimal(50000)</code></td></tr>
+        <tr><td><code>-t</code></td><td>Print version and timing</td><td>Smoke test</td></tr>
+        <tr><td><code>-it</code> / <code>-it:name</code></td><td>Start at a named template (no source needed)</td><td>Unit-test helper templates</td></tr>
+        <tr><td><code>-im:mode</code></td><td>Start in a mode</td><td><code>-im:weight</code></td></tr>
+        <tr><td><code>!indent=yes</code></td><td>Override a serialization option</td><td>Pretty print for reading</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.8 Variation 1: choose the mapping per partner, not per country</h3>
+    <p>Partners send an HTTP header <code>X-Partner-ID</code>. Add it to <strong>Allowed Header(s)</strong> in the iFlow Runtime Configuration (Topic 9), then compute the path from it:</p>
+    <div class="code"><div class="code-head"><span>Content Modifier · Message Header</span></div><pre><code>Name:         ABC_MappingPath
+Source Type:  Expression
+Source Value: mapping/ABC_Order_Partner_${header.X-Partner-ID}.xsl
+Data Type:    java.lang.String
+
+Router "Known partner" condition (Non-XML):
+${header.X-Partner-ID} in 'WH_PUNE,3PL_HAMBURG'</code></pre></div>
+    <p>Always whitelist partner values in a Router before using them in a path: a header comes from outside and must not choose arbitrary resources.</p>
+
+    <h3>5.9 Variation 2: decide the path in XPath, one Content Modifier</h3>
+    <p>If you prefer one step, compute the header directly with an XPath 2.0 conditional (the Content Modifier XPath supports this in current releases; if yours does not, keep the expression approach):</p>
+    <div class="code"><div class="code-head"><span>Content Modifier · header from XPath</span></div><pre><code>Name:         ABC_MappingPath
+Source Type:  XPath
+Source Value: if (/Orders/Order[1]/Country = 'DE') then 'mapping/ABC_Order_DE.xsl' else 'mapping/ABC_Order_IN.xsl'
+Data Type:    java.lang.String</code></pre></div>
+
+    <h3>5.10 Variation 3: the static alternative with a Router</h3>
+    <p>When there are only two or three variants, or when each variant also needs different receivers, the classic design is clearer: Router with one route per country, each route with a static XSLT Mapping step (Mapping Source <code>Integration Flow</code>). Use dynamic mapping when the number of variants grows and everything else is equal.</p>
+    <table>
+      <thead><tr><th>Criterion</th><th>Router + static steps</th><th>Dynamic mapping</th></tr></thead>
+      <tbody>
+        <tr><td>Variants</td><td>2 to 3</td><td>Many, growing</td></tr>
+        <tr><td>Readability on canvas</td><td>Every variant visible</td><td>One step; variants only in the References list</td></tr>
+        <tr><td>New variant</td><td>Change the model (new route and step)</td><td>Upload one stylesheet and extend the whitelist</td></tr>
+        <tr><td>Different receivers per variant</td><td>Natural</td><td>Needs dynamic receiver addresses too</td></tr>
+        <tr><td>Monitoring</td><td>MPL shows which step ran</td><td>Log the header value (custom header or attachment) to know which mapping ran</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.11 Variation 4: XSLT 1.0 compatible India stylesheet</h3>
+    <p>For legacy processors (for example migrating from systems that only run XSLT 1.0, or <code>xsltproc</code>), date formatting must be done with string functions:</p>
+    <div class="code"><div class="code-head"><span>XSLT 1.0 · date DD-MM-YYYY without format-date</span></div><pre><code>&lt;xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"&gt;
+  &lt;xsl:template match="/"&gt;
+    &lt;OrderDate&gt;
+      &lt;!-- 2026-11-28 becomes 28-11-2026 --&gt;
+      &lt;xsl:value-of select="concat(substring(//OrderDate, 9, 2), '-',
+                                   substring(//OrderDate, 6, 2), '-',
+                                   substring(//OrderDate, 1, 4))"/&gt;
+    &lt;/OrderDate&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <p>Run it with <code>xsltproc fmt.xsl test/order_IN.xml</code> (libxml2, open source) or with Saxon. Result: <code>&lt;OrderDate&gt;28-11-2026&lt;/OrderDate&gt;</code>.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>S/4HANA (<code>S4D</code> client 100) releases sales orders <code>4500000101</code> to <code>4500000110</code> for customer <code>500000</code> XYZ Retail Ltd. Fulfilment depends on the ship-to country: India orders go to the Pune warehouse SFTP (<code>sftp.abc-warehouse.example.com</code>, folder <code>/inbound/orders</code>), German orders to the Hamburg 3PL's HTTPS API. Each partner owns its format. Business wants new countries (US, NZ) added "without a project": ideally just a new stylesheet and one configuration value.</p>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant S4 as S/4HANA S4D
+  participant CPI as CPI ABC_S4_to_Partner_SalesOrder
+  participant WH as Pune warehouse SFTP
+  participant DE as Hamburg 3PL API
+  S4->>CPI: Sales order XML via Cloud Connector
+  CPI->>CPI: Property ABC_Country via XPath
+  CPI->>CPI: Router whitelist IN, DE
+  CPI->>CPI: Header ABC_MappingPath, XSLT by header
+  CPI->>WH: IN: file ORD_4500000101.xml
+  CPI->>DE: DE: POST de:Auftraege
+  CPI-->>S4: HTTP 200 accepted
+</pre>
+      <div class="diagram-caption">Figure: Production flow. Mapping is dynamic; receivers are chosen by a second Router after the XSLT step.</div>
+    </div>
+
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Mapping technique</td><td>XSLT 3.0</td><td>Developers maintain it, Git diffs in reviews, local Saxon tests in CI</td></tr>
+        <tr><td>Selection</td><td>Dynamic by header <code>ABC_MappingPath</code></td><td>New country = new stylesheet plus whitelist entry</td></tr>
+        <tr><td>Whitelist</td><td>Externalized parameter <code>ABC_SupportedCountries</code> = <code>IN,DE</code> used in the Router condition</td><td>Ops can extend it per tenant after transport without editing the model</td></tr>
+        <tr><td>Unknown country</td><td>Error End, alert mail to <code>integration-support@abc-manufacturing.example.com</code></td><td>An S/4 order must never silently disappear</td></tr>
+        <tr><td>Traceability</td><td>Custom header log of <code>ABC_MappingPath</code> (Topic 8)</td><td>Support sees in Monitor which mapping was used</td></tr>
+        <tr><td>Size</td><td>One order per message</td><td>Orders are small; XSLT in-memory model is fine</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build summary</h3>
+    <ol>
+      <li>Copy the lab iFlow as <code>ABC_S4_to_Partner_SalesOrder</code>, replace the HTTPS sender by the S/4 connection used in your landscape (Topic 32/33 later).</li>
+      <li>Router condition becomes <code>${property.ABC_Country} in '{{ABC_SupportedCountries}}'</code> with the externalized parameter (Topic 39). Verify the placeholder syntax in your release when externalizing.</li>
+      <li>After the XSLT step a second Router sends IN to the SFTP receiver and DE to the HTTP receiver.</li>
+      <li>Stylesheets live in Git (<code>abc-cpi-mappings</code> repo) with a <code>test/</code> folder of input and expected output pairs.</li>
+    </ol>
+
+    <h3>Test data in, result out</h3>
+    <table>
+      <thead><tr><th>Input</th><th>Mapping used</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td>4500000101, Country IN</td><td><code>mapping/ABC_Order_IN.xsl</code></td><td><code>WarehouseOrdersIN</code> file on SFTP</td></tr>
+        <tr><td>4500000102, Country DE</td><td><code>mapping/ABC_Order_DE.xsl</code></td><td><code>de:Auftraege</code> posted to 3PL</td></tr>
+        <tr><td>4500000103, Country US</td><td>none</td><td>Error End, alert mail, MPL Failed</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Monitoring in production</h3>
+    <ul>
+      <li>Monitor Message Processing filtered by artifact and a custom header <code>ABC_MappingPath</code> shows the split of IN vs DE volume.</li>
+      <li>A failed message with "resource not found" style text points to a deployment where a stylesheet was not uploaded.</li>
+      <li>Every stylesheet change runs the Saxon regression script in the pipeline before the iFlow is transported.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>Test request</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Method</td><td>POST</td></tr>
+        <tr><td>URL pattern</td><td><code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/bycountry</code></td></tr>
+        <tr><td>Headers</td><td><code>Content-Type: application/xml</code>, <code>Authorization: Bearer &lt;token&gt;</code></td></tr>
+        <tr><td>Auth</td><td>OAuth2 client credentials (or basic with clientid/clientsecret)</td></tr>
+        <tr><td>Body</td><td><code>order_IN.xml</code> / <code>order_DE.xml</code> from Chapter 4</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Local regression test with Saxon before every deploy</h3>
+    <div class="code"><div class="code-head"><span>Bash · test/run.sh (compare actual vs expected)</span></div><pre><code>#!/usr/bin/env bash
+set -e
+SAXON="$HOME/tools/saxon/saxon-he-12.5.jar:$HOME/tools/saxon/lib/*"
+for c in IN DE; do
+  java -cp "$SAXON" net.sf.saxon.Transform \
+    -s:test/order_$c.xml -xsl:mapping/ABC_Order_$c.xsl -o:test/actual_$c.xml \
+    ABC_MappingPath=mapping/ABC_Order_$c.xsl
+  if diff -q test/expected_$c.xml test/actual_$c.xml &gt; /dev/null; then
+    echo "PASS $c"
+  else
+    echo "FAIL $c"; diff test/expected_$c.xml test/actual_$c.xml; exit 1
+  fi
+done</code></pre></div>
+
+    <h3>What to check in Monitor</h3>
+    <ol class="steps">
+      <li><strong>Find the message</strong> <span class="path">Monitor → Integrations and APIs → Monitor Message Processing</span>, filter by artifact <code>ABC_Partner_to_CPI_OrderByCountry</code>.</li>
+      <li><strong>Open the log</strong> With Trace on, open the message and the step list. Select the step before <code>XSLT by country</code> and check that header <code>ABC_MappingPath</code> has the expected value.</li>
+      <li><strong>Compare payloads</strong> Look at the body before and after the XSLT step; download both if needed and diff them with your local output.</li>
+      <li><strong>Check the route</strong> For the NZ test the step list shows the default route and the <code>Error 400</code> Content Modifier.</li>
+    </ol>
+
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1. India</td><td>order_IN.xml</td><td>200, <code>WarehouseOrdersIN</code>, dates <code>28-11-2026</code>, amounts with 2 decimals</td><td>curl response; trace</td></tr>
+        <tr><td>2. Germany</td><td>order_DE.xml</td><td>200, <code>de:Auftraege</code> in 3PL namespace, date <code>29.11.2026</code></td><td>curl response</td></tr>
+        <tr><td>3. Unknown country</td><td>Country NZ</td><td>400, <code>&lt;Error&gt;Unsupported country NZ&lt;/Error&gt;</code></td><td>Status code; MPL route</td></tr>
+        <tr><td>4. Missing country</td><td>No <code>&lt;Country&gt;</code> element</td><td>400 with empty country in text (property is empty string)</td><td>Response body</td></tr>
+        <tr><td>5. Invalid date</td><td><code>&lt;OrderDate&gt;28.11.2026&lt;/OrderDate&gt;</code></td><td>500, MPL Failed, error mentions FORG0001 invalid date</td><td>MPL error details</td></tr>
+        <tr><td>6. Lower-case country</td><td><code>in</code></td><td>400 (whitelist is case sensitive); decide if you want <code>upper-case()</code> in the XPath</td><td>Response</td></tr>
+        <tr><td>7. Not XML</td><td>JSON body</td><td>500, XPath in Content Modifier fails to parse</td><td>MPL Failed at <code>Read country</code></td></tr>
+        <tr><td>8. Two orders</td><td>Orders with IN and DE order</td><td>Only the first order's country decides; both mapped with IN stylesheet</td><td>Shows the need for a splitter if orders are mixed</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+    <p>Saxon errors carry a standard W3C error code (for example <code>XPST0081</code>). In CPI the MPL error text contains the processor message; the exact wrapping text may differ by release. The codes below were reproduced with Saxon-HE 12.</p>
+
+    <h3>Problem 1: empty or almost empty output</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Output is just the root element, or counts are <code>0</code>; no error</td><td>Response body, trace after XSLT step</td><td>Source uses a namespace (often a default <code>xmlns</code>) but XPaths have no prefix</td><td>Add <code>xpath-default-namespace</code> or a prefix bound to the source URI (Chapter 5.5)</td><td>Always open the real payload from trace and check the root element for <code>xmlns</code></td></tr></tbody>
+    </table>
+
+    <h3>Problem 2: all text glued together</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Output like <code>4500000101 2026-11-28 500000 ...</code></td><td>Response body</td><td>Templates do not match (wrong path or namespace), built-in rules copy all text</td><td>Fix the match pattern; add an explicit <code>match="/"</code></td><td>Start each stylesheet from a known-good skeleton and test locally</td></tr></tbody>
+    </table>
+
+    <h3>Problem 3: XPST0081 namespace prefix not declared</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Saxon: <code>XPST0081 Namespace prefix 'ord' has not been declared</code></td><td>MPL error at the XSLT step; locally at compile</td><td>Prefix used in XPath without <code>xmlns:ord</code> on the stylesheet</td><td>Declare the prefix on <code>xsl:stylesheet</code>; add it to <code>exclude-result-prefixes</code></td><td>Local compile before upload</td></tr></tbody>
+    </table>
+
+    <h3>Problem 4: XPST0008 variable not declared</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Saxon: <code>XPST0008 Variable $Country has not been declared</code></td><td>MPL error at compile</td><td>You expected a header or property to "just exist" as <code>$Country</code></td><td>Declare <code>&lt;xsl:param name="Country"/&gt;</code> at top level; name must equal the header/property name (case sensitive)</td><td>Document every expected header in a comment at the top of the stylesheet</td></tr></tbody>
+    </table>
+
+    <h3>Problem 5: FORG0001 invalid value</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Saxon: <code>FORG0001 Invalid date "28.11.2026"</code></td><td>MPL error at runtime</td><td><code>xs:date()</code> requires ISO <code>YYYY-MM-DD</code>; the partner sent another format</td><td>Validate earlier (XML Validator, Topic 23) or guard: <code>if ($d castable as xs:date) then ... else ...</code></td><td>Agree on ISO formats in the interface contract</td></tr></tbody>
+    </table>
+
+    <h3>Problem 6: dynamic stylesheet not found</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>XSLT step fails stating the mapping/resource cannot be found or loaded (exact text varies by release)</td><td>MPL Failed at the XSLT step</td><td>Header missing, misspelt (<code>ABC_MappingPath</code> vs <code>ABC_Mappingpath</code>), wrong notation, or file not uploaded to <em>this</em> iFlow</td><td>Check the header value in trace; compare with the References list; adjust notation per SAP Help</td><td>Whitelist Router; log the header; deploy checklist "all stylesheets uploaded"</td></tr></tbody>
+    </table>
+
+    <h3>Problem 7: unwanted namespace declarations in output</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Root element carries <code>xmlns:xs</code> or source namespaces; partner schema validation fails</td><td>Receiver error; output</td><td>Prefixes declared on the stylesheet are copied to literal result elements</td><td><code>exclude-result-prefixes="xs o"</code>, <code>copy-namespaces="no"</code> on copy-of</td><td>Validate output against the partner XSD locally</td></tr></tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["XSLT step problem"] --> B{"MPL Failed?"}
+  B -- "no, output wrong" --> C{"Output empty or zero?"}
+  C -- "yes" --> D["Check source namespace"]
+  C -- "no" --> E{"Loose text in output?"}
+  E -- "yes" --> F["Templates not matching, fix paths"]
+  E -- "no" --> G["Diff with local Saxon output"]
+  B -- "yes" --> H{"Error code XPST?"}
+  H -- "yes" --> I["Compile error: prefix, variable, syntax"]
+  H -- "no" --> J{"Resource not found?"}
+  J -- "yes" --> K["Check header value and References"]
+  J -- "no" --> L["Runtime data error like FORG0001"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshooting decision tree for XSLT and dynamic mapping.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>Dynamic means invisible.</strong> Nobody sees on the canvas which mapping runs. Compensate: log the header as a custom header, name stylesheets with a strict pattern, and keep a README in the iFlow description.</li>
+      <li><strong>Whitelist before dynamic.</strong> Never build a resource path from raw external input without a Router check. A header from a partner is untrusted data.</li>
+      <li><strong>All dynamic resources must be in the same iFlow</strong> (unless your release supports global references). Teams that copy the iFlow for a new tenant sometimes forget a stylesheet that only one country uses, and find out on the first German order.</li>
+      <li><strong>Memory:</strong> the XSLT tree for a 50 MB XML can need several hundred MB. Split first, or use XSLT 3.0 streaming only if your CPI processor edition supports it (streaming is a Saxon-EE feature; check SAP Help before relying on it).</li>
+      <li><strong>Version attribute matters.</strong> <code>version="1.0"</code> on a 2.0 processor runs in backwards-compatible mode, where some behaviours (first item of a sequence, number conversion) differ. Use <code>3.0</code> or <code>2.0</code> unless you must stay portable to 1.0 engines.</li>
+      <li><strong>Doubles vs decimals:</strong> untyped arithmetic uses doubles; amounts like 12.50 x 3 can show floating noise. Cast to <code>xs:decimal</code> for money (Topic 20).</li>
+      <li><strong>Built-in editor vs Git:</strong> editing the XSLT in the CPI web editor is quick but leaves no history. Treat the tenant as a deployment target, Git as the source.</li>
+    </ul>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Test every stylesheet locally with Saxon-HE and keep expected outputs in Git</td><td>Develop by deploy-and-trace cycles only</td></tr>
+        <tr><td>Declare every header/property you read as a top-level <code>xsl:param</code> with a default</td><td>Rely on a parameter existing without a default</td></tr>
+        <tr><td>Use <code>exclude-result-prefixes</code> for every helper namespace</td><td>Let <code>xmlns:xs</code> leak to partners with strict schemas</td></tr>
+        <tr><td>Use the identity transform for "change one thing"</td><td>Rebuild a 200-field structure by hand to drop one field</td></tr>
+        <tr><td>Whitelist values that select a dynamic mapping</td><td>Build resource paths from raw partner headers</td></tr>
+        <tr><td>Name stylesheets <code>ABC_&lt;Object&gt;_&lt;Variant&gt;.xsl</code></td><td>Use <code>mapping1.xsl</code>, <code>new_final2.xsl</code></td></tr>
+        <tr><td>Prefer <code>apply-templates</code> for document-like inputs</td><td>Nest five <code>for-each</code> loops with <code>../../..</code> paths</td></tr>
+        <tr><td>Use specific paths (<code>/Orders/Order/Item</code>)</td><td>Use <code>//</code> everywhere on large documents</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story: the invisible namespace</span>A new supplier format went live and every order arrived at the warehouse with empty lines. No error anywhere. The supplier had added <code>xmlns="urn:supplier:orders:v2"</code> to their root element in a "minor" release. All XPaths silently matched nothing. Fix: <code>xpath-default-namespace</code> plus a check in the iFlow that rejects orders with zero items. Lesson: an empty result should be an error, not a success.</div>
+    <div class="callout warn"><span class="c-title">War story: the missing stylesheet in production</span>A dynamic mapping iFlow handled six countries. A developer added the US stylesheet in DEV via the web editor, but the transport was taken from an older package version. QA tests only covered IN and DE. The first US order in production failed with a resource error. Lesson: one regression test per supported value, and transports only from tagged package versions.</div>
+    <div class="callout warn"><span class="c-title">War story: the 1.0 stylesheet on a 3.0 engine</span>A stylesheet migrated from an old PI system with <code>version="1.0"</code> used <code>value-of select="Item/Material"</code> expecting the first item only. It worked, but a developer later changed the version to 3.0 "to use new functions", and suddenly the field contained all materials separated by spaces (in 2.0+ <code>value-of</code> outputs the whole sequence). Lesson: changing the version attribute is a behaviour change; retest everything.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is XSLT and what does the XSLT Mapping step do in CPI?</summary><div class="answer"><p>XSLT is a W3C language that transforms XML into XML, text or JSON using template rules. The XSLT Mapping step executes a stylesheet (Saxon processor) on the message body and replaces the body with the result. Headers and properties are available as parameters.</p></div></details>
+    <details class="qa"><summary>Q2. What is the difference between value-of and copy-of?</summary><div class="answer"><p><code>value-of</code> writes the string value (text only). <code>copy-of</code> copies the nodes themselves, including tags, attributes and children.</p></div></details>
+    <details class="qa"><summary>Q3. What is the identity transform?</summary><div class="answer"><p>A template (or <code>xsl:mode on-no-match="shallow-copy"</code> in 3.0) that copies every node unchanged. You add specific templates that override it to delete (empty template), rename or enrich particular nodes.</p></div></details>
+    <details class="qa"><summary>Q4. How does a stylesheet read a CPI header?</summary><div class="answer"><p>Declare a top-level <code>&lt;xsl:param name="HeaderName"/&gt;</code> with exactly the header name; CPI supplies headers and exchange properties as parameters. Use <code>$HeaderName</code> in XPath. Give it a default with <code>select</code> for local tests.</p></div></details>
+    <details class="qa"><summary>Q5. What does exclude-result-prefixes do?</summary><div class="answer"><p>It prevents namespace declarations that exist in the stylesheet (such as <code>xs</code> or a source prefix) from being copied onto literal result elements in the output.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. Ten partners, each with its own format, same source. How do you design it?</summary><div class="answer"><p>One iFlow; determine the partner (header or payload) into a property; Router whitelist; Content Modifier builds the mapping reference header; XSLT or Message Mapping step with Mapping Source Header; log the header; regression test per partner. Use separate receivers via dynamic addresses or a Router after the mapping if destinations differ.</p></div></details>
+    <details class="qa"><summary>Q7. The XSLT works on your laptop but returns an empty body in CPI. What do you check?</summary><div class="answer"><p>Compare the real payload from trace with your test file: namespaces, root element name, an envelope added by an adapter (for example SOAP), encoding or BOM. Then check the step's source (is the right stylesheet running?) and the header value for dynamic mappings.</p></div></details>
+    <details class="qa"><summary>Q8. Business wants to drop one confidential field from a large XML before sending. Approach?</summary><div class="answer"><p>Identity transform with one empty template for that field. It is short, robust against structure changes elsewhere and easy to review.</p></div></details>
+    <details class="qa"><summary>Q9. A partner sends lowercase country codes sometimes. How do you make the dynamic selection robust?</summary><div class="answer"><p>Normalize when extracting: XPath <code>upper-case(normalize-space(/Orders/Order[1]/Country))</code> in the Content Modifier (XPath 2.0 support permitting) or a small script; then whitelist the normalized value.</p></div></details>
+    <details class="qa"><summary>Q10. When do you choose Message Mapping over XSLT?</summary><div class="answer"><p>When business analysts maintain the logic, when the mapping is mostly field-to-field with value mapping lookups, or when the team has PI graphical mapping skills. XSLT wins for restructuring, grouping, identity edits, Git-based reviews and local testing.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. Error XPST0081. What happened?</summary><div class="answer"><p>A namespace prefix used in an XPath or pattern is not declared in the stylesheet. Declare <code>xmlns:prefix="uri"</code> on <code>xsl:stylesheet</code>.</p></div></details>
+    <details class="qa"><summary>Q12. Output contains all text values concatenated. Why?</summary><div class="answer"><p>No template matched the nodes, so the built-in rules processed children and copied text nodes. Usually wrong paths or a namespace mismatch.</p></div></details>
+    <details class="qa"><summary>Q13. The dynamic XSLT step fails for one country only. Where do you look?</summary><div class="answer"><p>Trace the header value; check that a stylesheet with exactly that name exists in the iFlow resources of the deployed version; check case sensitivity and the notation of the path.</p></div></details>
+
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. What are the risks of dynamic mapping and how do you mitigate them?</summary><div class="answer"><p>Hidden logic (mitigate: logging, naming conventions, documentation), missing resources after transport (tests per value, tagged versions), injection of arbitrary resource names (whitelist), different receivers per variant (combine with dynamic routing). Also all variants share deployment: one broken stylesheet ships with the others, so test all on every change.</p></div></details>
+    <details class="qa"><summary>Q15. How do you set up an XSLT development lifecycle for a team?</summary><div class="answer"><p>Git repository per package with <code>mapping/</code> and <code>test/</code>; Saxon-HE based regression script comparing expected outputs; code review; upload to DEV iFlow; transport via cTMS from tagged versions; never edit directly in QA/PROD.</p></div></details>
+
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw an iFlow that maps orders for IN, DE and US with different stylesheets, sends IN to SFTP, DE and US to HTTP APIs, and alerts on unknown countries.</summary><div class="answer"><p>Sender → CM (property Country, normalized) → Router (whitelist from externalized parameter; default → Exception path with alert mail and Error End) → CM (header <code>ABC_MappingPath</code>) → XSLT (source Header) → Router by country → SFTP receiver for IN, HTTP receiver with dynamic address from property for DE/US. Exception subprocess for technical errors with alert mail. Custom header logs <code>ABC_MappingPath</code> and OrderID.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">M-A-V-E-N</div>
+      <p><strong>Memory trick:</strong> a good XSLT developer is a maven of <strong>M</strong>atch (templates), <strong>A</strong>pply-templates (push), <strong>V</strong>alue-of vs copy-of, <strong>E</strong>xclude-result-prefixes, <strong>N</strong>amespaces.</p>
+      <p><strong>One-line trick:</strong> "Empty output, check the namespace; glued text, check the match."</p>
+      <p><strong>Real-life analogy:</strong> dynamic mapping is the receptionist who reads the envelope and picks the translator; XSLT is the translator's rulebook.</p>
+      <div class="flow-line"><span>Read country</span><i>→</i><span>Whitelist</span><i>→</i><span>Set header path</span><i>→</i><span>XSLT by header</span><i>→</i><span>Log which one</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Item</th><th>Remember</th></tr></thead>
+      <tbody>
+        <tr><td>Mapping Source</td><td>Integration Flow (static) or Header (dynamic)</td></tr>
+        <tr><td>Header Name</td><td>Header holding the stylesheet reference</td></tr>
+        <tr><td>Output Format</td><td>Bytes (default, safe) or String</td></tr>
+        <tr><td><code>xsl:param</code></td><td>Header/property with the same name</td></tr>
+        <tr><td>Identity</td><td><code>xsl:mode on-no-match="shallow-copy"</code></td></tr>
+        <tr><td>Default namespace</td><td><code>xpath-default-namespace</code></td></tr>
+        <tr><td>Saxon command</td><td><code>net.sf.saxon.Transform -s: -xsl: -o: name=value</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Dynamic Mapping &amp; XSLT Basics: 3-minute revision</span><span>Topic 19</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Dynamic mapping picks the stylesheet or mapping from a header at runtime; XSLT transforms XML with template rules</td></tr>
+          <tr><td>Why it exists</td><td>Many partner or country formats without one route per variant; code-based, testable, portable mappings</td></tr>
+          <tr><td>Key settings</td><td>Mapping Source (Integration Flow / Header), Resource, Header Name, Output Format (Bytes / String)</td></tr>
+          <tr><td>Expressions / code</td><td><code>match</code>, <code>apply-templates</code>, <code>value-of</code>, <code>for-each</code>, <code>copy-of</code>, AVT <code>{...}</code>, identity, <code>xsl:param</code></td></tr>
+          <tr><td>Typical errors</td><td>Namespace mismatch (empty output), built-in rules (glued text), XPST0081, XPST0008, FORG0001, resource not found</td></tr>
+          <tr><td>Performance tip</td><td>Whole document in memory: split large payloads; avoid <code>//</code> on big trees</td></tr>
+          <tr><td>Security tip</td><td>Whitelist any value that selects a mapping; never trust raw partner headers</td></tr>
+          <tr><td>Interview one-liner</td><td>"Headers come in as xsl:param; dynamic mapping reads its stylesheet from a header; empty output means namespace."</td></tr>
+          <tr><td>Memory trick</td><td>M-A-V-E-N</td></tr>
+          <tr><td>Senior tip</td><td>Git and Saxon regression tests are the source of truth; the tenant is only where it runs</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>Q1. Your XSLT outputs nothing for an input whose root is &lt;Orders xmlns="urn:abc"&gt;. Give two fixes.</summary><div class="answer"><p><code>xpath-default-namespace="urn:abc"</code> (2.0+), or declare <code>xmlns:a="urn:abc"</code> and write <code>a:Orders/a:Order</code>.</p></div></details>
+    <details class="qa"><summary>Q2. Which step settings make an XSLT step dynamic?</summary><div class="answer"><p>Processing tab: Mapping Source = Header and Header Name = the header that holds the stylesheet reference.</p></div></details>
+    <details class="qa"><summary>Q3. What does &lt;xsl:template match="Price"/&gt; do inside an identity transform?</summary><div class="answer"><p>Deletes every <code>Price</code> element: it matches and outputs nothing.</p></div></details>
+    <details class="qa"><summary>Q4. Evaluate sum(//Item/(Quantity * Price)) for the Chapter 4 India order.</summary><div class="answer"><p>30000 + 42500 + 1250 = <code>73750</code>.</p></div></details>
+    <details class="qa"><summary>Q5. How do you simulate a CPI header when running Saxon locally?</summary><div class="answer"><p>Pass it as a parameter on the command line: <code>HeaderName=value</code> after the options; the stylesheet declares <code>&lt;xsl:param name="HeaderName"/&gt;</code>.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: add the United States</span>
+      <p><strong>Goal:</strong> extend <code>ABC_Partner_to_CPI_OrderByCountry</code> with a US format, without changing the XSLT step.</p>
+      <p><strong>Input file:</strong> <code>order_IN.xml</code> with <code>&lt;Country&gt;US&lt;/Country&gt;</code> and <code>&lt;Currency&gt;USD&lt;/Currency&gt;</code>.</p>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>New stylesheet <code>ABC_Order_US.xsl</code>: root <code>&lt;USOrders&gt;</code>, date <code>MM/DD/YYYY</code>, each line as <code>&lt;Line sku="..." qty="..."/&gt;</code> using attributes only.</li>
+        <li>Drop <code>CustomerName</code> (privacy) but keep <code>Customer</code>.</li>
+        <li>Add a total attribute on the order: sum of quantity x price with two decimals.</li>
+        <li>Extend the Router whitelist to <code>IN,DE,US</code>.</li>
+        <li>Local Saxon test with expected output in Git.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> US order returns 200 and <code>&lt;USOrders&gt;</code>; IN and DE unchanged; NZ still 400; the MPL shows header <code>ABC_MappingPath</code> = <code>mapping/ABC_Order_US.xsl</code>.</p>
+      <p><strong>Stretch goal:</strong> move the whitelist into an externalized parameter and normalize the country with <code>upper-case()</code>.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Copy <code>ABC_Order_IN.xsl</code>; change the root to <code>USOrders</code> and the date picture to <code>[M01]/[D01]/[Y0001]</code>.</li>
+          <li>Replace the line block with <code>&lt;Line sku="{Material}" qty="{Quantity}"/&gt;</code> inside <code>xsl:for-each select="Item"</code>.</li>
+          <li>On the order element add <code>total="{format-number(sum(Item/(Quantity * Price)), '0.00')}"</code>.</li>
+          <li>Do not output <code>CustomerName</code>; output <code>&lt;Customer&gt;&lt;xsl:value-of select="Customer"/&gt;&lt;/Customer&gt;</code>.</li>
+          <li>Test: <code>java -cp $SAXON net.sf.saxon.Transform -s:test/order_US.xml -xsl:mapping/ABC_Order_US.xsl</code>; save as <code>expected_US.xml</code>.</li>
+          <li>Upload to the iFlow References; change Router condition to <code>${property.ABC_Country} in 'IN,DE,US'</code>; save, deploy, run all four curl tests.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

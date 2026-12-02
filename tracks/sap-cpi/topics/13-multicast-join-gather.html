@@ -1,0 +1,1004 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Multicast, Join &amp; Gather · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="13-multicast-join-gather.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 13 · Phase 1 · Foundations</div>
+    <h1>Multicast, Join &amp; Gather</h1>
+    <p>Send one message down several branches at once (or one after another), then bring the branch results back together into a single message with Join and Gather.</p>
+    <div class="hero-chips"><span>Parallel Multicast</span><span>Sequential Multicast</span><span>Routing Sequence</span><span>Join</span><span>Gather</span><span>Combine at XPath</span><span>Exception Subprocess</span><span>${exception.message}</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>In <a href="11-router-filter.html">Topic 11</a> you learned the <strong>Router</strong>: it looks at a message and sends it down <em>exactly one</em> route. In <a href="12-splitters.html">Topic 12</a> you learned the <strong>Splitter</strong>: it cuts one big message into many small ones that all travel the <em>same</em> route. This topic adds the third member of the family: the <strong>Multicast</strong>. A multicast takes one message and sends a <strong>full copy of it down every branch</strong>, so that several different things can happen to the same data.</p>
+    <p>Why does this exist? Because in real projects one business event usually interests several systems. When ABC Manufacturing creates a sales order in S/4HANA, the warehouse needs a pick request, finance needs a credit check record, and the CRM needs an order update. Without multicast you would build three separate iFlows that each receive the same order (three endpoints, three monitors, three places to fix). With multicast you receive the order once and fan it out inside one iFlow.</p>
+    <p>Fanning out raises the next question: what if the caller wants <em>one</em> answer back? That is what <strong>Join</strong> and <strong>Gather</strong> are for. Join collects the branches back into one path; Gather merges the branch payloads into one payload.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Think of a teacher who photocopies one exam paper and gives a copy to three examiners (multicast). Each examiner marks a different section on their own copy. At the end the teacher collects all three copies at one desk (Join) and staples them into one bundle (Gather). <strong>Parallel</strong> multicast means the examiners may work in any order; <strong>sequential</strong> multicast means examiner 1 must finish before examiner 2 starts, and if examiner 1 refuses, the others never see the paper.</div>
+
+    <h3>The business problems multicast solves</h3>
+    <div class="card-grid">
+      <div class="card"><h4>One event, many receivers</h4><p>One sales order goes to warehouse, finance and CRM with a single inbound endpoint and a single monitoring entry.</p></div>
+      <div class="card"><h4>Different formats per receiver</h4><p>Each branch can map, convert and enrich its own copy (XML for SFTP, JSON for CRM) without affecting the others.</p></div>
+      <div class="card"><h4>Controlled order</h4><p>Sequential multicast guarantees "post to finance first, notify CRM only after", which matters for dependent systems.</p></div>
+      <div class="card"><h4>One combined reply</h4><p>Join plus Gather lets a synchronous caller get one consolidated acknowledgement listing every system's result.</p></div>
+    </div>
+
+    <h3>Where multicast sits in an iFlow</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  S["Sender: S4D via HTTPS"] --> ST["Start Message"]
+  ST --> CM["Content Modifier: read OrderID"]
+  CM --> MC["Parallel Multicast"]
+  MC --> B1["Branch 1: Warehouse mapping"]
+  MC --> B2["Branch 2: Finance mapping"]
+  MC --> B3["Branch 3: CRM mapping"]
+  B1 --> J["Join"]
+  B2 --> J
+  B3 --> J
+  J --> G["Gather: Combine at XPath"]
+  G --> E["End Message: reply to sender"]
+</pre>
+      <div class="diagram-caption">Figure 13.1: Multicast fans the same message out to three branches. Join closes the fan, Gather merges the payloads, and one reply goes back.</div>
+    </div>
+
+    <h3>Terminology you will meet in this topic</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Meaning in plain words</th></tr></thead>
+      <tbody>
+        <tr><td>Multicast</td><td>Enterprise Integration Pattern (EIP) step that sends a copy of the same message to two or more branches.</td></tr>
+        <tr><td>Parallel Multicast</td><td>Multicast variant where the branches have no defined order. SAP describes the branches as processed in parallel; you must not rely on any order.</td></tr>
+        <tr><td>Sequential Multicast</td><td>Multicast variant where the branches run one after another in the order you define on the <strong>Routing Sequence</strong> tab.</td></tr>
+        <tr><td>Branch (route)</td><td>One outgoing connection (arrow) from the multicast step and all steps after it until Join or an End event.</td></tr>
+        <tr><td>Routing Sequence</td><td>Tab of the Sequential Multicast that lists every branch with an order number.</td></tr>
+        <tr><td>Join</td><td>Step that merges several branches back into one path. It does not change the payload by itself.</td></tr>
+        <tr><td>Gather</td><td>Step that combines the payloads arriving from Join (or from a Splitter) into one payload using an aggregation algorithm.</td></tr>
+        <tr><td>Incoming Format</td><td>Gather setting: Plain Text, XML (Same Format) or XML (Different Format).</td></tr>
+        <tr><td>Combine</td><td>Gather algorithm that puts all XML payloads one after another inside a wrapper element.</td></tr>
+        <tr><td>Combine at XPath</td><td>Gather algorithm that picks the nodes found by a source XPath from every payload and places them under a target root you name.</td></tr>
+        <tr><td>Concatenate</td><td>Gather algorithm for Plain Text: appends the bodies one after the other.</td></tr>
+        <tr><td>Exception Subprocess</td><td>A special area inside an integration process that starts with an <strong>Error Start</strong> event and runs only when a step throws an error.</td></tr>
+        <tr><td>Error End / Escalation End</td><td>End events that finish error handling: Error End leaves the message in status Failed, Escalation End in status Escalated (covered in depth in <a href="14-process-call-local-process.html">Topic 14</a> and <a href="27-exception-handling-jms-retry.html">Topic 27</a>).</td></tr>
+        <tr><td>Exchange copy</td><td>The Camel exchange (body, headers, properties) duplicated for every branch at the moment the multicast runs.</td></tr>
+        <tr><td><code>${exception.message}</code></td><td>Camel Simple expression that returns the text of the error that triggered the exception subprocess.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>S/4HANA system <code>S4D</code> sends sales order <code>4500000101</code> for customer <code>500000</code> (XYZ Retail Ltd.). The integration must: (1) send a pick request to the warehouse partner SFTP <code>sftp.abc-warehouse.example.com</code>, (2) post a finance record, (3) update Salesforce CRM, and (4) reply to S/4HANA with one acknowledgement that lists all three results. That is a textbook <strong>multicast + Join + Gather</strong> design, and it is exactly what you build in Chapter 4 (with simulated receivers so it runs on a trial tenant).</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Package</div><div class="v">ABC_Order_Integration</div></div>
+      <div class="data-card"><div class="k">iFlow</div><div class="v">ABC_S4_to_Multi_SalesOrder</div></div>
+      <div class="data-card"><div class="k">Branches</div><div class="v">WAREHOUSE, FINANCE, CRM</div></div>
+      <div class="data-card"><div class="k">Combine</div><div class="v">Gather: Combine at XPath</div></div>
+      <div class="data-card"><div class="k">Alert</div><div class="v">integration-support@abc-manufacturing.example.com</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>2.1 Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Hosts your Integration Suite tenant where you build the multicast iFlow.</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">sap.com BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Enable Integration Suite with the trial booster, then activate the Cloud Integration capability (<a href="05-integration-suite-setup.html">Topic 5</a>).</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>For a longer-lived tenant or a project tenant.</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Plans differ from trial; check which Integration Suite plan your subaccount has.</td></tr>
+        <tr><td>SAP Help Portal: Cloud Integration</td><td>Official reference for Multicast, Join, Gather and Exception Subprocess.</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com</a></td><td>Free</td><td>none needed</td><td>Search "Define Multicast" and "Define Gather".</td></tr>
+        <tr><td>API client: Postman</td><td>Call the iFlow endpoint with the sample order and a test header.</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a>, <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a>, <a href="https://curl.se" target="_blank" rel="noopener">curl</a></td><td>Every request in this page is also given as a <code>curl</code> line.</td></tr>
+        <tr><td>Code editor: Visual Studio Code</td><td>Prepare payloads, Groovy and XPath before pasting into CPI.</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">code.visualstudio.com</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>Add an XML extension for formatting.</td></tr>
+        <tr><td>XPath tester</td><td>Try the Gather "Combine from Source" XPath locally.</td><td>none (local tools)</td><td>Open source</td><td><a href="https://www.saxonica.com/download/java.xml" target="_blank" rel="noopener">Saxon-HE</a>, xmllint from <a href="https://gitlab.gnome.org/GNOME/libxml2" target="_blank" rel="noopener">libxml2</a></td><td><code>xmllint --xpath "//Ack" combined.xml</code></td></tr>
+        <tr><td>Gmail account with app password</td><td>SMTP server for the alert mail in the exception subprocess.</td><td><a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">Google app passwords</a></td><td>Free account</td><td><a href="https://mailpit.axllent.org" target="_blank" rel="noopener">Mailpit</a> (local SMTP, reach it only via Cloud Connector)</td><td>Needs 2-step verification on the Google account. Store the app password as User Credentials <code>ABC_GMAIL_SMTP</code>.</td></tr>
+        <tr><td>Apache Camel (optional)</td><td>See the multicast EIP running on your laptop, the engine CPI is built on.</td><td><a href="https://camel.apache.org" target="_blank" rel="noopener">camel.apache.org</a></td><td>Open source</td><td>none needed</td><td>Look at the Multicast EIP page; CPI wraps it in a graphical step.</td></tr>
+        <tr><td>JDK (only for Camel or Saxon)</td><td>Runs Java tools locally.</td><td><a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td><td>Open source</td><td>is itself open source</td><td>Any current LTS version is fine.</td></tr>
+        <tr><td>Git</td><td>Keep your scripts and payloads versioned.</td><td><a href="https://git-scm.com" target="_blank" rel="noopener">git-scm.com</a></td><td>Open source</td><td>none needed</td><td>Optional.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2.2 Roles and tenant capabilities</h3>
+    <ul>
+      <li><strong>PI_Integration_Developer</strong>: create and deploy the iFlow. <strong>PI_Administrator</strong>: create the security material (User Credentials) and set log levels. <strong>PI_Business_Expert</strong>: read message processing logs and payloads (needed to view trace content). In newer setups created with the Integration Suite booster, the role collection names can differ (for example the booster may create collections that start with the subaccount or with "PI_"); check <span class="path">BTP Cockpit → Security → Role Collections</span>.</li>
+      <li>A <strong>Process Integration Runtime</strong> service instance with plan <strong>integration-flow</strong> and a service key, so Postman can call your HTTPS endpoint (the role <code>ESBMessaging.send</code> must be granted to the instance). This is the same setup as <a href="07-first-iflow.html">Topic 7</a>.</li>
+      <li>Outbound internet SMTP from your tenant (for Gmail). This works on most tenants; if your company tenant blocks it, use an internal mail relay through Cloud Connector instead.</li>
+    </ul>
+
+    <h3>2.3 Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="06-cpi-architecture-camel.html">Topic 6</a>: exchange, headers vs properties vs body.</li>
+      <li><a href="07-first-iflow.html">Topic 7</a>: create, deploy and call an iFlow.</li>
+      <li><a href="08-monitoring-debugging.html">Topic 8</a>: trace and message processing log (MPL).</li>
+      <li><a href="09-content-modifier.html">Topic 9</a>: Content Modifier with XPath and constants.</li>
+      <li><a href="11-router-filter.html">Topic 11</a> and <a href="12-splitters.html">Topic 12</a>: router, splitter and Gather after a splitter.</li>
+    </ul>
+
+    <h3>2.4 Sample files you will use</h3>
+    <ul>
+      <li><code>order_4500000101.xml</code>: one ABC sales order (shown in Chapter 4, step 1).</li>
+      <li><code>orders_two.xml</code>: two orders for the Gather variations (Chapter 5).</li>
+      <li><code>SimulateBranchError.groovy</code>: a tiny script that throws an error on demand (Chapter 4).</li>
+    </ul>
+
+    <h3>2.5 Readiness checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Needed?</th><th>How to confirm</th></tr></thead>
+      <tbody>
+        <tr><td>Integration Suite tenant opens</td><td><span class="badge mandatory">Mandatory</span></td><td>Design area shows <strong>Integrations and APIs</strong>.</td></tr>
+        <tr><td>Package <code>ABC_Order_Integration</code> exists</td><td><span class="badge mandatory">Mandatory</span></td><td>Created in Topic 7; otherwise create it now.</td></tr>
+        <tr><td>Service key (clientid, clientsecret, tokenurl)</td><td><span class="badge mandatory">Mandatory</span></td><td>BTP Cockpit → Instances and Subscriptions → your instance → Service Keys.</td></tr>
+        <tr><td>Postman, Bruno or curl installed</td><td><span class="badge mandatory">Mandatory</span></td><td><code>curl --version</code> prints a version.</td></tr>
+        <tr><td>User Credentials <code>ABC_GMAIL_SMTP</code></td><td><span class="badge optional">Optional</span></td><td>Only for the alert mail part of the lab.</td></tr>
+        <tr><td>Saxon-HE or xmllint</td><td><span class="badge optional">Optional</span></td><td>For local XPath tests.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 What happens at runtime</h3>
+    <p>CPI is built on Apache Camel. When a message reaches a multicast step, Camel's multicast pattern runs underneath. In practical terms:</p>
+    <ol class="steps">
+      <li><strong>The exchange is copied</strong> For every outgoing branch a copy of the current exchange is created: the body, the message headers and the exchange properties as they are at that instant. Each branch works only on its own copy.</li>
+      <li><strong>Branches run independently</strong> A Content Modifier in branch 1 that changes the body or a header does <em>not</em> change what branch 2 sees. Branch 2 still starts from the original message.</li>
+      <li><strong>Order is decided by the variant</strong> Sequential Multicast runs branch 1 to completion, then branch 2, and so on, as defined on the <strong>Routing Sequence</strong> tab. Parallel Multicast gives no ordering promise. (SAP calls it parallel; on many tenants the branches are in fact executed one after another in an unspecified order, so do not count on a speed-up either. Treat it as "unordered", not as "multi-threaded".)</li>
+      <li><strong>Branches finish</strong> A branch either ends at its own End event (for example after sending to a receiver) or flows into a <strong>Join</strong>.</li>
+      <li><strong>Join and Gather recombine</strong> Join funnels the branch results into one path. Gather then builds one body from all the branch bodies, using the algorithm you selected. After Gather the flow continues with one message.</li>
+    </ol>
+
+    <div class="callout warn"><span class="c-title">Headers and properties after Gather</span>Gather builds a <em>new body</em>. Do not rely on a header or exchange property that you set <strong>inside</strong> a branch being available after Gather: what survives depends on the release and on the aggregation, and it is a frequent source of "my property is empty" tickets. The robust rule: set everything you need later <strong>before</strong> the multicast, or put branch results <strong>into the payload</strong> (for example an <code>&lt;Ack&gt;</code> element) so Gather carries them. Verify with trace in your own tenant.</div>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  IN["Incoming exchange: body, headers, properties"] --> MC["Multicast step"]
+  MC --> C1["Copy 1 of exchange"]
+  MC --> C2["Copy 2 of exchange"]
+  MC --> C3["Copy 3 of exchange"]
+  C1 --> P1["Branch steps change copy 1 only"]
+  C2 --> P2["Branch steps change copy 2 only"]
+  C3 --> P3["Branch steps change copy 3 only"]
+  P1 --> J["Join: one path again"]
+  P2 --> J
+  P3 --> J
+  J --> G["Gather: build one body"]
+  G --> OUT["Single exchange continues"]
+</pre>
+      <div class="diagram-caption">Figure 13.2: Inside the runtime. Every branch gets its own copy; only the bodies are merged by Gather.</div>
+    </div>
+
+    <h3>3.2 Memory and streaming</h3>
+    <ul>
+      <li>Each branch holds its own copy of the payload. A 20 MB order file multicast to 4 branches means roughly 4 copies in flight, plus the combined Gather result (which is the sum of all branch bodies). Memory grows with <em>payload size × branch count</em>.</li>
+      <li>Multicast needs the whole message to copy it, so a stream coming from the sender is read fully (cached) before the branches start. Do not expect splitter-style streaming through a multicast.</li>
+      <li>If you only need <em>part</em> of the message in each branch, reduce the payload <strong>before</strong> the multicast (XML Modifier, filter, mapping), or reduce it as the first step in each branch.</li>
+    </ul>
+
+    <h3>3.3 Configuration reference: Parallel Multicast</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Label on the canvas and in the MPL step list.</td><td><code>Fan out order</code></td><td>Give a meaningful name; MPL errors show step names.</td></tr>
+        <tr><td>(canvas)</td><td>Outgoing connections</td><td>2 or more</td><td>Each arrow from the multicast is one branch.</td><td>3 arrows</td><td>With only one arrow the step is pointless; the editor may flag it in the check.</td></tr>
+        <tr><td>(connection)</td><td><strong>Name</strong> of each branch arrow</td><td>Free text</td><td>Identifies the branch in the editor and MPL.</td><td><code>WAREHOUSE</code></td><td>Default names like "Route 1" make monitoring hard. Rename them.</td></tr>
+        <tr><td>Processing (if present)</td><td>Stop-on-exception style option</td><td>On / Off</td><td>Some step versions offer a setting to stop the other branches when one fails.</td><td>Off</td><td>Not present on every release or step version (label may differ by release; check SAP Help and your properties sheet).</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 Configuration reference: Sequential Multicast</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step label.</td><td><code>Post in order</code></td><td>none</td></tr>
+        <tr><td>Routing Sequence</td><td><strong>Order</strong></td><td>1, 2, 3 ...</td><td>Position in which the branch runs.</td><td>FINANCE = 1</td><td>Every branch must appear exactly once; reorder with the arrow buttons (UI controls may differ by release).</td></tr>
+        <tr><td>Routing Sequence</td><td><strong>Route Name</strong></td><td>Names of the outgoing connections</td><td>Which branch sits at that position.</td><td><code>FINANCE</code></td><td>Rename the connection first, then the new name appears here.</td></tr>
+        <tr><td>(behaviour)</td><td>Failure in a branch</td><td>none (built in)</td><td>When a branch fails, the branches after it in the sequence are not processed and the exchange goes to error handling.</td><td>FINANCE fails, CRM never runs</td><td>This is the main reason to choose sequential: dependent systems.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 Configuration reference: Join</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step label. Join has no other settings.</td><td><code>Join branches</code></td><td>Join alone does not merge payloads. Always follow it with Gather when you need one combined body.</td></tr>
+        <tr><td>(canvas)</td><td>Incoming connections</td><td>All branches you want to combine</td><td>Each branch arrow must point into the Join.</td><td>3 incoming arrows</td><td>A branch that ends in its own End event is not combined.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.6 Configuration reference: Gather</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step label.</td><td><code>Combine acks</code></td><td>none</td></tr>
+        <tr><td>Aggregation Strategy (tab label may differ by release)</td><td><strong>Incoming Format</strong></td><td>Plain Text, XML (Same Format), XML (Different Format)</td><td>Tells Gather what the branch bodies look like.</td><td>XML (Same Format)</td><td>"Same format" means same root and structure in every branch. If one branch returns JSON, Gather cannot treat it as XML.</td></tr>
+        <tr><td>Aggregation Strategy</td><td><strong>Aggregation Algorithm</strong></td><td>Plain Text: Concatenate. XML (Same Format): Combine or Combine at XPath. XML (Different Format): Combine</td><td>How bodies are merged.</td><td>Combine at XPath</td><td>The list of algorithms changes when you change Incoming Format.</td></tr>
+        <tr><td>Aggregation Strategy</td><td><strong>Combine from Source (XPath)</strong></td><td>XPath expression</td><td>Nodes taken from each branch body (only for Combine at XPath).</td><td><code>//Ack</code></td><td>If the XPath matches nothing in a branch, that branch contributes nothing, silently.</td></tr>
+        <tr><td>Aggregation Strategy</td><td><strong>Combine to Target (XPath)</strong></td><td>Simple absolute path</td><td>Root under which the selected nodes are placed.</td><td><code>/Acks</code></td><td>Use a simple path like <code>/Acks</code> or <code>/Root/Items</code>; complex expressions are not meaningful here.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.7 What each Gather option produces</h3>
+    <table>
+      <thead><tr><th>Incoming Format</th><th>Algorithm</th><th>Result shape</th><th>Use when</th></tr></thead>
+      <tbody>
+        <tr><td>XML (Same Format)</td><td>Combine</td><td>All branch documents placed one after another inside a wrapper (typically <code>multimap:Messages</code> / <code>multimap:Message1</code> with namespace <code>http://sap.com/xi/XI/SplitAndMerge</code>; check the exact wrapper in trace).</td><td>A mapping after Gather expects a multi-message structure.</td></tr>
+        <tr><td>XML (Same Format)</td><td>Combine at XPath</td><td>A clean document: your target root containing the selected nodes from every branch.</td><td>Most common in projects: you want <code>&lt;Acks&gt;&lt;Ack/&gt;&lt;Ack/&gt;&lt;/Acks&gt;</code>.</td></tr>
+        <tr><td>XML (Different Format)</td><td>Combine</td><td>Each branch document inside the wrapper, structures differ.</td><td>Branches return different document types (an order, an invoice, a status).</td></tr>
+        <tr><td>Plain Text</td><td>Concatenate</td><td>Branch bodies appended one after the other with no separator added.</td><td>CSV lines or text reports; end each branch body with a line break yourself.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.8 Exception behaviour per mode</h3>
+    <table>
+      <thead><tr><th>Situation</th><th>Parallel Multicast</th><th>Sequential Multicast</th></tr></thead>
+      <tbody>
+        <tr><td>One branch throws an error</td><td>The other branches are still processed (unless a stop option exists and is switched on in your step version). The overall message still ends in error.</td><td>The failing branch stops; branches later in the routing sequence are not processed.</td></tr>
+        <tr><td>Branches that already ran</td><td>Their receivers have already been called. There is no automatic rollback.</td><td>Same: earlier branches are not undone.</td></tr>
+        <tr><td>Exception Subprocess</td><td>Triggered for the error; runs once for the message, not once per branch.</td><td>Triggered for the error.</td></tr>
+        <tr><td>Gather result</td><td>Not reached (the main path is left for error handling).</td><td>Not reached.</td></tr>
+        <tr><td>MPL status</td><td>Failed (or Escalated / Completed depending on how the exception subprocess ends).</td><td>Same.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout danger"><span class="c-title">No rollback</span>Multicast is not a transaction. If WAREHOUSE succeeded and CRM failed, the warehouse already has the pick request. Design receivers to be idempotent (they accept the same order twice without harm) or add compensation logic. See <a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>.</div>
+
+    <h3>3.9 Configuration reference: Exception Subprocess and alert mail</h3>
+    <table>
+      <thead><tr><th>Element</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Exception Subprocess</td><td><strong>Name</strong></td><td>Free text</td><td>Container for error handling inside the Integration Process.</td><td><code>Handle errors</code></td><td>Must be placed inside the Integration Process box, not on the empty canvas.</td></tr>
+        <tr><td>Error Start event</td><td><strong>Name</strong></td><td>Free text</td><td>Entry point; added automatically with the subprocess.</td><td><code>Error Start</code></td><td>No settings; it fires for any unhandled error in the process.</td></tr>
+        <tr><td>Send step</td><td><strong>Name</strong></td><td>Free text</td><td>Calls a receiver asynchronously (no response read).</td><td><code>Send alert mail</code></td><td>Use Send, not Request Reply, for mail.</td></tr>
+        <tr><td>Mail receiver adapter, Connection</td><td><strong>Address</strong></td><td>host:port</td><td>SMTP server.</td><td><code>smtp.gmail.com:587</code></td><td>Port 587 with STARTTLS for Gmail.</td></tr>
+        <tr><td>Mail, Connection</td><td><strong>Proxy Type</strong></td><td>Internet, On-Premise</td><td>Internet for Gmail; On-Premise with a location ID for a mail server behind Cloud Connector.</td><td>Internet</td><td>Mailpit on your laptop needs On-Premise plus Cloud Connector.</td></tr>
+        <tr><td>Mail, Connection</td><td><strong>Protection</strong></td><td>Off, STARTTLS Optional, STARTTLS Mandatory, SMTPS (labels may differ by release)</td><td>Transport security.</td><td>STARTTLS Mandatory</td><td>Gmail refuses plain text login.</td></tr>
+        <tr><td>Mail, Connection</td><td><strong>Authentication</strong></td><td>None, Plain User/Password, Encrypted User/Password, OAuth2 (depends on release)</td><td>How CPI logs in to SMTP.</td><td>Plain User/Password over STARTTLS</td><td>"Plain" is acceptable only inside TLS.</td></tr>
+        <tr><td>Mail, Connection</td><td><strong>Credential Name</strong></td><td>Name of User Credentials</td><td>Security material holding user and app password.</td><td><code>ABC_GMAIL_SMTP</code></td><td>Name is case sensitive.</td></tr>
+        <tr><td>Mail, Processing</td><td><strong>From</strong> / <strong>To</strong> / <strong>Subject</strong> / <strong>Mail Body</strong></td><td>Text, Camel Simple allowed</td><td>Envelope and content of the mail.</td><td>Subject <code>CPI error ${header.OrderID}</code></td><td>For Gmail, From must be the authenticated account (or an alias you own).</td></tr>
+        <tr><td>Mail, Processing</td><td><strong>Body MIME-Type</strong></td><td>Text/Plain, Text/HTML and others</td><td>Format of the mail body.</td><td>Text/Plain</td><td>HTML bodies must be valid HTML.</td></tr>
+        <tr><td>Error End event</td><td><strong>Name</strong></td><td>Free text</td><td>Finishes the subprocess and keeps the message in status Failed; a synchronous caller receives an error.</td><td><code>Error End</code></td><td>Use End Message instead only if you deliberately want the caller to get a normal reply.</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout s4"><span class="c-title">Release and environment notes</span>Multicast, Join and Gather behave the same on Cloud Foundry and on the legacy Neo environment; Neo is end of life, so build on Cloud Foundry. New step versions sometimes add options (for example a stop-on-exception setting). When you open an old iFlow you may see an older step version; the properties sheet tells you the version, and newer options appear only after you use a newer step. Always check the current SAP Help page for "Define Multicast" and "Define Gather" for your tenant release.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>You will build <code>ABC_S4_to_Multi_SalesOrder</code>. It receives one order over HTTPS, fans it out to three branches (WAREHOUSE, FINANCE, CRM), each branch produces an acknowledgement, Join and Gather combine them into one <code>&lt;Acks&gt;</code> document, and the result goes back to the caller. Then you add an exception subprocess that mails an alert when a branch fails. The receivers are simulated with Content Modifiers so the lab runs on any trial tenant.</p>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  P["Postman"] --> SM["Start Message"]
+  SM --> CM1["Content Modifier: Read order keys"]
+  CM1 --> MC["Parallel Multicast"]
+  MC --> W["Build WAREHOUSE ack"]
+  MC --> F["Build FINANCE ack"]
+  MC --> GS["Groovy: SimulateBranchError"]
+  GS --> C["Build CRM ack"]
+  W --> J["Join"]
+  F --> J
+  C --> J
+  J --> G["Gather: Combine at XPath"]
+  G --> EM["End Message"]
+</pre>
+      <div class="diagram-caption">Figure 13.3: The lab iFlow. The Groovy step in the CRM branch lets you trigger a failure with a header.</div>
+    </div>
+
+    <h3>4.1 Input payload</h3>
+    <div class="code"><div class="code-head"><span>XML · order_4500000101.xml (request body)</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;CustomerName&gt;XYZ Retail Ltd.&lt;/CustomerName&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Currency&gt;INR&lt;/Currency&gt;
+    &lt;Item&gt;
+      &lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;Quantity&gt;2&lt;/Quantity&gt;
+      &lt;Price&gt;15000&lt;/Price&gt;
+    &lt;/Item&gt;
+    &lt;Item&gt;
+      &lt;Material&gt;PACK01&lt;/Material&gt;
+      &lt;Quantity&gt;2&lt;/Quantity&gt;
+      &lt;Price&gt;120&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+
+    <h3>4.2 Build the main flow</h3>
+    <ol class="steps">
+      <li><strong>Open the package</strong> Go to <span class="path">Integration Suite → Design → Integrations and APIs</span> and click <strong>ABC_Order_Integration</strong>. Click <strong>Edit</strong> (top right) if the package is in display mode.</li>
+      <li><strong>Create the iFlow</strong> On the <strong>Artifacts</strong> tab choose <span class="path">Add → Integration Flow</span>. Name: <code>ABC_S4_to_Multi_SalesOrder</code>. ID: accept the proposal. Description: <code>Topic 13 lab: multicast with join and gather</code>. Click <strong>Add</strong>, then open the iFlow and click <strong>Edit</strong>.</li>
+      <li><strong>Connect the sender</strong> Drag from the <strong>Sender</strong> box to the <strong>Start</strong> event. In the adapter list choose <strong>HTTPS</strong>. On the <strong>Connection</strong> tab enter Address <code>/abc/multicast/order</code>. Keep <strong>Authorization</strong> as <strong>User Role</strong> and the role <code>ESBMessaging.send</code>. Untick <strong>CSRF Protected</strong> for this lab so Postman does not need a token.</li>
+      <li><strong>Allow the test header</strong> Click an empty area of the canvas (outside the Integration Process) to open the iFlow properties. On <strong>Runtime Configuration</strong> set <strong>Allowed Header(s)</strong> to <code>SimulateError</code>. Without this, CPI drops the header coming from Postman.</li>
+      <li><strong>Read the order keys</strong> From the palette choose <span class="path">Transformation → Content Modifier</span> and drop it after Start. Name: <code>Read order keys</code>. On <strong>Exchange Property</strong> click <strong>Add</strong> twice:
+        <br>Name <code>OrderID</code>, Source Type <strong>XPath</strong>, Source Value <code>/Orders/Order/OrderID</code>, Data Type <code>java.lang.String</code>.
+        <br>Name <code>Customer</code>, Source Type <strong>XPath</strong>, Source Value <code>/Orders/Order/Customer</code>, Data Type <code>java.lang.String</code>.
+        <br>On <strong>Message Header</strong> add Name <code>OrderID</code>, Source Type <strong>Expression</strong>, Source Value <code>${property.OrderID}</code> (useful for the mail subject and for MPL search).</li>
+      <li><strong>Add the multicast</strong> From the palette choose <span class="path">Routing → Multicast → Parallel Multicast</span>. Drop it after <strong>Read order keys</strong> and connect the two. Name: <code>Fan out order</code>.</li>
+      <li><strong>Branch 1: WAREHOUSE</strong> Add a Content Modifier below the multicast. Connect the multicast to it. Name: <code>Build WAREHOUSE ack</code>. On <strong>Message Body</strong> choose Type <strong>Expression</strong> and paste body B1 (section 4.3). Click the arrow between multicast and this step and set its <strong>Name</strong> to <code>WAREHOUSE</code>.</li>
+      <li><strong>Branch 2: FINANCE</strong> Add another Content Modifier, connect it from the multicast, name <code>Build FINANCE ack</code>, body B2. Name the arrow <code>FINANCE</code>.</li>
+      <li><strong>Branch 3: CRM</strong> Add a Groovy Script step (<span class="path">Transformation → Script → Groovy Script</span>), connect it from the multicast, name it <code>SimulateBranchError</code>, click the <strong>Create</strong> (+) icon on the step, paste the script from section 4.4 and click <strong>OK</strong>. After the script add a Content Modifier <code>Build CRM ack</code> with body B3. Name the arrow from the multicast <code>CRM</code>.</li>
+      <li><strong>Add Join</strong> From <span class="path">Routing → Join</span> drop a Join to the right of the three branches. Connect the last step of each branch to the Join (three arrows in). Name: <code>Join branches</code>.</li>
+      <li><strong>Add Gather</strong> From <span class="path">Routing → Gather</span> drop it after Join and connect them. Name <code>Combine acks</code>. Set <strong>Incoming Format</strong> = <strong>XML (Same Format)</strong>, <strong>Aggregation Algorithm</strong> = <strong>Combine at XPath</strong>, <strong>Combine from Source (XPath)</strong> = <code>//Ack</code>, <strong>Combine to Target (XPath)</strong> = <code>/Acks</code>.</li>
+      <li><strong>Connect to End</strong> Connect Gather to the <strong>End</strong> (End Message) event. Delete any leftover default connection from Start to End.</li>
+      <li><strong>Check the model</strong> Click <strong>Check</strong> (if your release shows it) or simply <strong>Save</strong>. Fix any red markers: usually an unconnected arrow.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>A diamond-like multicast icon with three labelled arrows (WAREHOUSE, FINANCE, CRM), a Join with three incoming arrows, then Gather and End. No red error markers on any step.</div>
+
+    <h3>4.3 Branch bodies (Content Modifier, Message Body, Type Expression)</h3>
+    <div class="code"><div class="code-head"><span>XML + Camel Simple · B1 Build WAREHOUSE ack</span></div><pre><code>&lt;Ack&gt;
+  &lt;System&gt;WAREHOUSE&lt;/System&gt;
+  &lt;OrderID&gt;${property.OrderID}&lt;/OrderID&gt;
+  &lt;Status&gt;PICK_REQUEST_CREATED&lt;/Status&gt;
+  &lt;Target&gt;sftp.abc-warehouse.example.com/inbound/orders&lt;/Target&gt;
+&lt;/Ack&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML + Camel Simple · B2 Build FINANCE ack</span></div><pre><code>&lt;Ack&gt;
+  &lt;System&gt;FINANCE&lt;/System&gt;
+  &lt;OrderID&gt;${property.OrderID}&lt;/OrderID&gt;
+  &lt;Status&gt;CREDIT_CHECK_PASSED&lt;/Status&gt;
+  &lt;Target&gt;Customer ${property.Customer}&lt;/Target&gt;
+&lt;/Ack&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML + Camel Simple · B3 Build CRM ack</span></div><pre><code>&lt;Ack&gt;
+  &lt;System&gt;CRM&lt;/System&gt;
+  &lt;OrderID&gt;${property.OrderID}&lt;/OrderID&gt;
+  &lt;Status&gt;OPPORTUNITY_UPDATED&lt;/Status&gt;
+  &lt;Target&gt;Salesforce&lt;/Target&gt;
+&lt;/Ack&gt;</code></pre></div>
+    <p>Each branch replaces its own copy of the body with a small <code>&lt;Ack&gt;</code>. Because the copies are independent, branch 1 replacing the body does not affect branch 2.</p>
+
+    <h3>4.4 The error simulator</h3>
+    <div class="code"><div class="code-head"><span>Groovy · SimulateBranchError.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    // Header comes from Postman; allowed via Runtime Configuration
+    def simulate = message.getHeader("SimulateError", String)
+    if (simulate == "CRM") {
+        throw new Exception("CRM system unavailable (simulated) for order " +
+                message.getProperty("OrderID"))
+    }
+    return message   // normal case: do nothing
+}</code></pre></div>
+
+    <h3>4.5 Deploy and call</h3>
+    <ol class="steps">
+      <li><strong>Save and deploy</strong> Click <strong>Save</strong>, then <strong>Deploy</strong>. Confirm the dialog (choose the runtime profile Cloud Integration if asked).</li>
+      <li><strong>Watch deployment</strong> Open <span class="path">Monitor → Integrations and APIs → Manage Integration Content → All</span>, search <code>ABC_S4_to_Multi_SalesOrder</code> and wait for status <strong>Started</strong>. Copy the endpoint URL shown on the <strong>Endpoints</strong> tab.</li>
+      <li><strong>Get a token in Postman</strong> In a new request choose <strong>Authorization → OAuth 2.0</strong>, Grant type <strong>Client Credentials</strong>, Access Token URL = <code>tokenurl</code> from the service key, Client ID and Client Secret from the key. Click <strong>Get New Access Token</strong> and <strong>Use Token</strong>. (Basic authentication with clientid and clientsecret also works on most tenants.)</li>
+      <li><strong>Send the order</strong> Method <strong>POST</strong>, URL = your endpoint (pattern <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/multicast/order</code>), header <code>Content-Type: application/xml</code>, body = the input payload. Click <strong>Send</strong>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Shell · curl (any OS)</span></div><pre><code>curl -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/multicast/order" \
+  -u "&lt;clientid&gt;:&lt;clientsecret&gt;" \
+  -H "Content-Type: application/xml" \
+  --data-binary @order_4500000101.xml</code></pre></div>
+
+    <h3>4.6 Expected output (happy path)</h3>
+    <div class="code"><div class="code-head"><span>XML · HTTP 200 response body</span></div><pre><code>&lt;Acks&gt;
+  &lt;Ack&gt;
+    &lt;System&gt;WAREHOUSE&lt;/System&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Status&gt;PICK_REQUEST_CREATED&lt;/Status&gt;
+    &lt;Target&gt;sftp.abc-warehouse.example.com/inbound/orders&lt;/Target&gt;
+  &lt;/Ack&gt;
+  &lt;Ack&gt;
+    &lt;System&gt;FINANCE&lt;/System&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Status&gt;CREDIT_CHECK_PASSED&lt;/Status&gt;
+    &lt;Target&gt;Customer 500000&lt;/Target&gt;
+  &lt;/Ack&gt;
+  &lt;Ack&gt;
+    &lt;System&gt;CRM&lt;/System&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Status&gt;OPPORTUNITY_UPDATED&lt;/Status&gt;
+    &lt;Target&gt;Salesforce&lt;/Target&gt;
+  &lt;/Ack&gt;
+&lt;/Acks&gt;</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>HTTP 200 and three <code>&lt;Ack&gt;</code> elements. With Parallel Multicast the order of the three elements is not guaranteed; it may differ from this listing. Formatting (line breaks, an XML declaration at the top) can differ slightly. In <span class="path">Monitor → Integrations and APIs → Monitor Message Processing</span> the message is <strong>Completed</strong>.</div>
+
+    <h3>4.7 Make the order deterministic with Sequential Multicast</h3>
+    <ol class="steps">
+      <li><strong>Swap the step</strong> Back in Design click <strong>Edit</strong>. Right-click the Parallel Multicast and delete it, or simpler: add <span class="path">Routing → Multicast → Sequential Multicast</span> next to it, reconnect <strong>Read order keys</strong> to it, move the three branch arrows to start from it, and delete the parallel one.</li>
+      <li><strong>Rename the arrows again</strong> If names were lost, set them to <code>WAREHOUSE</code>, <code>FINANCE</code>, <code>CRM</code>.</li>
+      <li><strong>Set the Routing Sequence</strong> Select the Sequential Multicast, open <strong>Routing Sequence</strong>. Arrange: Order 1 <code>FINANCE</code>, Order 2 <code>WAREHOUSE</code>, Order 3 <code>CRM</code>. (Business reason: no pick request before the credit check passes.)</li>
+      <li><strong>Save, deploy, call again</strong> The response now always lists FINANCE, WAREHOUSE, CRM in that order.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · response with Sequential Multicast (FINANCE, WAREHOUSE, CRM)</span></div><pre><code>&lt;Acks&gt;
+  &lt;Ack&gt;&lt;System&gt;FINANCE&lt;/System&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Status&gt;CREDIT_CHECK_PASSED&lt;/Status&gt;&lt;Target&gt;Customer 500000&lt;/Target&gt;&lt;/Ack&gt;
+  &lt;Ack&gt;&lt;System&gt;WAREHOUSE&lt;/System&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Status&gt;PICK_REQUEST_CREATED&lt;/Status&gt;&lt;Target&gt;sftp.abc-warehouse.example.com/inbound/orders&lt;/Target&gt;&lt;/Ack&gt;
+  &lt;Ack&gt;&lt;System&gt;CRM&lt;/System&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Status&gt;OPPORTUNITY_UPDATED&lt;/Status&gt;&lt;Target&gt;Salesforce&lt;/Target&gt;&lt;/Ack&gt;
+&lt;/Acks&gt;</code></pre></div>
+
+    <h3>4.8 Add the exception subprocess with an alert mail</h3>
+    <ol class="steps">
+      <li><strong>Create the credential</strong> Go to <span class="path">Monitor → Integrations and APIs → Manage Security → Security Material → Create → User Credentials</span>. Name <code>ABC_GMAIL_SMTP</code>, Type <strong>User Credentials</strong>, User = your Gmail address, Password = the 16-character app password. <strong>Deploy</strong>.</li>
+      <li><strong>Add the subprocess</strong> In the iFlow (Edit mode) choose <span class="path">Process → Exception Subprocess</span> and drop it inside the Integration Process box, below the main flow. It comes with an <strong>Error Start</strong> and an <strong>End</strong> event.</li>
+      <li><strong>Build the mail text</strong> Inside the subprocess add a Content Modifier <code>Build alert text</code> after Error Start. Message Body, Type <strong>Expression</strong>: paste the alert body from section 4.9.</li>
+      <li><strong>Add a Send step</strong> Add <span class="path">Call → External Call → Send</span> after the Content Modifier. Name <code>Send alert mail</code>.</li>
+      <li><strong>Add a mail receiver</strong> Drag a <strong>Receiver</strong> participant below the subprocess, name it <code>MAIL_SUPPORT</code>. Drag from the Send step to the receiver and choose adapter <strong>Mail</strong>.</li>
+      <li><strong>Mail Connection tab</strong> Address <code>smtp.gmail.com:587</code>, Proxy Type <strong>Internet</strong>, Protection <strong>STARTTLS Mandatory</strong>, Authentication <strong>Plain User/Password</strong>, Credential Name <code>ABC_GMAIL_SMTP</code>.</li>
+      <li><strong>Mail Processing tab</strong> From = your Gmail address, To = <code>integration-support@abc-manufacturing.example.com</code> (for the lab use a mailbox you can read), Subject = <code>[CPI] Order ${header.OrderID} failed in ABC_S4_to_Multi_SalesOrder</code>, Mail Body = <code>${in.body}</code>, Body MIME-Type <strong>Text/Plain</strong>.</li>
+      <li><strong>Finish with Error End</strong> Delete the default End event of the subprocess and add <span class="path">Events → Error End Event</span> after the Send step. This keeps the message status <strong>Failed</strong> and returns an error to Postman.</li>
+      <li><strong>Save and deploy</strong> Then call again with header <code>SimulateError: CRM</code>.</li>
+    </ol>
+
+    <h3>4.9 Alert body and the failure response</h3>
+    <div class="code"><div class="code-head"><span>Text + Camel Simple · Build alert text (Message Body)</span></div><pre><code>Integration flow : ABC_S4_to_Multi_SalesOrder
+Order            : ${property.OrderID}
+Customer         : ${property.Customer}
+Time (UTC)       : ${date:now:yyyy-MM-dd HH:mm:ss}
+MPL ID           : ${property.SAP_MessageProcessingLogID}
+Error            : ${exception.message}
+
+Action: open Monitor Message Processing, search the MPL ID, check the CRM branch.</code></pre></div>
+    <div class="code"><div class="code-head"><span>Shell · curl with the error header</span></div><pre><code>curl -i -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/multicast/order" \
+  -u "&lt;clientid&gt;:&lt;clientsecret&gt;" \
+  -H "Content-Type: application/xml" \
+  -H "SimulateError: CRM" \
+  --data-binary @order_4500000101.xml</code></pre></div>
+    <div class="code"><div class="code-head"><span>Text · mail received (example)</span></div><pre><code>Subject: [CPI] Order 4500000101 failed in ABC_S4_to_Multi_SalesOrder
+
+Integration flow : ABC_S4_to_Multi_SalesOrder
+Order            : 4500000101
+Customer         : 500000
+Time (UTC)       : 2026-12-02 09:41:07
+MPL ID           : AGd1x...(your MPL ID)
+Error            : java.lang.Exception: CRM system unavailable (simulated) for order 4500000101
+
+Action: open Monitor Message Processing, search the MPL ID, check the CRM branch.</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>Postman shows an HTTP 500 response (the exact error body text depends on the release and on whether error details are returned to the sender). The MPL status is <strong>Failed</strong> with the error text from the script. The mail arrives within a minute. The exact form of <code>${exception.message}</code> (with or without the class name prefix) can differ; check your mail.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 Expressions used in the lab, line by line</h3>
+    <table>
+      <thead><tr><th>Expression</th><th>Where</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>/Orders/Order/OrderID</code></td><td>Content Modifier, property OrderID (XPath)</td><td>Reads the order number from the incoming XML before the fan-out, so every branch has it.</td></tr>
+        <tr><td><code>${property.OrderID}</code></td><td>Branch bodies</td><td>Inserts the property value into the ack text. Works because the property was set before the multicast and was copied into every branch.</td></tr>
+        <tr><td><code>${header.OrderID}</code></td><td>Mail subject</td><td>Headers are also available in the exception subprocess.</td></tr>
+        <tr><td><code>//Ack</code></td><td>Gather, Combine from Source</td><td>Selects every <code>Ack</code> element anywhere in each branch body.</td></tr>
+        <tr><td><code>/Acks</code></td><td>Gather, Combine to Target</td><td>Creates the root element <code>Acks</code> and places all selected nodes under it.</td></tr>
+        <tr><td><code>${exception.message}</code></td><td>Alert body</td><td>The error text that started the exception subprocess.</td></tr>
+        <tr><td><code>${property.SAP_MessageProcessingLogID}</code></td><td>Alert body</td><td>The MPL ID, so support can find the message in Monitor quickly.</td></tr>
+        <tr><td><code>${date:now:yyyy-MM-dd HH:mm:ss}</code></td><td>Alert body</td><td>Current timestamp (tenant time, normally UTC).</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 Groovy script explained</h3>
+    <table>
+      <thead><tr><th>Line</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>import com.sap.gateway.ip.core.customdev.util.Message</code></td><td>The CPI message class every script uses.</td></tr>
+        <tr><td><code>def Message processData(Message message)</code></td><td>Entry function CPI calls by default.</td></tr>
+        <tr><td><code>message.getHeader("SimulateError", String)</code></td><td>Reads the header as a String (null if absent).</td></tr>
+        <tr><td><code>throw new Exception(...)</code></td><td>Any uncaught exception marks the step as failed and triggers the exception subprocess.</td></tr>
+        <tr><td><code>return message</code></td><td>Hand the unchanged message to the next step.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Variation 1: Gather with XML (Same Format) and Combine</h3>
+    <p>Change Gather to <strong>Combine</strong> (no XPath). The branch documents are wrapped instead of being merged under your own root. Typical result (wrapper may differ by release; confirm in trace):</p>
+    <div class="code"><div class="code-head"><span>XML · output of Combine</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;multimap:Messages xmlns:multimap="http://sap.com/xi/XI/SplitAndMerge"&gt;
+  &lt;multimap:Message1&gt;
+    &lt;Ack&gt;&lt;System&gt;WAREHOUSE&lt;/System&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Status&gt;PICK_REQUEST_CREATED&lt;/Status&gt;&lt;Target&gt;sftp.abc-warehouse.example.com/inbound/orders&lt;/Target&gt;&lt;/Ack&gt;
+    &lt;Ack&gt;&lt;System&gt;FINANCE&lt;/System&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Status&gt;CREDIT_CHECK_PASSED&lt;/Status&gt;&lt;Target&gt;Customer 500000&lt;/Target&gt;&lt;/Ack&gt;
+    &lt;Ack&gt;&lt;System&gt;CRM&lt;/System&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Status&gt;OPPORTUNITY_UPDATED&lt;/Status&gt;&lt;Target&gt;Salesforce&lt;/Target&gt;&lt;/Ack&gt;
+  &lt;/multimap:Message1&gt;
+&lt;/multimap:Messages&gt;</code></pre></div>
+    <p>Use this when a Message Mapping with a multi-message source (see <a href="16-message-mapping-basics.html">Topic 16</a>) comes next. For a simple reply, Combine at XPath is cleaner.</p>
+
+    <h3>Variation 2: XML (Different Format) and Combine</h3>
+    <p>Real receivers rarely return the same structure. Suppose FINANCE returns <code>&lt;CreditCheck&gt;</code> and WAREHOUSE returns <code>&lt;PickRequest&gt;</code>:</p>
+    <div class="code"><div class="code-head"><span>XML · branch bodies with different roots</span></div><pre><code>&lt;!-- WAREHOUSE branch --&gt;
+&lt;PickRequest&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;PickID&gt;WH-778812&lt;/PickID&gt;&lt;/PickRequest&gt;
+
+&lt;!-- FINANCE branch --&gt;
+&lt;CreditCheck&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Limit&gt;5000000&lt;/Limit&gt;&lt;Result&gt;OK&lt;/Result&gt;&lt;/CreditCheck&gt;</code></pre></div>
+    <p>Set Incoming Format <strong>XML (Different Format)</strong>; the only algorithm is <strong>Combine</strong>. Output (wrapper as in Variation 1; exact element naming may differ by release):</p>
+    <div class="code"><div class="code-head"><span>XML · output of Different Format Combine</span></div><pre><code>&lt;multimap:Messages xmlns:multimap="http://sap.com/xi/XI/SplitAndMerge"&gt;
+  &lt;multimap:Message1&gt;
+    &lt;PickRequest&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;PickID&gt;WH-778812&lt;/PickID&gt;&lt;/PickRequest&gt;
+    &lt;CreditCheck&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Limit&gt;5000000&lt;/Limit&gt;&lt;Result&gt;OK&lt;/Result&gt;&lt;/CreditCheck&gt;
+  &lt;/multimap:Message1&gt;
+&lt;/multimap:Messages&gt;</code></pre></div>
+    <p>Then use an XSLT (<a href="19-dynamic-mapping-xslt-basics.html">Topic 19</a>) or a mapping to build the final reply. Alternative: make every branch end with a small normalising Content Modifier that produces the same <code>&lt;Ack&gt;</code> shape, so you can stay with Combine at XPath. Seniors usually prefer that: it keeps the Gather simple.</p>
+
+    <h3>Variation 3: Plain Text and Concatenate (CSV report)</h3>
+    <p>Each branch produces one CSV line. Note the line break at the end of each body (press Enter after the line in the body editor).</p>
+    <div class="code"><div class="code-head"><span>Text · branch bodies (Message Body, Type Expression)</span></div><pre><code>WAREHOUSE;${property.OrderID};PICK_REQUEST_CREATED
+
+FINANCE;${property.OrderID};CREDIT_CHECK_PASSED
+
+CRM;${property.OrderID};OPPORTUNITY_UPDATED
+</code></pre></div>
+    <p>Gather: Incoming Format <strong>Plain Text</strong>, Algorithm <strong>Concatenate</strong>. Output (order depends on the multicast variant):</p>
+    <div class="code"><div class="code-head"><span>Text · output of Concatenate</span></div><pre><code>WAREHOUSE;4500000101;PICK_REQUEST_CREATED
+FINANCE;4500000101;CREDIT_CHECK_PASSED
+CRM;4500000101;OPPORTUNITY_UPDATED</code></pre></div>
+    <p>If you forget the trailing line break, you get one long line: <code>WAREHOUSE;4500000101;PICK_REQUEST_CREATEDFINANCE;...</code>. Add a header line with a Content Modifier after Gather if needed.</p>
+
+    <h3>Variation 4: branch that ends on its own (no Join)</h3>
+    <p>Not every branch must come back. A common design: branches WAREHOUSE and FINANCE are joined for the reply, while an AUDIT branch writes a copy somewhere and ends with its own End event.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  MC["Sequential Multicast"] --> A["AUDIT: Send to archive"]
+  A --> AE["End event of AUDIT branch"]
+  MC --> W["WAREHOUSE ack"]
+  MC --> F["FINANCE ack"]
+  W --> J["Join"]
+  F --> J
+  J --> G["Gather"]
+  G --> EM["End Message"]
+</pre>
+      <div class="diagram-caption">Figure 13.4: The AUDIT branch is a fire-and-forget branch; only WAREHOUSE and FINANCE are combined.</div>
+    </div>
+    <div class="callout warn"><span class="c-title">Check the result</span>Which branch's body reaches the sender when some branches end on their own is easy to get wrong. Always connect the branches you want in the reply to Join, and test with trace that the final body is the Gather output.</div>
+
+    <h3>Variation 5: Gather with a namespaced payload</h3>
+    <p>If branch bodies carry a namespace, for example <code>&lt;ns0:Ack xmlns:ns0="urn:abc:ack"&gt;</code>, the XPath <code>//Ack</code> finds nothing. Declare the prefix in the iFlow: click the empty canvas, open <strong>Runtime Configuration</strong>, set <strong>Namespace Mapping</strong> to <code>xmlns:ns0=urn:abc:ack</code>, then use <code>//ns0:Ack</code> as Combine from Source. (Same technique as for XPath in Content Modifier and Router, see <a href="03-data-formats-xml-json-csv.html">Topic 3</a>.)</p>
+    <div class="code"><div class="code-head"><span>XML · namespaced branch body and matching Gather settings</span></div><pre><code>&lt;ns0:Ack xmlns:ns0="urn:abc:ack"&gt;
+  &lt;System&gt;FINANCE&lt;/System&gt;
+  &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+&lt;/ns0:Ack&gt;
+
+Runtime Configuration &gt; Namespace Mapping : xmlns:ns0=urn:abc:ack
+Gather &gt; Combine from Source (XPath)      : //ns0:Ack
+Gather &gt; Combine to Target (XPath)        : /Acks</code></pre></div>
+
+    <h3>Variation 6: normalise a JSON branch response into an Ack (Groovy)</h3>
+    <p>Salesforce or a REST finance service usually answers in JSON. Gather in XML mode cannot use JSON, so the branch converts the response into the shared <code>&lt;Ack&gt;</code> shape before reaching Join. Example response from the CRM call:</p>
+    <div class="code"><div class="code-head"><span>JSON · CRM response body inside the branch</span></div><pre><code>{
+  "id": "0065g00000XyZ12AAB",
+  "success": true,
+  "errors": []
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/JsonToAck.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonSlurper
+import groovy.xml.XmlUtil
+
+def Message processData(Message message) {
+    def json    = new JsonSlurper().parseText(message.getBody(String))
+    def orderId = message.getProperty("OrderID") ?: ""
+    def status  = json.success ? "OPPORTUNITY_UPDATED" : "CRM_REJECTED"
+    def ref     = XmlUtil.escapeXml(json.id ?: "")
+    message.setBody("&lt;Ack&gt;&lt;System&gt;CRM&lt;/System&gt;&lt;OrderID&gt;${orderId}&lt;/OrderID&gt;" +
+                    "&lt;Status&gt;${status}&lt;/Status&gt;&lt;Reference&gt;${ref}&lt;/Reference&gt;&lt;/Ack&gt;")
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>new JsonSlurper().parseText(...)</code></td><td>Turns the JSON text into Groovy maps and lists.</td></tr>
+        <tr><td><code>json.success ? ... : ...</code></td><td>Maps the boolean result into a business status.</td></tr>
+        <tr><td><code>XmlUtil.escapeXml(...)</code></td><td>Escapes characters like <code>&amp;</code> so the Ack stays valid XML.</td></tr>
+        <tr><td><code>message.setBody(...)</code></td><td>Replaces the branch body with the Ack; Gather sees XML from every branch.</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>XML · branch output after the script</span></div><pre><code>&lt;Ack&gt;&lt;System&gt;CRM&lt;/System&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Status&gt;OPPORTUNITY_UPDATED&lt;/Status&gt;&lt;Reference&gt;0065g00000XyZ12AAB&lt;/Reference&gt;&lt;/Ack&gt;</code></pre></div>
+
+    <h3>5.3 Test the Gather XPath locally</h3>
+    <div class="code"><div class="code-head"><span>Shell · xmllint on a saved branch body</span></div><pre><code># Save one branch body from trace as ack_finance.xml, then:
+xmllint --xpath "//Ack/System/text()" ack_finance.xml
+# prints: FINANCE
+
+# Saxon-HE (Java) can evaluate XPath 2.0/3.1 via a tiny XQuery:
+java -cp saxon-he.jar net.sf.saxon.Query -s:ack_finance.xml -qs:"//Ack"</code></pre></div>
+
+    <h3>5.4 The same pattern in open-source Apache Camel (optional)</h3>
+    <p>CPI's multicast is Camel's Multicast EIP with a graphical editor on top. If you want to see the mechanics locally, the Camel Java DSL below expresses the sequential, stop-on-error variant. You do not need this for CPI; it simply makes the "copy per branch" idea visible.</p>
+    <div class="code"><div class="code-head"><span>Java · Apache Camel route (local practice only)</span></div><pre><code>from("timer:demo?repeatCount=1")
+    .setBody(constant("&lt;Order&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;/Order&gt;"))
+    .multicast()                 // like CPI Multicast
+        .stopOnException()       // like the sequential behaviour on failure
+        .to("direct:finance", "direct:warehouse", "direct:crm")
+    .end()
+    .log("All branches done");
+
+from("direct:finance").log("FINANCE got ${body}");
+from("direct:warehouse").log("WAREHOUSE got ${body}");
+from("direct:crm").log("CRM got ${body}");</code></pre></div>
+    <table>
+      <thead><tr><th>Camel option</th><th>Closest CPI idea</th></tr></thead>
+      <tbody>
+        <tr><td><code>multicast()</code> without parallel processing</td><td>Branches run one after another</td></tr>
+        <tr><td><code>parallelProcessing()</code></td><td>Real thread-parallel branches (CPI does not expose a thread setting)</td></tr>
+        <tr><td><code>stopOnException()</code></td><td>Sequential Multicast stopping later branches</td></tr>
+        <tr><td>Aggregation strategy</td><td>Join + Gather</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+
+    <h3>6.1 Business requirement</h3>
+    <p>When a sales order is released in S/4HANA <code>S4D</code> (client 100), ABC Manufacturing wants: the credit check record posted to the finance service first; only if that succeeds, the pick request written as XML to the warehouse partner SFTP folder <code>/inbound/orders</code>; and Salesforce updated in parallel with an audit copy. S/4HANA calls synchronously and needs one status reply. Any failure must alert <code>integration-support@abc-manufacturing.example.com</code> within minutes.</p>
+
+    <h3>6.2 Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant S4 as S4D S/4HANA
+  participant CPI as CPI iFlow
+  participant FIN as Finance service
+  participant WH as Warehouse SFTP
+  participant CRM as Salesforce
+  participant MAIL as Gmail SMTP
+  S4->>CPI: POST sales order 4500000101
+  CPI->>FIN: Branch 1 FINANCE, credit record
+  FIN-->>CPI: OK
+  CPI->>WH: Branch 2 WAREHOUSE, pick request XML
+  CPI->>CRM: Branch 3 CRM, order update
+  CRM-->>CPI: 200 OK
+  CPI-->>S4: Combined Acks reply
+  CPI->>MAIL: Alert mail only on failure
+</pre>
+      <div class="diagram-caption">Figure 13.5: Sequential multicast so that FINANCE runs first. Join and Gather build the reply. The exception subprocess mails support.</div>
+    </div>
+
+    <h3>6.3 Configuration decisions and reasons</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Multicast variant</td><td>Sequential</td><td>The pick request must not exist when the credit check fails. Sequential stops later branches on error.</td></tr>
+        <tr><td>Routing Sequence</td><td>1 FINANCE, 2 WAREHOUSE, 3 CRM</td><td>Dependency order. CRM last because it is informational.</td></tr>
+        <tr><td>Keys before fan-out</td><td>Content Modifier sets <code>OrderID</code>, <code>Customer</code> as properties and <code>OrderID</code> as header</td><td>Every branch and the exception subprocess need them.</td></tr>
+        <tr><td>Per-branch normalisation</td><td>Each branch ends with a Content Modifier building <code>&lt;Ack&gt;</code></td><td>Lets Gather use XML (Same Format) + Combine at XPath, no extra mapping.</td></tr>
+        <tr><td>Receiver calls</td><td>FINANCE and CRM: Request Reply (HTTP); WAREHOUSE: Send (SFTP)</td><td>SFTP has no business reply; HTTP replies are checked.</td></tr>
+        <tr><td>Error handling</td><td>Exception subprocess: alert mail then Error End</td><td>S/4HANA must see a failure and the MPL must stay Failed for monitoring.</td></tr>
+        <tr><td>Payload size</td><td>Orders under 1 MB; no special measures</td><td>Three copies of a small order are harmless.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>6.4 Build summary</h3>
+    <ol class="steps">
+      <li><strong>Start</strong> HTTPS sender <code>/abc/s4/salesorder</code>, Allowed Header(s) empty (none needed in production).</li>
+      <li><strong>Read keys</strong> Content Modifier with XPath properties.</li>
+      <li><strong>Sequential Multicast</strong> Three branches named FINANCE, WAREHOUSE, CRM.</li>
+      <li><strong>FINANCE</strong> Mapping to finance JSON, Request Reply to the finance API, Content Modifier building <code>&lt;Ack&gt;</code> from the response.</li>
+      <li><strong>WAREHOUSE</strong> XSLT to pick-request XML, Send to SFTP receiver <code>sftp.abc-warehouse.example.com</code> folder <code>/inbound/orders</code>, file name <code>PICK_${property.OrderID}.xml</code>, then Content Modifier for <code>&lt;Ack&gt;</code> (the body after Send is unchanged, so the Ack must be built explicitly).</li>
+      <li><strong>CRM</strong> Request Reply to Salesforce (HTTP or Open Connectors), Ack.</li>
+      <li><strong>Join, Gather</strong> Combine at XPath <code>//Ack</code> to <code>/Acks</code>.</li>
+      <li><strong>Exception subprocess</strong> Build alert, Send via Mail, Error End.</li>
+    </ol>
+
+    <h3>6.5 Test data in and result out</h3>
+    <div class="code"><div class="code-head"><span>XML · production-like input from S4D</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000104&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Currency&gt;INR&lt;/Currency&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;5&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Quantity&gt;40&lt;/Quantity&gt;&lt;Price&gt;850&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · reply to S4D</span></div><pre><code>&lt;Acks&gt;
+  &lt;Ack&gt;&lt;System&gt;FINANCE&lt;/System&gt;&lt;OrderID&gt;4500000104&lt;/OrderID&gt;&lt;Status&gt;CREDIT_CHECK_PASSED&lt;/Status&gt;&lt;/Ack&gt;
+  &lt;Ack&gt;&lt;System&gt;WAREHOUSE&lt;/System&gt;&lt;OrderID&gt;4500000104&lt;/OrderID&gt;&lt;Status&gt;FILE_WRITTEN&lt;/Status&gt;&lt;File&gt;PICK_4500000104.xml&lt;/File&gt;&lt;/Ack&gt;
+  &lt;Ack&gt;&lt;System&gt;CRM&lt;/System&gt;&lt;OrderID&gt;4500000104&lt;/OrderID&gt;&lt;Status&gt;OPPORTUNITY_UPDATED&lt;/Status&gt;&lt;/Ack&gt;
+&lt;/Acks&gt;</code></pre></div>
+
+    <h3>6.6 Production monitoring</h3>
+    <ul>
+      <li>Log level <strong>Info</strong> in production; switch to <strong>Trace</strong> only for a short analysis (trace expires automatically).</li>
+      <li>A custom header in the MPL (for example via a script with <code>messageLog.addCustomHeaderProperty("OrderID", ...)</code>, see <a href="08-monitoring-debugging.html">Topic 8</a>) lets support search by order number.</li>
+      <li>Alert mails carry the MPL ID. Support opens <span class="path">Monitor → Integrations and APIs → Monitor Message Processing</span>, pastes the ID, and sees which branch step failed in the processing log.</li>
+      <li>A weekly review checks the ratio of Failed to Completed messages for this iFlow.</li>
+    </ul>
+
+    <h3>6.7 Support runbook for this iFlow</h3>
+    <table>
+      <thead><tr><th>Alert says</th><th>Likely branch</th><th>First action</th><th>Safe to reprocess?</th></tr></thead>
+      <tbody>
+        <tr><td>Credit check rejected or finance API error</td><td>FINANCE (runs first)</td><td>Check finance API status, then ask S/4HANA to resend</td><td>Yes: nothing else was sent yet</td></tr>
+        <tr><td>SFTP connection or permission error</td><td>WAREHOUSE</td><td>Check partner SFTP and Cloud Connector, run the SFTP connectivity test</td><td>Only if finance tolerates a duplicate post</td></tr>
+        <tr><td>Salesforce error</td><td>CRM</td><td>Check CRM credentials and API limits</td><td>Careful: finance and warehouse already processed; update CRM manually or via a CRM-only resend</td></tr>
+        <tr><td>Mail step error inside the alert</td><td>Exception subprocess</td><td>Check <code>ABC_GMAIL_SMTP</code>; the original error is still in the MPL</td><td>Not applicable</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+
+    <h3>7.1 How to test</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Method</td><td>POST</td></tr>
+        <tr><td>URL pattern</td><td><code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/multicast/order</code> (exact host is shown in your tenant on the Endpoints tab)</td></tr>
+        <tr><td>Headers</td><td><code>Content-Type: application/xml</code>; optional <code>SimulateError: CRM</code></td></tr>
+        <tr><td>Auth</td><td>OAuth 2.0 client credentials from the service key, or Basic with clientid/clientsecret</td></tr>
+        <tr><td>Body</td><td><code>order_4500000101.xml</code></td></tr>
+      </tbody>
+    </table>
+    <p><strong>Simulation:</strong> in the iFlow editor you can start a simulation (where your release offers it) between two steps, for example from <strong>Read order keys</strong> to <strong>Combine acks</strong>, paste the input body and see the Gather result without deploying. Simulation does not call real receivers, which suits this lab.</p>
+    <p><strong>Trace:</strong> <span class="path">Monitor → Manage Integration Content → select the iFlow → Log Configuration → Log Level: Trace</span>. Send a message, open the MPL and click <strong>Trace</strong> (or the processing log step view). Click each step to see the body, headers and properties of each branch copy.</p>
+
+    <h3>7.2 Simulation, click by click</h3>
+    <ol class="steps">
+      <li><strong>Open the iFlow in Edit mode</strong> Simulation works on the design model, so you do not need to deploy first.</li>
+      <li><strong>Set the start point</strong> Click the arrow after <strong>Start</strong> and choose the simulation start option from the context icons (icon names may differ by release; check SAP Help "Simulate an Integration Flow").</li>
+      <li><strong>Set the end point</strong> Click the arrow between <strong>Combine acks</strong> and <strong>End</strong> and choose the simulation end option.</li>
+      <li><strong>Provide input</strong> In the start point dialog paste the order XML as Body. Add header <code>SimulateError</code> only for a negative test.</li>
+      <li><strong>Run</strong> Click <strong>Run Simulation</strong>. Click the envelope icons on each arrow to inspect body, headers and properties per branch.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>An envelope icon on every arrow; the one after Gather shows the combined <code>&lt;Acks&gt;</code>. Steps that call real receivers cannot be simulated, which is one more reason to keep receiver calls separate from logic.</div>
+
+    <h3>7.3 What to check in Monitor</h3>
+    <ul>
+      <li><strong>Status</strong>: Completed (happy path) or Failed (simulated error).</li>
+      <li><strong>Processing log</strong>: you see the multicast, then each branch's steps. In sequential mode they appear in routing order; in parallel mode the order varies.</li>
+      <li><strong>Trace of Gather</strong>: input bodies per branch and one output body.</li>
+      <li><strong>Error details</strong>: the step name <code>SimulateBranchError</code> and the exception text.</li>
+    </ul>
+
+    <h3>7.4 Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>T1 Happy path parallel</td><td>Order 4500000101, no header</td><td>HTTP 200, 3 Acks (any order)</td><td>Response body, MPL Completed</td></tr>
+        <tr><td>T2 Happy path sequential</td><td>Same, sequential multicast</td><td>Acks in order FINANCE, WAREHOUSE, CRM</td><td>Response body, trace step order</td></tr>
+        <tr><td>T3 CRM failure, sequential (CRM last)</td><td>Header <code>SimulateError: CRM</code></td><td>HTTP 500, MPL Failed, alert mail, FINANCE and WAREHOUSE steps executed</td><td>MPL log shows both branches ran before CRM</td></tr>
+        <tr><td>T4 Failure in first branch, sequential</td><td>Move the script to FINANCE, header <code>SimulateError: CRM</code></td><td>WAREHOUSE and CRM never run</td><td>Trace: no steps of later branches</td></tr>
+        <tr><td>T5 Failure, parallel</td><td>Parallel multicast, header <code>SimulateError: CRM</code></td><td>Other branches still run; message Failed</td><td>Trace shows WAREHOUSE and FINANCE steps</td></tr>
+        <tr><td>T6 Missing OrderID (negative)</td><td>Body without <code>&lt;OrderID&gt;</code></td><td>Acks contain empty <code>&lt;OrderID/&gt;</code>; still Completed</td><td>Shows why validation (Topic 23) belongs before the fan-out</td></tr>
+        <tr><td>T7 Wrong XPath (negative)</td><td>Gather source <code>//ack</code> (lowercase)</td><td>Empty or near-empty <code>&lt;Acks/&gt;</code></td><td>XPath is case sensitive; trace of Gather</td></tr>
+        <tr><td>T8 Header not allowed (negative)</td><td>Remove <code>SimulateError</code> from Allowed Header(s)</td><td>No failure even with header sent</td><td>Header absent in trace</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h3>Problem 1: Gather output is empty</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Reply is <code>&lt;Acks/&gt;</code> or missing branch data</td><td>Postman response, Gather trace</td><td>Combine from Source XPath does not match (case, namespace, wrong path)</td><td>Open trace of Gather input, copy a body, test XPath with xmllint, correct the XPath or add Namespace Mapping</td><td>Normalise branch outputs to one known structure</td></tr></tbody></table>
+
+    <h3>Problem 2: Branch results arrive in a random order</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Consumer complains the order of Acks changes</td><td>Response body</td><td>Parallel Multicast gives no ordering guarantee</td><td>Switch to Sequential Multicast and set the Routing Sequence, or sort after Gather with XSLT</td><td>Never let a consumer depend on parallel order</td></tr></tbody></table>
+
+    <h3>Problem 3: Property empty after Gather</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td><code>${property.PickID}</code> empty in a step after Gather</td><td>Trace after Gather</td><td>Property was set inside a branch; branch-level changes are not reliably merged back</td><td>Put the value into the branch payload and read it with XPath after Gather</td><td>Rule: branch results travel in the body</td></tr></tbody></table>
+
+    <h3>Problem 4: Receiver called although an earlier step failed</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Warehouse got a pick request for an order whose finance post failed</td><td>Partner complaint, MPL</td><td>Parallel multicast continues other branches after a failure</td><td>Use Sequential Multicast with FINANCE first</td><td>Choose the variant by dependency, not by habit</td></tr></tbody></table>
+
+    <h3>Problem 5: Alert mail not sent</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Message Failed but no mail; MPL shows an authentication or connection error on the mail step</td><td>MPL of the failed message</td><td>Wrong app password, Protection not STARTTLS, port wrong, or credential name mismatch</td><td>Check <span class="path">Manage Security → Security Material → ABC_GMAIL_SMTP</span>, re-enter the app password, set Protection STARTTLS Mandatory, Address <code>smtp.gmail.com:587</code>. Use <strong>Connectivity Tests</strong> (SMTP tab) in Monitor to test</td><td>Test the alert path during build, not on the first production failure</td></tr></tbody></table>
+
+    <h3>Problem 6: Deployment error on Join or Gather</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Deploy fails or the editor marks a step as having an invalid connection</td><td>Design editor markers, deployment status in Manage Integration Content</td><td>A branch is not connected, Gather placed without a Join after multicast, or an arrow points the wrong way</td><td>Reconnect every branch into Join, Join into Gather; remove dangling arrows</td><td>Lay out branches top to bottom and Join on the right so arrows are clear</td></tr></tbody></table>
+
+    <h3>Problem 7: Out of memory or very slow with large files</h3>
+    <table><thead><tr><th>Symptom</th><th>Where</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Long processing time, memory related errors with big payloads</td><td>MPL duration, tenant health</td><td>Every branch holds a full copy; Gather holds the sum</td><td>Reduce the payload before multicast; send only needed fields per branch; consider a splitter first</td><td>Load test with realistic file sizes</td></tr></tbody></table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Multicast iFlow problem"] --> B{"Message status Failed?"}
+  B -->|Yes| C["Open MPL: which branch step failed"]
+  C --> D{"Error in mail step?"}
+  D -->|Yes| E["Check credential, port, STARTTLS"]
+  D -->|No| F["Fix the failing branch step"]
+  B -->|No| G{"Reply body wrong?"}
+  G -->|Empty Acks| H["Test Gather XPath, namespaces"]
+  G -->|Wrong order| I["Use Sequential Multicast"]
+  G -->|Missing values| J["Move values into payload before Gather"]
+  G -->|No| K["Check performance and payload size"]
+</pre>
+      <div class="diagram-caption">Figure 13.6: Troubleshooting decision tree for multicast iFlows.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+
+    <h3>9.1 The decision guide: multicast vs splitter vs router</h3>
+    <table>
+      <thead><tr><th>Question</th><th>Router</th><th>Multicast</th><th>Splitter</th></tr></thead>
+      <tbody>
+        <tr><td>How many outputs per message?</td><td>Exactly one route</td><td>Every branch</td><td>One per piece</td></tr>
+        <tr><td>What does each output contain?</td><td>The full message</td><td>The full message (copy)</td><td>A part of the message</td></tr>
+        <tr><td>Different logic per output?</td><td>Yes, per route</td><td>Yes, per branch</td><td>No, same steps for every piece</td></tr>
+        <tr><td>Number of outputs known at design time?</td><td>Yes</td><td>Yes (fixed branches)</td><td>No (depends on data)</td></tr>
+        <tr><td>Recombine with</td><td>Nothing needed (one route)</td><td>Join + Gather</td><td>Gather (no Join)</td></tr>
+        <tr><td>Example</td><td>IN orders to S/4, US orders to Salesforce</td><td>Same order to finance, warehouse and CRM</td><td>One file with 500 orders into 500 messages</td></tr>
+      </tbody>
+    </table>
+    <p><strong>Combination patterns:</strong> "send to some receivers depending on data" (a recipient list) is built as multicast where each branch starts with a Router whose default route ends the branch, or as a Router before the multicast. A "split then fan out" design puts a Splitter first and a multicast inside the loop; watch the memory multiplication.</p>
+
+    <h3>9.2 Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Name every branch arrow (WAREHOUSE, FINANCE, CRM).</td><td>Leave "Route 1, Route 2"; nobody can read the MPL later.</td></tr>
+        <tr><td>Set keys (IDs, flags) as properties before the multicast.</td><td>Expect a property set in branch 2 to be visible in branch 3.</td></tr>
+        <tr><td>Use Sequential Multicast when branches depend on each other.</td><td>Use Parallel Multicast and hope the order works out.</td></tr>
+        <tr><td>Normalise each branch output to one shape before Gather.</td><td>Feed JSON from one branch and XML from another into one Gather.</td></tr>
+        <tr><td>Make receivers idempotent; there is no rollback.</td><td>Assume a failed branch undoes the successful ones.</td></tr>
+        <tr><td>Keep branches short; move heavy logic into Local Integration Processes (<a href="14-process-call-local-process.html">Topic 14</a>).</td><td>Draw 15 steps per branch on one canvas.</td></tr>
+        <tr><td>Reduce payload before fan-out.</td><td>Multicast a 50 MB file to 5 branches.</td></tr>
+        <tr><td>Consider JMS decoupling per receiver for async high-volume cases (<a href="27-exception-handling-jms-retry.html">Topic 27</a>).</td><td>Use multicast as a reliable delivery mechanism; it has no per-branch retry.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>9.3 Design trade-offs seniors discuss</h3>
+    <ul>
+      <li><strong>Multicast vs separate iFlows via JMS:</strong> multicast is simple and gives one reply, but one slow or failing receiver affects the whole message and a retry re-sends to <em>all</em> receivers. For asynchronous, high-volume or independent receivers, a common pattern is: receive once, write to one JMS queue per receiver (or publish to an Event Mesh topic), and let separate iFlows deliver with their own retry.</li>
+      <li><strong>Retry semantics:</strong> if the sender retries the whole message after a CRM failure, FINANCE and WAREHOUSE receive the order again. Either receivers deduplicate, or you track per-branch success (Data Store or Idempotent Process Call, <a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>).</li>
+      <li><strong>Timeouts add up:</strong> in sequential mode the reply time is the sum of all branch times. A synchronous S/4HANA caller with a 60 second timeout fails if three receivers take 25 seconds each.</li>
+      <li><strong>Naming and transport:</strong> branch names and step names are part of the design; changing them changes the MPL view that support runbooks reference. Document them.</li>
+    </ul>
+
+    <div class="callout warn"><span class="c-title">War story 1: the double pick</span>A retail client used Parallel Multicast to send orders to the warehouse and to an ERP posting service. The ERP service was down for an hour. The sender (an SAP system) retried every failed message. Each retry sent the order to the warehouse again, which picked and shipped some orders twice. Fix: Sequential Multicast with ERP first, plus an idempotency check on the warehouse side keyed by order number. Lesson: a multicast failure is a partial success, and retries replay the successful branches.</div>
+    <div class="callout warn"><span class="c-title">War story 2: the vanishing property</span>A developer set <code>property.InvoiceNumber</code> inside the FINANCE branch and used it after Gather to build a reply. In the test tenant it seemed to work; after a step version update it was empty. Hours of analysis later the team agreed a rule: branch results must be in the body. The Ack pattern from this topic became the team template.</div>
+    <div class="callout warn"><span class="c-title">War story 3: the silent Gather</span>A partner changed its response to include a default namespace. The Gather XPath <code>//Status</code> stopped matching; the reply to the caller lost that branch's data without any error, and the issue was only noticed in month-end reconciliation. Fix: Namespace Mapping plus a check after Gather (a Router that raises an error when the count of Ack nodes is not 3).</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is a multicast in CPI?</summary><div class="answer"><p>A routing step that sends a copy of the same message to two or more branches so that each branch can process it differently. It exists as Parallel Multicast and Sequential Multicast.</p></div></details>
+    <details class="qa"><summary>Q2. Difference between Parallel and Sequential Multicast?</summary><div class="answer"><p>Sequential runs branches one after another in the order defined on the Routing Sequence tab and stops later branches when one fails. Parallel has no defined order and, on failure, the other branches still run. Both end the message in error if a branch fails (unless handled).</p></div></details>
+    <details class="qa"><summary>Q3. Why do you need Join and Gather?</summary><div class="answer"><p>Join brings the branches back into one path; it does not touch the payload. Gather merges the payloads of the incoming branches into one body using an algorithm (Combine, Combine at XPath, Concatenate).</p></div></details>
+    <details class="qa"><summary>Q4. Which Gather algorithms exist?</summary><div class="answer"><p>For Plain Text: Concatenate. For XML (Same Format): Combine and Combine at XPath. For XML (Different Format): Combine.</p></div></details>
+    <details class="qa"><summary>Q5. Does each branch see changes made in another branch?</summary><div class="answer"><p>No. Each branch gets its own copy of the exchange at the moment the multicast runs. Changes stay inside that branch.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. An order must go to finance, and only after finance succeeds, to the warehouse. Design?</summary><div class="answer"><p>Sequential Multicast with Routing Sequence FINANCE 1, WAREHOUSE 2. If FINANCE fails, WAREHOUSE is not processed. Add an exception subprocess for alerting. Alternatively a plain linear flow (FINANCE call, then WAREHOUSE call) also works and is even simpler when there is no third independent branch.</p></div></details>
+    <details class="qa"><summary>Q7. The caller needs one reply listing the result of three receivers. How?</summary><div class="answer"><p>Each branch builds a uniform <code>&lt;Ack&gt;</code> from its receiver response; Join; Gather with XML (Same Format), Combine at XPath, source <code>//Ack</code>, target <code>/Acks</code>; End Message returns it.</p></div></details>
+    <details class="qa"><summary>Q8. One file with 200 orders must reach the warehouse as 200 separate messages, and each order also goes to CRM. Which steps?</summary><div class="answer"><p>Iterating or General Splitter on <code>//Order</code>, then a multicast per order with WAREHOUSE and CRM branches. Optionally Join and Gather per order, then a Gather after the splitter for a summary. Watch memory and consider JMS decoupling for volume.</p></div></details>
+    <details class="qa"><summary>Q9. You need to alert support by mail when any branch fails but still return an error to the caller. How?</summary><div class="answer"><p>Exception Subprocess: Error Start, Content Modifier building the text with <code>${exception.message}</code> and the MPL ID, Send step to a Mail receiver, and Error End so status stays Failed and the caller receives an error.</p></div></details>
+    <details class="qa"><summary>Q10. Branches return different XML structures. How do you combine them?</summary><div class="answer"><p>Either Gather with XML (Different Format) + Combine and then a mapping or XSLT on the wrapped result, or (preferred) normalise each branch output to one structure first and use Combine at XPath.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. The Gather result is empty although all branches completed. What do you check?</summary><div class="answer"><p>The Combine from Source XPath (case, path, namespace). Check the Gather input in trace, test the XPath locally, add Namespace Mapping in Runtime Configuration if a namespace is present.</p></div></details>
+    <details class="qa"><summary>Q12. A value set as a property inside a branch is empty after Gather. Why and fix?</summary><div class="answer"><p>Branches work on copies; property changes inside a branch are not reliably merged back. Put the value in the branch payload and read it after Gather with XPath, or set it before the multicast.</p></div></details>
+    <details class="qa"><summary>Q13. The warehouse received the same order twice. What happened?</summary><div class="answer"><p>Most likely a branch failed, the whole message was retried by the sender or a JMS retry, and the successful warehouse branch ran again. Fix with sequential ordering, idempotent receivers, or per-branch success tracking.</p></div></details>
+
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. When would you not use multicast for one-to-many delivery?</summary><div class="answer"><p>For asynchronous, high-volume or independently retriable receivers. Use JMS queues per receiver or Event Mesh publish-subscribe so each receiver has its own retry and failure isolation. Multicast is best when the receivers are few, fast and a single combined reply is needed.</p></div></details>
+    <details class="qa"><summary>Q15. How do you keep a multicast iFlow maintainable as it grows?</summary><div class="answer"><p>Name branches, normalise outputs, move each branch's logic into a Local Integration Process called by Process Call, externalise receiver addresses, and keep a branch-level error strategy documented.</p></div></details>
+
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw an iFlow: S/4HANA sends an order; finance must succeed first; warehouse and CRM follow; one reply; mail on error.</summary><div class="answer"><p>HTTPS sender, Content Modifier (keys), Sequential Multicast (FINANCE 1, WAREHOUSE 2, CRM 3), each branch: call receiver and build Ack, Join, Gather (Combine at XPath //Ack to /Acks), End Message. Exception Subprocess: Error Start, Content Modifier (alert text), Send to Mail receiver, Error End. Explain retries, idempotency and the response time budget.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">C-O-P-Y, J-O-I-N, G-L-U-E</div>
+      <p><strong>Memory trick:</strong> Multicast <strong>copies</strong>, Join <strong>joins the roads</strong>, Gather <strong>glues the papers</strong>.</p>
+      <p><strong>One-line trick:</strong> Router picks one, Multicast sends to all, Splitter cuts into pieces.</p>
+      <p><strong>Real-life analogy:</strong> a newspaper office faxes the same press release to three regional desks. Each desk writes its own version. The editor collects the three versions (Join) and prints them as one page (Gather). If the desks must work in a fixed order, the editor hands it to them one at a time (Sequential).</p>
+      <div class="flow-line"><span>Read keys</span><i>→</i><span>Multicast</span><i>→</i><span>Branches</span><i>→</i><span>Join</span><i>→</i><span>Gather</span><i>→</i><span>Reply</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Item</th><th>Remember</th></tr></thead>
+      <tbody>
+        <tr><td>Parallel Multicast</td><td>No order, others continue on error</td></tr>
+        <tr><td>Sequential Multicast</td><td>Routing Sequence, stops later branches on error</td></tr>
+        <tr><td>Join</td><td>No settings, no payload change</td></tr>
+        <tr><td>Gather Plain Text</td><td>Concatenate (add your own line breaks)</td></tr>
+        <tr><td>Gather XML Same Format</td><td>Combine or Combine at XPath</td></tr>
+        <tr><td>Gather XML Different Format</td><td>Combine only</td></tr>
+        <tr><td>Alert</td><td>Error Start, text with <code>${exception.message}</code>, Send to Mail, Error End</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Multicast, Join &amp; Gather: 3-minute revision</span><span>Topic 13</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Multicast sends a copy of one message down several branches; Join reunites the paths; Gather merges the bodies.</td></tr>
+          <tr><td>Why it exists</td><td>One business event (sales order) is needed by several systems, sometimes with one combined reply.</td></tr>
+          <tr><td>Key settings</td><td>Sequential: Routing Sequence (Order, Route Name). Gather: Incoming Format, Aggregation Algorithm, Combine from Source / to Target XPath.</td></tr>
+          <tr><td>Expressions to remember</td><td><code>//Ack</code> to <code>/Acks</code>, <code>${property.OrderID}</code>, <code>${exception.message}</code>, <code>${property.SAP_MessageProcessingLogID}</code>.</td></tr>
+          <tr><td>Typical errors</td><td>Empty Gather (XPath or namespace), random order (parallel), lost branch property, duplicate delivery on retry, mail credential errors.</td></tr>
+          <tr><td>Performance tip</td><td>Memory = payload × branches + Gather result. Reduce payload before the fan-out.</td></tr>
+          <tr><td>Security tip</td><td>Keep SMTP passwords in User Credentials; never put them in a Content Modifier or script.</td></tr>
+          <tr><td>Interview one-liner</td><td>"Sequential multicast when branches depend on each other, parallel when they do not, and Join plus Gather when the caller needs one answer."</td></tr>
+          <tr><td>Memory trick</td><td>Copy, Join, Glue.</td></tr>
+          <tr><td>Senior tip</td><td>Multicast has no rollback and no per-branch retry; for independent async receivers prefer JMS queues or Event Mesh.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>Q1. You need the branch results always in the same order. Which variant and which tab?</summary><div class="answer"><p>Sequential Multicast, Routing Sequence tab.</p></div></details>
+    <details class="qa"><summary>Q2. Which Gather setting produces <code>&lt;Acks&gt;&lt;Ack/&gt;&lt;Ack/&gt;&lt;/Acks&gt;</code>?</summary><div class="answer"><p>Incoming Format XML (Same Format), Aggregation Algorithm Combine at XPath, source <code>//Ack</code>, target <code>/Acks</code>.</p></div></details>
+    <details class="qa"><summary>Q3. Why must you end each branch body with a line break when using Concatenate?</summary><div class="answer"><p>Concatenate appends bodies directly; without line breaks all lines run together.</p></div></details>
+    <details class="qa"><summary>Q4. A branch fails in Parallel Multicast. Do the other branches run?</summary><div class="answer"><p>Yes (unless a stop option exists and is switched on in your step version); the message still ends in error.</p></div></details>
+    <details class="qa"><summary>Q5. How does the exception subprocess keep the message status Failed after sending the mail?</summary><div class="answer"><p>It ends with an Error End event instead of an End Message.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Mini-project "Order fan-out report"</span>
+      <p><strong>Goal:</strong> build <code>ABC_S4_to_Multi_OrderReport</code> that receives two orders and returns a CSV status report produced by three branches.</p>
+      <p><strong>Input file</strong> <code>orders_two.xml</code>:</p>
+      <div class="code"><div class="code-head"><span>XML · orders_two.xml</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;NZ&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Quantity&gt;10&lt;/Quantity&gt;&lt;Price&gt;850&lt;/Price&gt;&lt;/Item&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;4500000103&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;US&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;1&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;&lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>Split the file per order (Topic 12), then Sequential Multicast with branches FINANCE, WAREHOUSE, CRM.</li>
+        <li>Each branch produces one CSV line <code>SYSTEM;OrderID;Country;STATUS</code> followed by a line break.</li>
+        <li>Join and Gather (Plain Text, Concatenate) per order; a final Gather after the splitter combines both orders.</li>
+        <li>Add a header line <code>SYSTEM;ORDER;COUNTRY;STATUS</code> at the top.</li>
+        <li>Exception subprocess with alert mail and Error End.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> response has 7 lines (1 header, 6 data lines) in the order FINANCE, WAREHOUSE, CRM for each order; header <code>SimulateError: CRM</code> produces HTTP 500 and one alert mail.</p>
+      <p><strong>Stretch goal:</strong> add a Router after the final Gather that raises an error if the number of data lines is not 6.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <p>HTTPS sender, General Splitter on <code>//Order</code> (Topic 12), Content Modifier reading <code>OrderID</code> and <code>Country</code> as properties with relative XPath <code>/Order/OrderID</code> (after the split the root is <code>Order</code>; check in trace), Sequential Multicast (FINANCE 1, WAREHOUSE 2, CRM 3), each branch a Content Modifier with body <code>FINANCE;${property.OrderID};${property.Country};OK</code> plus line break, Join, Gather Plain Text Concatenate, then the splitter's Gather (Plain Text, Concatenate), then a Content Modifier with body <code>SYSTEM;ORDER;COUNTRY;STATUS</code>, line break, <code>${in.body}</code>. Expected output:</p>
+        <div class="code"><div class="code-head"><span>Text · expected report</span></div><pre><code>SYSTEM;ORDER;COUNTRY;STATUS
+FINANCE;4500000102;NZ;OK
+WAREHOUSE;4500000102;NZ;OK
+CRM;4500000102;NZ;OK
+FINANCE;4500000103;US;OK
+WAREHOUSE;4500000103;US;OK
+CRM;4500000103;US;OK</code></pre></div>
+        <p>Stretch: a Groovy script counts lines and sets a property, a Router routes to an Error End when it is not 6.</p>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

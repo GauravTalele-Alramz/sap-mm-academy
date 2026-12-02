@@ -1,0 +1,1089 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security Essentials · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="30-security-essentials.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 30 · Phase 2 · Production Readiness</div>
+    <h1>Security Essentials</h1>
+    <p>Secure every connection of an iFlow: who may call it (roles, OAuth, client certificates), how it logs on to receivers (Basic, OAuth2, certificates, principal propagation), where secrets and keys live (Security Material and Keystore), how TLS trust works, and how to encrypt files with PGP, practised with the open-source tools OpenSSL and GnuPG.</p>
+    <div class="hero-chips"><span>ESBMessaging.send</span><span>OAuth2 Client Credentials</span><span>Client Certificate</span><span>Security Material</span><span>Keystore</span><span>CSR</span><span>PGP Encryptor</span><span>Least Privilege</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>An integration platform sits between systems that trust it with their data and their passwords. If an attacker can call your iFlow, read its credentials or intercept its traffic, they can create orders in S/4HANA, steal customer data or impersonate ABC towards a bank. Security in Cloud Integration therefore covers four questions:</p>
+    <ol>
+      <li><strong>Inbound authentication and authorization:</strong> who is allowed to call my iFlow? (Sender side.)</li>
+      <li><strong>Outbound authentication:</strong> how does my iFlow prove its identity to the receiver? (Receiver side.)</li>
+      <li><strong>Transport security:</strong> is the connection encrypted and is the other side really who it claims to be? (TLS, SSH host keys.)</li>
+      <li><strong>Message-level security:</strong> must the payload itself be encrypted or signed, independent of the connection? (PGP, PKCS#7, XML signature.)</li>
+    </ol>
+    <p>Two storage places hold everything secret: <strong>Security Material</strong> (passwords, OAuth client secrets, secure parameters, known hosts, PGP keyrings) and the <strong>Keystore</strong> (private keys and certificates). Both are tenant-wide, managed in Monitor, and referenced from iFlows only <em>by name</em>, so the iFlow itself never contains a secret.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Think of the CPI tenant as an office building. <strong>Inbound auth</strong> is the reception desk checking visitor badges (roles, certificates). <strong>Outbound auth</strong> is your own staff showing their ID card when they visit a supplier (Basic, OAuth, certificate). <strong>TLS</strong> is the armoured car between buildings plus checking the other building's official seal (CA certificate). <strong>PGP</strong> is a locked briefcase inside the car: even if someone steals the car, only the recipient with the key can open the briefcase. Security Material and the Keystore are the building's safe; the iFlow only knows the number of the locker, never the key itself.</div>
+
+    <h3>Where security applies</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  C["Caller: S4, Postman, partner"] -->|"1 inbound: OAuth token, role or client cert"| IF["iFlow"]
+  IF -->|"4 PGP encrypt payload"| IF2["Encrypted body"]
+  IF2 -->|"2 outbound: Basic, OAuth2, cert, SSH key"| R["Receiver API or SFTP"]
+  SM["Security Material: credentials, OAuth2, known hosts, PGP"] -.-> IF
+  KS["Keystore: key pairs, trusted CAs"] -.-> IF
+  IF -.->|"3 TLS trust via Keystore CAs"| R
+</pre>
+      <div class="diagram-caption">Figure: The four security layers and the two secret stores of an iFlow.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Authentication</td><td>Proving who you are (password, token, certificate).</td></tr>
+        <tr><td>Authorization</td><td>Deciding what an authenticated caller may do (roles).</td></tr>
+        <tr><td>Role / role collection</td><td>In BTP, a role is a permission; a role collection groups roles and is assigned to users or used by clients.</td></tr>
+        <tr><td><code>ESBMessaging.send</code></td><td>Default role required to call an iFlow endpoint on Cloud Foundry.</td></tr>
+        <tr><td>Process Integration Runtime</td><td>BTP service whose instances (plan <code>integration-flow</code>) create technical clients (client ID and secret, or certificate) that may call iFlows.</td></tr>
+        <tr><td>Service key</td><td>JSON with the credentials of a service instance: <code>clientid</code>, <code>clientsecret</code>, <code>tokenurl</code>, <code>url</code>, or a certificate and key.</td></tr>
+        <tr><td>OAuth 2.0</td><td>Authorization framework where a client obtains an <em>access token</em> from a token service and sends it as <code>Authorization: Bearer ...</code>.</td></tr>
+        <tr><td>Client Credentials grant</td><td>OAuth flow for machine-to-machine calls: client ID plus secret return a token; no user involved.</td></tr>
+        <tr><td>SAML Bearer Assertion grant</td><td>OAuth flow where a SAML assertion about a user is exchanged for a token, so the receiver sees that user.</td></tr>
+        <tr><td>Authorization Code grant</td><td>OAuth flow where a human logs on once in a browser and consents; CPI keeps a refresh token afterwards.</td></tr>
+        <tr><td>XSUAA</td><td>The BTP authorization service that issues tokens for the subaccount (the <code>tokenurl</code> in service keys).</td></tr>
+        <tr><td>TLS</td><td>Transport Layer Security: encryption plus server identity check for HTTPS, SMTPS and others.</td></tr>
+        <tr><td>Certificate (X.509)</td><td>A public key plus identity data (subject), signed by an issuer (CA), with a validity period.</td></tr>
+        <tr><td>CA / root CA</td><td>Certificate Authority. The root CA is the top of the chain; clients trust servers whose chain ends in a trusted root.</td></tr>
+        <tr><td>Key pair</td><td>A private key (secret) and the matching public key/certificate (shareable).</td></tr>
+        <tr><td>CSR</td><td>Certificate Signing Request: a file with your public key and subject that you send to a CA to get a signed certificate.</td></tr>
+        <tr><td>mTLS (client certificate)</td><td>Mutual TLS: the client also presents a certificate during the TLS handshake.</td></tr>
+        <tr><td>Keystore</td><td>The tenant's store for key pairs and trusted certificates (Monitor → Keystore).</td></tr>
+        <tr><td>Alias</td><td>The name of an entry in the Keystore, referenced in adapters (for example Private Key Alias).</td></tr>
+        <tr><td>PGP / OpenPGP</td><td>Standard for encrypting and signing data with public/private key pairs; implemented by GnuPG.</td></tr>
+        <tr><td>Keyring</td><td>A file containing PGP keys. Public keyring = others' public keys; secret keyring = your private keys.</td></tr>
+        <tr><td>Principal propagation</td><td>Forwarding the identity of the original user to an on-premise system through Cloud Connector.</td></tr>
+        <tr><td>Least privilege</td><td>Give each user and client only the permissions it needs, nothing more.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC's warehouse partner launches a REST stock API protected by OAuth 2.0 client credentials, and demands that order files placed on its SFTP server are PGP encrypted with the warehouse public key. At the same time ABC's internal audit asks: which technical clients may call our iFlows, who can see passwords, and when does each certificate expire? This topic builds both technical pieces and the governance around them.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Mock API iFlow</div><div class="v">ABC_Mock_Warehouse_StockAPI</div></div>
+      <div class="data-card"><div class="k">Caller iFlow</div><div class="v">ABC_CPI_to_Warehouse_StockQuery</div></div>
+      <div class="data-card"><div class="k">OAuth2 artifact</div><div class="v">ABC_WAREHOUSE_OAUTH</div></div>
+      <div class="data-card"><div class="k">PGP iFlow</div><div class="v">ABC_Orders_to_Warehouse_PGP</div></div>
+      <div class="data-card"><div class="k">Warehouse PGP user ID</div><div class="v">wh-it@abc-warehouse.example.com</div></div>
+      <div class="data-card"><div class="k">Inbound client</div><div class="v">abc-warehouse-mock-client</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Tenant, Security Material, Keystore, service instances</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite via booster (<a href="05-integration-suite-setup.html">Topic 5</a>)</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Same lab in a project subaccount</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Security admin roles usually restricted</td></tr>
+        <tr><td>OpenSSL</td><td>Create keys, CSRs, certificates, PKCS#12 files; inspect server chains</td><td><a href="https://www.openssl.org" target="_blank" rel="noopener">openssl.org</a></td><td>Open source (Apache 2.0)</td><td>Itself open source</td><td>Included in Git for Windows (Git Bash), macOS and Linux</td></tr>
+        <tr><td>KeyStore Explorer</td><td>GUI to view and convert keystores, certificates, CSRs</td><td><a href="https://keystore-explorer.org" target="_blank" rel="noopener">keystore-explorer.org</a></td><td>Open source</td><td>Itself open source</td><td>Needs a Java runtime (SapMachine)</td></tr>
+        <tr><td>GnuPG</td><td>Create PGP keys, export keyrings, encrypt and decrypt locally</td><td><a href="https://gnupg.org" target="_blank" rel="noopener">gnupg.org</a></td><td>Open source (GPL)</td><td>Itself open source</td><td>Git for Windows includes <code>gpg</code>; Linux has it; macOS via a package manager</td></tr>
+        <tr><td>Gpg4win with Kleopatra</td><td>Windows GUI for GnuPG: generate, export, decrypt by double-click</td><td><a href="https://www.gpg4win.org" target="_blank" rel="noopener">gpg4win.org</a></td><td>Open source</td><td>Itself open source</td><td>Kleopatra is the certificate manager inside Gpg4win</td></tr>
+        <tr><td>Postman</td><td>Call iFlows with OAuth</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a></td><td>Reuse Topic 7 environment</td></tr>
+        <tr><td>curl and jq</td><td>Token requests and calls on this page</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a>, <a href="https://jqlang.org" target="_blank" rel="noopener">jqlang.org</a></td><td>Open source</td><td>Itself open source</td><td><code>curl.exe</code> in PowerShell</td></tr>
+        <tr><td>WireMock</td><td>Local mock of an OAuth token service and protected API</td><td><a href="https://wiremock.org" target="_blank" rel="noopener">wiremock.org</a></td><td>Open source (Apache 2.0)</td><td>Itself open source; <a href="https://github.com/typicode/json-server" target="_blank" rel="noopener">json-server</a> for simple APIs</td><td>Optional variation in Chapter 5</td></tr>
+        <tr><td>SFTPGo (from Topic 29)</td><td>Receive the PGP-encrypted file</td><td><a href="https://github.com/drakkan/sftpgo" target="_blank" rel="noopener">github.com/drakkan/sftpgo</a></td><td>Open source</td><td>OpenSSH server</td><td>Optional last step of the lab</td></tr>
+        <tr><td>SAP Help Portal</td><td>Reference for security artifacts</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Managing Security", "Keystore", "PGP Encryptor"</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection (typical)</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Create service instances and keys</td><td>Space Developer in the Cloud Foundry space</td><td>BTP cockpit, not a CPI role</td></tr>
+        <tr><td>Create role collections, assign users</td><td>Subaccount Administrator / Security Administrator</td><td>BTP cockpit → Security</td></tr>
+        <tr><td>Create and deploy Security Material, manage Keystore</td><td><code>PI_Administrator</code></td><td>Developers often get read-only access to the list (names, not secrets)</td></tr>
+        <tr><td>Build iFlows referencing security artifacts</td><td><code>PI_Integration_Developer</code></td><td>Referencing by name needs no access to secret values</td></tr>
+        <tr><td>Call an iFlow</td><td>Client with <code>ESBMessaging.send</code> (or a custom role)</td><td>Service key of the integration-flow instance</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">Role collection names differ</span>Classic Cloud Integration setups use role collections such as <code>PI_Administrator</code>, <code>PI_Integration_Developer</code>, <code>PI_Business_Expert</code> and <code>PI_Read_Only</code>. Integration Suite subscriptions created through the booster may create differently named collections and an <code>Integration_Provisioner</code> collection for capability activation. Check BTP cockpit → Security → Role Collections in your subaccount. Neo tenants (legacy) manage roles differently.</div>
+
+    <h4>Trial vs enterprise</h4>
+    <table>
+      <thead><tr><th>Aspect</th><th>Trial</th><th>Enterprise</th></tr></thead>
+      <tbody>
+        <tr><td>Security Material, Keystore, PGP steps</td><td>Available</td><td>Available</td></tr>
+        <tr><td>Who has PI_Administrator</td><td>You (single user)</td><td>A small ops/security team; developers rarely</td></tr>
+        <tr><td>Client certificate inbound</td><td>Possible with service keys of certificate type</td><td>Common for SAP-to-SAP and partner integrations</td></tr>
+        <tr><td>Principal propagation</td><td>Needs Cloud Connector and on-premise trust setup; usually not practical in trial</td><td>Used for user-context calls to S/4HANA</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="05-integration-suite-setup.html">Topic 5</a>: role collections, runtime instance and service key.</li>
+      <li><a href="07-first-iflow.html">Topic 7</a>: OAuth client credentials call from Postman and curl.</li>
+      <li><a href="15-request-reply-enrichers.html">Topic 15</a>: Request Reply with the HTTP receiver.</li>
+      <li><a href="22-groovy-advanced.html">Topic 22</a>: reading credentials from the secure store in Groovy.</li>
+      <li><a href="29-mail-sftp-compression.html">Topic 29</a>: SFTP receiver, known_hosts, SSH keys.</li>
+    </ul>
+
+    <h3>4. Sample files you will use</h3>
+    <table>
+      <thead><tr><th>File</th><th>Content</th><th>Used in</th></tr></thead>
+      <tbody>
+        <tr><td><code>stock-query.json</code></td><td>Stock request for FG100</td><td>Chapter 4, Part C</td></tr>
+        <tr><td><code>orders_20261202_01.csv</code></td><td>Orders to encrypt (from Topic 29)</td><td>Chapter 4, Part D</td></tr>
+        <tr><td><code>warehouse_pub.asc</code></td><td>Warehouse PGP public key you generate</td><td>Chapter 4, Part D</td></tr>
+        <tr><td><code>abc-lab-ca.crt</code>, <code>abc-client.crt</code>, <code>abc-client.p12</code></td><td>Lab CA and client certificate made with OpenSSL</td><td>Chapter 5</td></tr>
+        <tr><td><code>wiremock/mappings/*.json</code></td><td>OAuth token and API stubs</td><td>Chapter 5, Variation 4</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5. Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Need</th></tr></thead>
+      <tbody>
+        <tr><td>Tenant with PI_Administrator (or equivalent)</td><td>Monitor → Security Material → Create is enabled</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Space Developer in the CF space</td><td>You can create a service instance</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>OpenSSL</td><td><code>openssl version</code></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>GnuPG</td><td><code>gpg --version</code></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>curl and jq</td><td><code>curl --version</code>, <code>jq --version</code></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Kleopatra / KeyStore Explorer</td><td>Starts</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>SFTPGo and Cloud Connector from Topic 29</td><td>SSH connectivity test succeeds</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 Inbound: what happens when someone calls an iFlow</h3>
+    <p>On Cloud Foundry, a call to <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/...</code> first hits the platform's router and authorization layer, not your iFlow. That layer validates the credentials (Basic with client ID and secret, a Bearer token issued by the subaccount's XSUAA, or a client certificate), determines the caller's roles, and compares them with the <strong>User Role</strong> configured in the HTTPS (or SOAP, IDoc) sender adapter. Only if the caller has that role does the request reach the iFlow and create a message. This is why a 401 or 403 never shows up as a failed message in Monitor.</p>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant CL as Client
+  participant XS as XSUAA token service
+  participant RT as CPI runtime router
+  participant IF as iFlow
+  CL->>XS: POST tokenurl with clientid and secret
+  XS-->>CL: access_token with scopes
+  CL->>RT: POST /http/abc/... with Bearer token
+  RT->>RT: Validate token, check role ESBMessaging.send
+  RT->>IF: Exchange created only if authorized
+  IF-->>CL: 200 response
+</pre>
+      <div class="diagram-caption">Figure: Inbound OAuth client credentials flow. Authorization fails before any MPL exists.</div>
+    </div>
+
+    <h3>3.2 Inbound settings reference</h3>
+    <table>
+      <thead><tr><th>Tab / place</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>HTTPS sender → Connection</td><td><strong>Authorization</strong></td><td>User Role, Client Certificate</td><td>Role-based check (works with Basic, OAuth token, and certificate-based service keys) or explicit certificate mapping.</td><td>User Role</td><td>User Role is the normal choice; Client Certificate needs subject/issuer configuration.</td></tr>
+        <tr><td>HTTPS sender → Connection</td><td><strong>User Role</strong></td><td><code>ESBMessaging.send</code> or a custom role</td><td>The role the caller must have.</td><td><code>ESBMessaging.send</code></td><td>Anyone with the default role can call every iFlow that uses it. Use custom roles to separate partners.</td></tr>
+        <tr><td>HTTPS sender → Connection</td><td><strong>Client Certificates</strong> (when Authorization = Client Certificate)</td><td>Subject DN and Issuer DN entries, or uploaded certificates</td><td>Only callers presenting a listed certificate are accepted.</td><td><code>CN=abc-wh-client, O=ABC Warehouse</code></td><td>Exact UI differs per adapter version; label may differ by release; check SAP Help.</td></tr>
+        <tr><td>HTTPS sender → Connection</td><td><strong>CSRF Protected</strong></td><td>Checkbox</td><td>Requires an X-CSRF-Token handshake.</td><td>Unchecked for system clients</td><td>Not authentication; it protects browser sessions.</td></tr>
+        <tr><td>BTP cockpit → service instance</td><td><strong>Plan</strong></td><td><code>integration-flow</code>, <code>api</code></td><td><code>integration-flow</code> clients call iFlows; <code>api</code> clients call management APIs.</td><td><code>integration-flow</code></td><td>Never hand an <code>api</code> key to a partner.</td></tr>
+        <tr><td>Service instance parameters</td><td><strong>Roles</strong></td><td><code>ESBMessaging.send</code> or custom role names</td><td>Roles granted to the instance's client.</td><td><code>["ABC_Warehouse_Send"]</code></td><td>Custom role must exist before it can be granted.</td></tr>
+        <tr><td>Service instance parameters</td><td><strong>Grant types</strong></td><td>Client Credentials, others offered by the wizard</td><td>Which OAuth flows the client may use.</td><td><code>client_credentials</code></td><td>Leave out what you do not need.</td></tr>
+        <tr><td>Service key</td><td><strong>Key type</strong></td><td>Client secret (ClientId/Secret), certificate (SAP-generated or external)</td><td>Secret-based keys give <code>clientid</code>/<code>clientsecret</code>; certificate keys give a certificate and private key for mTLS.</td><td>ClientId/Secret</td><td>Certificate keys have a validity you choose; put the expiry in the calendar. Labels may differ by release.</td></tr>
+        <tr><td>BTP cockpit → Security</td><td><strong>Custom role</strong></td><td>Role based on the runtime application's role template</td><td>Lets you have a partner-specific role instead of the shared default.</td><td><code>ABC_Warehouse_Send</code></td><td>The exact procedure is in SAP Help ("custom roles for inbound communication"); follow it for your release.</td></tr>
+      </tbody>
+    </table>
+
+    <div class="code"><div class="code-head"><span>JSON · service instance parameters (integration-flow plan)</span></div><pre><code>{
+  "grant-types": ["client_credentials"],
+  "roles": ["ESBMessaging.send"]
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · service key (values shortened, never commit to Git)</span></div><pre><code>{
+  "oauth": {
+    "clientid": "sb-abc-warehouse-mock-client!b12345|it-rt-abc-dev!b67890",
+    "clientsecret": "c3f1...redacted...",
+    "tokenurl": "https://abc-dev.authentication.eu10.hana.ondemand.com/oauth/token",
+    "url": "https://abc-dev.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com",
+    "createdate": "2026-12-02T08:00:00Z"
+  }
+}</code></pre></div>
+
+    <h3>3.3 Outbound: receiver authentication options</h3>
+    <p>The HTTP receiver offers the richest set; OData, SOAP and others offer subsets. Labels follow the HTTP receiver.</p>
+    <table>
+      <thead><tr><th>Tab</th><th>Field / value</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Connection</td><td><strong>Authentication</strong>: None</td><td>-</td><td>No credentials sent.</td><td>Public APIs</td><td>Still use HTTPS.</td></tr>
+        <tr><td>Connection</td><td>Basic + <strong>Credential Name</strong></td><td>User Credentials artifact</td><td>Sends <code>Authorization: Basic base64(user:password)</code>.</td><td><code>ABC_S4_USER</code></td><td>Only over TLS; password rotation needs coordination.</td></tr>
+        <tr><td>Connection</td><td>Client Certificate + <strong>Private Key Alias</strong></td><td>Keystore alias</td><td>mTLS: CPI presents its certificate.</td><td><code>abc_client_cert</code></td><td>Receiver must trust the issuing CA; renewal before expiry.</td></tr>
+        <tr><td>Connection</td><td>OAuth2 Client Credentials + Credential Name</td><td>OAuth2 Client Credentials artifact</td><td>CPI fetches a token from the token URL and sends <code>Bearer</code>. Tokens are cached and reused until they expire.</td><td><code>ABC_WAREHOUSE_OAUTH</code></td><td>Token service must be reachable from the tenant.</td></tr>
+        <tr><td>Connection</td><td>OAuth2 SAML Bearer Assertion + Credential Name</td><td>OAuth2 SAML Bearer artifact</td><td>Token for a user identity (e.g. SuccessFactors, S/4HANA Cloud).</td><td><code>ABC_SF_SAMLBEARER</code></td><td>Needs trust setup on the receiver side.</td></tr>
+        <tr><td>Connection</td><td>OAuth2 Authorization Code + Credential Name</td><td>OAuth2 Authorization Code artifact</td><td>Uses a refresh token obtained once by an admin through a browser login (e.g. Microsoft 365, Google APIs).</td><td><code>ABC_M365_MAIL</code></td><td>If the refresh token is revoked or expires, an admin must re-authorize.</td></tr>
+        <tr><td>Connection</td><td>Principal Propagation</td><td>On-Premise proxy only</td><td>Forwards the calling user's identity through Cloud Connector, which issues a short-lived certificate trusted by the back end.</td><td>User-context S/4 calls</td><td>Requires an inbound user context and trust configured in Cloud Connector and S/4 (<a href="31-cloud-connector.html">Topic 31</a>).</td></tr>
+        <tr><td>Connection</td><td><strong>Proxy Type</strong>, <strong>Location ID</strong></td><td>Internet, On-Premise</td><td>Route of the call.</td><td>On-Premise for S/4</td><td>Basic and client certificates work through Cloud Connector too.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 Security Material: every artifact type</h3>
+    <p>Path: <span class="path">Monitor → Integrations and APIs → Manage Security → Security Material</span> (tile names may differ by release). Buttons <strong>Create</strong> and <strong>Upload</strong> offer:</p>
+    <table>
+      <thead><tr><th>Type</th><th>Fields</th><th>Used by</th><th>Example name</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>User Credentials</td><td>Name, Description, Type (User Credentials, and partner-specific types such as SuccessFactors in some versions), User, Password</td><td>Basic auth, SFTP, Mail, JDBC (separately: JDBC data sources), Groovy <code>SecureStoreService</code></td><td><code>ABC_S4_USER</code></td><td>Name is case-sensitive and must be deployed.</td></tr>
+        <tr><td>Secure Parameter</td><td>Name, Description, Secure Parameter (value)</td><td>Groovy (API keys, tokens), some adapters</td><td><code>ABC_WAREHOUSE_APIKEY</code></td><td>Read with <code>getUserCredential(name).getPassword()</code>.</td></tr>
+        <tr><td>OAuth2 Client Credentials</td><td>Name, Token Service URL, Client ID, Client Secret, Client Authentication (header or body), Include Scope / Scope, Content Type, optional resource/audience parameters depending on version</td><td>HTTP, OData, SOAP receivers</td><td><code>ABC_WAREHOUSE_OAUTH</code></td><td>Some providers want the secret in the body, others as Basic header.</td></tr>
+        <tr><td>OAuth2 SAML Bearer Assertion</td><td>Target system type, token URL, client key, audience, user ID source, key alias for signing</td><td>SuccessFactors, S/4HANA Cloud and similar</td><td><code>ABC_SF_SAMLBEARER</code></td><td>Fields depend on target type; follow SAP Help.</td></tr>
+        <tr><td>OAuth2 Authorization Code</td><td>Provider (Microsoft 365, Google, Generic), authorization URL, token URL, client ID/secret, scopes; then <strong>Authorize</strong></td><td>HTTP, Mail adapter OAuth</td><td><code>ABC_M365_MAIL</code></td><td>The person who authorizes should use a technical account.</td></tr>
+        <tr><td>Known Hosts (SSH)</td><td>Upload a known_hosts file</td><td>SFTP</td><td>(fixed artifact)</td><td>Upload replaces the file (<a href="29-mail-sftp-compression.html">Topic 29</a>).</td></tr>
+        <tr><td>PGP Public Keyring</td><td>Upload a keyring file</td><td>PGP Encryptor (recipient keys), PGP Decryptor (signer keys)</td><td>(fixed artifact)</td><td>One public keyring per tenant; check whether your release merges or replaces on upload.</td></tr>
+        <tr><td>PGP Secret Keyring</td><td>Upload a keyring file plus passphrase</td><td>PGP Decryptor, PGP signing</td><td>(fixed artifact)</td><td>Passphrase is stored with it; protect who can upload.</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Groovy · read a Secure Parameter (ABC_Common_Scripts/SetApiKeyHeader.groovy)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import com.sap.it.api.ITApiFactory
+import com.sap.it.api.securestore.SecureStoreService
+
+def Message processData(Message message) {
+    def store = ITApiFactory.getService(SecureStoreService.class, null)
+    def cred = store.getUserCredential("ABC_WAREHOUSE_APIKEY")   // Secure Parameter name
+    if (cred == null) {
+        throw new IllegalStateException("Secure parameter ABC_WAREHOUSE_APIKEY not deployed")
+    }
+    String apiKey = new String(cred.getPassword())               // char[] to String
+    message.setHeader("X-API-Key", apiKey)                       // never log this value
+    return message
+}</code></pre></div>
+
+    <h3>3.5 Keystore</h3>
+    <p>Path: <span class="path">Monitor → Integrations and APIs → Manage Security → Keystore</span>. The Keystore holds three kinds of entries:</p>
+    <table>
+      <thead><tr><th>Entry type</th><th>Contains</th><th>Typical use</th><th>Example alias</th></tr></thead>
+      <tbody>
+        <tr><td>Key pair</td><td>Private key plus certificate (chain)</td><td>Client certificate auth, signing, SSH public key auth, decrypting PKCS#7</td><td><code>abc_client_cert</code>, <code>abc_sftp_key</code></td></tr>
+        <tr><td>Certificate</td><td>Public certificate only</td><td>Trust a server's CA, verify partner signatures, encrypt for a partner (PKCS#7)</td><td><code>abc_partner_rootca</code></td></tr>
+        <tr><td>SAP-owned keys</td><td>Key pairs and CA certificates managed by SAP</td><td>Default client certificate of the tenant, trusted public root CAs</td><td>Prefixed with <code>sap_</code> (names vary)</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Action</th><th>Where</th><th>What it does</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Add → Certificate</td><td>Keystore toolbar</td><td>Upload a <code>.cer</code>/<code>.crt</code>/<code>.pem</code> under an alias</td><td>Alias is what adapters reference; choose a meaningful one</td></tr>
+        <tr><td>Add → Key Pair</td><td>Keystore toolbar</td><td>Upload a PKCS#12 (<code>.p12</code>/<code>.pfx</code>) with private key and chain</td><td>Needs the file password</td></tr>
+        <tr><td>Add → Keystore</td><td>Keystore toolbar</td><td>Upload a whole keystore and merge entries</td><td>Can overwrite aliases; back up first</td></tr>
+        <tr><td>Add → SSH Key</td><td>Keystore toolbar</td><td>Upload an OpenSSH private key (Topic 29)</td><td>Format requirements; label may differ by release</td></tr>
+        <tr><td>Create → key pair (RSA/EC)</td><td>Keystore toolbar</td><td>Generates a key pair with a self-signed certificate inside CPI</td><td>The private key never leaves the tenant: best practice</td></tr>
+        <tr><td>Create Signing Request</td><td>Entry actions</td><td>Produces a CSR for a key pair to be signed by a CA</td><td>Keep the entry; the signed certificate must match its key</td></tr>
+        <tr><td>Update / Upload Signed Certificate</td><td>Entry actions</td><td>Replaces the self-signed certificate with the CA-signed one (and chain)</td><td>Upload the full chain if the partner expects it</td></tr>
+        <tr><td>Download</td><td>Entry actions</td><td>Certificate, public key, public OpenSSH key, chain</td><td>Never download private keys; it is not offered for good reason</td></tr>
+        <tr><td>Renew / activate SAP keys</td><td>SAP key entries</td><td>SAP-owned key pairs can be renewed and the new one activated at an agreed time</td><td>Partners that pinned the old certificate must import the new one first</td></tr>
+        <tr><td>Backup / history</td><td>Toolbar or entry</td><td>Older versions of entries are kept for restore in current releases</td><td>Check SAP Help for retention</td></tr>
+        <tr><td>Delete</td><td>Entry actions</td><td>Removes the alias</td><td>Any iFlow using it fails at the next call</td></tr>
+      </tbody>
+    </table>
+    <p><strong>Expiry monitoring:</strong> the Keystore list shows each entry's validity (Valid Until); entries close to expiry are highlighted in current releases. For automation, the Cloud Integration OData API exposes keystore entries (<code>/api/v1/KeystoreEntries</code>), so an ops iFlow can read validity dates daily and mail the owners 30 days ahead. Use an <code>api</code>-plan service key with read access only for that job.</p>
+
+    <h3>3.6 TLS trust: how CPI decides to trust a server</h3>
+    <ol>
+      <li>The receiver presents its certificate chain during the TLS handshake.</li>
+      <li>CPI walks the chain up to a root and checks that this root (or an intermediate) is in the tenant Keystore as a trusted certificate.</li>
+      <li>It checks validity dates and that the host name matches the certificate.</li>
+      <li>If any check fails, the call fails with a certificate path error (often containing "PKIX path building failed").</li>
+    </ol>
+    <p>Common public root CAs are provided by SAP in the Keystore. Servers using a company-internal or partner-private CA need their <strong>root CA</strong> (not the leaf server certificate, which changes on every renewal) imported as a Certificate entry. The <strong>TLS connectivity test</strong> (<span class="path">Monitor → Connectivity Tests → TLS</span>) shows the chain a server presents and whether it is trusted, and lets you download the certificates.</p>
+
+    <h3>3.7 PGP Encryptor and Decryptor</h3>
+    <p>Palette: <span class="path">Security → Encryptor → PGP Encryptor</span> and <span class="path">Security → Decryptor → PGP Decryptor</span>. They use the tenant's PGP Public and Secret Keyrings.</p>
+    <table>
+      <thead><tr><th>Step</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Encryptor</td><td><strong>Content Encryption Algorithm</strong></td><td>AES/256, AES/192, AES/128 and older algorithms such as CAST5, 3DES (list depends on version)</td><td>Symmetric cipher for the data.</td><td>AES/256</td><td>Old algorithms only if the partner's tool cannot do AES.</td></tr>
+        <tr><td>Encryptor</td><td><strong>Compression Algorithm</strong></td><td>ZIP, ZLIB, BZIP2, None (version-dependent)</td><td>Compresses before encryption.</td><td>ZIP</td><td>Compressing already-zipped data gains nothing.</td></tr>
+        <tr><td>Encryptor</td><td><strong>ASCII Armor</strong> / Armored</td><td>Checkbox</td><td>Text output (<code>-----BEGIN PGP MESSAGE-----</code>) instead of binary.</td><td>Checked for mail/JSON, unchecked for files</td><td>Armor adds about one third in size.</td></tr>
+        <tr><td>Encryptor</td><td><strong>Integrity Protected Data Packet</strong></td><td>Checkbox</td><td>Adds a modification detection code.</td><td>Checked</td><td>Modern GnuPG warns or refuses without it.</td></tr>
+        <tr><td>Encryptor</td><td><strong>Encryption Key User ID(s)</strong></td><td>User IDs, Simple expressions allowed</td><td>Selects recipient public keys from the public keyring.</td><td><code>wh-it@abc-warehouse.example.com</code></td><td>Use a value that identifies exactly one key; expired keys fail.</td></tr>
+        <tr><td>Encryptor</td><td><strong>Signatures</strong> / <strong>Signer User ID(s)</strong>, <strong>Digest Algorithm</strong></td><td>Checkbox, user IDs, SHA-256 etc.</td><td>Also signs with ABC's secret key.</td><td><code>integration@abc-manufacturing.example.com</code>, SHA-256</td><td>Needs ABC's key in the secret keyring.</td></tr>
+        <tr><td>Decryptor</td><td><strong>Signatures</strong></td><td>None, Optional, Required</td><td>Whether a signature must be present and valid.</td><td>Required for bank files</td><td>Required needs the sender's public key in the public keyring.</td></tr>
+        <tr><td>Decryptor</td><td><strong>Signer User ID(s)</strong></td><td>User IDs</td><td>Which signers are accepted.</td><td><code>wh-it@abc-warehouse.example.com</code></td><td>Empty may accept any key in the keyring; be explicit.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">Labels differ by step version</span>The field names above reflect common versions of the PGP steps. Newer versions add options (for example Simple expressions for user IDs or algorithm choices). Always open the property sheet of your version and check SAP Help "Define PGP Encryptor".</div>
+
+    <h3>3.8 Message-level security beyond PGP (brief)</h3>
+    <table>
+      <thead><tr><th>Step / option</th><th>Standard</th><th>Typical use</th><th>Keys from</th></tr></thead>
+      <tbody>
+        <tr><td>PKCS#7/CMS Signer and Encryptor, Decryptor/Verifier</td><td>PKCS#7 / CMS (S/MIME family)</td><td>EDI partners, some banks, AS2-like scenarios</td><td>Keystore (key pairs and partner certificates)</td></tr>
+        <tr><td>XML Signer / XML Signature Verifier</td><td>XML Digital Signature (enveloped/enveloping)</td><td>Government e-invoicing, signed XML documents</td><td>Keystore</td></tr>
+        <tr><td>Simple Signer</td><td>Signature value in a header</td><td>Lightweight integrity check between CPI flows</td><td>Keystore</td></tr>
+        <tr><td>WS-Security in SOAP adapter</td><td>WS-Security</td><td>SOAP partners requiring signed/encrypted envelopes</td><td>Keystore</td></tr>
+        <tr><td>Mail adapter S/MIME</td><td>S/MIME</td><td>Signed or encrypted mails</td><td>Keystore</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.9 Role collections and least privilege</h3>
+    <table>
+      <thead><tr><th>Persona</th><th>Gets</th><th>Does not get</th></tr></thead>
+      <tbody>
+        <tr><td>Integration developer</td><td><code>PI_Integration_Developer</code> in dev; read-only in QA/prod</td><td>Administrator in prod; access to payload trace in prod unless approved</td></tr>
+        <tr><td>Operations / support</td><td><code>PI_Business_Expert</code> (payloads) or read-only monitoring; restart/undeploy rights per process</td><td>Design rights in prod</td></tr>
+        <tr><td>Security administrator</td><td><code>PI_Administrator</code> for security material and keystore</td><td>Design rights (separation of duties)</td></tr>
+        <tr><td>Technical caller (S/4, partner)</td><td>One service instance per caller, custom role per partner where needed</td><td>The <code>api</code> plan; shared keys between partners</td></tr>
+        <tr><td>Transport pipeline</td><td>Technical user with only the rights cTMS/Content Agent need</td><td>Personal accounts</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>Lab goal, in two parts: (1) call a warehouse stock API protected by OAuth 2.0 client credentials, using an OAuth2 Client Credentials artifact, and (2) encrypt an order file with the warehouse's PGP public key. Because a real partner API is not available, you build the "partner API" yourself as a second iFlow protected by its own OAuth client: this is a genuine OAuth-protected endpoint and works entirely in the trial.</p>
+
+    <h3>Design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  U["curl with abc-iflow-client token"] --> Q["iFlow ABC_CPI_to_Warehouse_StockQuery"]
+  Q -->|"HTTP receiver, OAuth2 Client Credentials ABC_WAREHOUSE_OAUTH"| T["XSUAA token service"]
+  Q -->|"Bearer token"| M["iFlow ABC_Mock_Warehouse_StockAPI"]
+  M -->|"JSON stock"| Q
+  U2["curl with orders CSV"] --> P["iFlow ABC_Orders_to_Warehouse_PGP"]
+  P --> E["PGP Encryptor: warehouse public key"]
+  E -->|"armored PGP message"| U2
+  E -. "optional" .-> S["SFTP receiver /inbound/orders"]
+</pre>
+      <div class="diagram-caption">Figure: Lab design. The mock API plays the partner; the token comes from your subaccount's token service.</div>
+    </div>
+
+    <h3>Part A: the mock partner API (5 minutes)</h3>
+    <ol class="steps">
+      <li><strong>Create the mock iFlow</strong> <span class="path">Design → Integrations and APIs → ABC_Order_Integration → Edit → Add → Integration Flow</span>, name <code>ABC_Mock_Warehouse_StockAPI</code>.</li>
+      <li><strong>HTTPS sender</strong> Sender → Start with HTTPS. Address <code>/abc/mock/warehouse/stock</code>, CSRF Protected cleared, Authorization <code>User Role</code>, User Role <code>ESBMessaging.send</code>.</li>
+      <li><strong>Content Modifier "Mock reply"</strong> Message Header: <code>Content-Type</code> Constant <code>application/json</code>. Message Body (Type Expression):
+        <div class="code"><div class="code-head"><span>JSON · mock body with Camel Simple</span></div><pre><code>{
+  "warehouse": "ABC-WH-PUNE",
+  "request": ${in.body},
+  "stock": [
+    { "material": "FG100",  "description": "Steel Cabinet", "available": 120, "unit": "EA" },
+    { "material": "RAW001", "description": "Steel Sheet",   "available": 3400, "unit": "KG" },
+    { "material": "PACK01", "description": "Carton Box",    "available": 9000, "unit": "EA" }
+  ],
+  "timestamp": "${date:now:yyyy-MM-dd'T'HH:mm:ss}"
+}</code></pre></div>
+      </li>
+      <li><strong>Save and Deploy</strong>. In <span class="path">Monitor → Manage Integration Content</span> wait for Started and copy the endpoint from the Endpoints tab: <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/mock/warehouse/stock</code>.</li>
+    </ol>
+
+    <h3>Part B: an OAuth client for the "partner" and the OAuth2 artifact (10 minutes)</h3>
+    <ol class="steps">
+      <li><strong>Create a dedicated service instance</strong> BTP cockpit, your subaccount and space: <span class="path">Services → Instances and Subscriptions → Create</span>. Service <code>Process Integration Runtime</code>, Plan <code>integration-flow</code>, Instance Name <code>abc-warehouse-mock-client</code>, Next. Parameters: Roles <code>ESBMessaging.send</code>, Grant Types <code>Client Credentials</code> (form or JSON from Chapter 3). Create.</li>
+      <li><strong>Create a service key</strong> On the instance: <strong>Create Service Key</strong>, name <code>abc-warehouse-mock-key</code>, key type ClientId/Secret. Open it and note <code>clientid</code>, <code>clientsecret</code>, <code>tokenurl</code>.
+        <div class="callout tip"><span class="c-title">What you should see</span>A JSON like the one in Chapter 3.2. The <code>tokenurl</code> ends with <code>/oauth/token</code>.</div>
+      </li>
+      <li><strong>Test the token by hand</strong> Before touching CPI, prove that the client works:
+        <div class="code"><div class="code-head"><span>Bash · get a token and call the mock directly</span></div><pre><code>export WH_TOKEN_URL='https://abc-dev.authentication.eu10.hana.ondemand.com/oauth/token'
+export WH_CLIENT_ID='sb-abc-warehouse-mock-client!b12345|it-rt-abc-dev!b67890'
+export WH_CLIENT_SECRET='paste-from-key'
+export MOCK='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/mock/warehouse/stock'
+
+WH_TOKEN=$(curl -s -X POST "$WH_TOKEN_URL" -u "$WH_CLIENT_ID:$WH_CLIENT_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)
+echo "${WH_TOKEN:0:20}..."
+
+curl -s -X POST "$MOCK" -H "Authorization: Bearer $WH_TOKEN" \
+  -H "Content-Type: application/json" -d '{"material":"FG100","plant":"WH01"}' | jq .</code></pre></div>
+        <div class="callout tip"><span class="c-title">What you should see</span>The JSON stock reply with your request echoed in <code>request</code>. A call without the header returns 401 and no message appears in Monitor.</div>
+      </li>
+      <li><strong>Create the OAuth2 artifact</strong> <span class="path">Monitor → Security Material → Create → OAuth2 Client Credentials</span>. Name <code>ABC_WAREHOUSE_OAUTH</code>, Description <code>Warehouse stock API (lab mock)</code>, Token Service URL = <code>tokenurl</code>, Client ID = <code>clientid</code>, Client Secret = <code>clientsecret</code>, Client Authentication <code>Send as Request Header</code> (Basic; label may differ by release), Include Scope unchecked, Content Type <code>application/x-www-form-urlencoded</code>. Deploy.
+        <div class="callout tip"><span class="c-title">What you should see</span>The artifact appears in the list with type OAuth2 Client Credentials and status Deployed. Nobody, including you, can read the secret back from the UI.</div>
+      </li>
+    </ol>
+
+    <h3>Part C: the caller iFlow (10 minutes)</h3>
+    <ol class="steps">
+      <li><strong>Create</strong> iFlow <code>ABC_CPI_to_Warehouse_StockQuery</code> in the same package.</li>
+      <li><strong>HTTPS sender</strong> Address <code>/abc/warehouse/stock/query</code>, CSRF Protected cleared, User Role <code>ESBMessaging.send</code>.</li>
+      <li><strong>Request Reply</strong> Palette <span class="path">Call → External Call → Request Reply</span>, place it between Start and End. Add a Receiver <code>WarehouseAPI</code> and connect Request Reply → WarehouseAPI with <strong>HTTP</strong>.</li>
+      <li><strong>HTTP receiver Connection tab</strong> Address = the mock endpoint from Part A, Proxy Type Internet, Method <code>POST</code>, Authentication <code>OAuth2 Client Credentials</code>, Credential Name <code>ABC_WAREHOUSE_OAUTH</code>, Timeout <code>60000</code>. Request Headers: leave empty or list only <code>Content-Type</code> so that the caller's own Authorization header is not forwarded.</li>
+      <li><strong>Content Modifier before Request Reply</strong> Header <code>Content-Type</code> = <code>application/json</code>, so the mock receives JSON.</li>
+      <li><strong>Save and Deploy</strong>, copy the endpoint.</li>
+      <li><strong>Call it with the abc-iflow-client key from Topic 7</strong>:
+        <div class="code"><div class="code-head"><span>JSON · stock-query.json</span></div><pre><code>{ "material": "FG100", "plant": "WH01", "requestedBy": "ABC-PLANNING" }</code></pre></div>
+        <div class="code"><div class="code-head"><span>Bash · call the caller iFlow</span></div><pre><code>TOKEN=$(curl -s -X POST "$TOKEN_URL" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)
+
+curl -s -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/warehouse/stock/query" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  --data-binary @stock-query.json | jq .</code></pre></div>
+        <div class="callout tip"><span class="c-title">What you should see</span>The mock's JSON reply. Monitor shows <strong>two</strong> Completed messages: one for the caller iFlow and one for the mock. In the caller's MPL (log level Trace) the HTTP receiver step shows the outgoing call; the token itself is not shown.</div>
+      </li>
+      <li><strong>Negative test</strong> Edit <code>ABC_WAREHOUSE_OAUTH</code>, change the secret to a wrong value, deploy, call again. The caller's message fails at the HTTP receiver with a token error (401 from the token service). Restore the secret.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>JSON · expected reply</span></div><pre><code>{
+  "warehouse": "ABC-WH-PUNE",
+  "request": { "material": "FG100", "plant": "WH01", "requestedBy": "ABC-PLANNING" },
+  "stock": [
+    { "material": "FG100",  "description": "Steel Cabinet", "available": 120, "unit": "EA" },
+    { "material": "RAW001", "description": "Steel Sheet",   "available": 3400, "unit": "KG" },
+    { "material": "PACK01", "description": "Carton Box",    "available": 9000, "unit": "EA" }
+  ],
+  "timestamp": "2026-12-02T09:15:42"
+}</code></pre></div>
+
+    <h3>Part D: encrypt the order file with PGP (15 minutes)</h3>
+    <ol class="steps">
+      <li><strong>Play the warehouse: create its key pair with GnuPG</strong> Use a separate GnuPG home so lab keys stay apart from your personal keys.
+        <div class="code"><div class="code-head"><span>Bash · warehouse key pair (GnuPG 2.2 or later)</span></div><pre><code>mkdir -p ~/pgp-lab/warehouse &amp;&amp; chmod 700 ~/pgp-lab/warehouse
+export GNUPGHOME=~/pgp-lab/warehouse
+
+gpg --quick-generate-key "ABC Warehouse Lab &lt;wh-it@abc-warehouse.example.com&gt;" rsa3072 default 2y
+# asks for a passphrase: use WhPgpLab-2026 (lab only)
+
+gpg --list-keys --keyid-format long
+gpg --armor --export wh-it@abc-warehouse.example.com &gt; warehouse_pub.asc
+gpg --export wh-it@abc-warehouse.example.com &gt; warehouse_pub.gpg    # binary keyring</code></pre></div>
+        <p>On Windows you can do the same in <strong>Kleopatra</strong>: <span class="path">File → New OpenPGP Key Pair</span>, name <code>ABC Warehouse Lab</code>, e-mail <code>wh-it@abc-warehouse.example.com</code>, then right-click the key → <strong>Export</strong> to save <code>warehouse_pub.asc</code>.</p>
+        <div class="callout tip"><span class="c-title">What you should see</span><code>gpg --list-keys</code> shows a primary key (<code>[SC]</code>, sign and certify) and an encryption subkey (<code>[E]</code>), both expiring in two years. <code>warehouse_pub.asc</code> starts with <code>-----BEGIN PGP PUBLIC KEY BLOCK-----</code>.</div>
+      </li>
+      <li><strong>Upload the public key to CPI</strong> <span class="path">Monitor → Security Material → Upload → PGP Public Keyring</span>, choose <code>warehouse_pub.gpg</code> (binary is the safest format; armored files are accepted in current releases, check SAP Help). If a public keyring already exists, choose the option that <em>adds</em> keys rather than replacing the keyring if your release offers it. Deploy.
+        <div class="callout tip"><span class="c-title">What you should see</span>An entry of type PGP Public Keyring. Opening it lists the key with user ID <code>ABC Warehouse Lab &lt;wh-it@abc-warehouse.example.com&gt;</code>, key ID and expiry.</div>
+      </li>
+      <li><strong>Create the iFlow</strong> <code>ABC_Orders_to_Warehouse_PGP</code>, HTTPS sender Address <code>/abc/warehouse/orders/pgp</code>, User Role <code>ESBMessaging.send</code>, CSRF cleared.</li>
+      <li><strong>Add PGP Encryptor</strong> Palette <span class="path">Security → Encryptor → PGP Encryptor</span>. Content Encryption Algorithm <code>AES/256</code>, Compression Algorithm <code>ZIP</code>, ASCII Armor checked (so the reply is readable text), Integrity Protected Data Packet checked, Encryption Key User ID <code>wh-it@abc-warehouse.example.com</code>, Signatures unchecked (Variation 3 adds signing).</li>
+      <li><strong>Content Modifier after the Encryptor</strong> Header <code>Content-Type</code> = <code>application/pgp-encrypted</code> and <code>Content-Disposition</code> = <code>attachment; filename="orders_${date:now:yyyyMMdd}.csv.asc"</code>.</li>
+      <li><strong>Save, Deploy, call</strong>:
+        <div class="code"><div class="code-head"><span>Bash · send the CSV, save the encrypted reply</span></div><pre><code>curl -s -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/warehouse/orders/pgp" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: text/csv" \
+  --data-binary @orders_20261202_01.csv -o orders_20261202_01.csv.asc
+
+head -3 orders_20261202_01.csv.asc</code></pre></div>
+        <div class="code"><div class="code-head"><span>Text · expected encrypted output (shortened)</span></div><pre><code>-----BEGIN PGP MESSAGE-----
+
+hQGMA2x3...k5vQ0BC/9Jx...
+...
+-----END PGP MESSAGE-----</code></pre></div>
+      </li>
+      <li><strong>Decrypt as the warehouse</strong>:
+        <div class="code"><div class="code-head"><span>Bash · decrypt with the warehouse secret key</span></div><pre><code>export GNUPGHOME=~/pgp-lab/warehouse
+gpg --decrypt orders_20261202_01.csv.asc &gt; orders_decrypted.csv
+diff orders_20261202_01.csv orders_decrypted.csv &amp;&amp; echo "identical"</code></pre></div>
+        <div class="callout tip"><span class="c-title">What you should see</span>GnuPG asks for the passphrase, prints which key the message was encrypted to (<code>wh-it@abc-warehouse.example.com</code>, the encryption subkey ID) and the algorithm, writes the CSV and <code>diff</code> prints <code>identical</code>. In Kleopatra: <span class="path">File → Decrypt/Verify</span> on the <code>.asc</code> file.</div>
+      </li>
+      <li><strong>Optional: deliver to SFTP</strong> Replace End with an SFTP receiver from <a href="29-mail-sftp-compression.html">Topic 29</a>: Directory <code>/inbound/orders</code>, File Name <code>orders_${date:now:yyyyMMdd}_${property.SAP_MessageProcessingLogID}.csv.pgp</code>, uncheck ASCII Armor (binary <code>.pgp</code> is the usual file format), Use Temporary File, Handling for Existing Files Fail. Download the file with WinSCP and decrypt it the same way.</li>
+    </ol>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 OpenSSL toolbox for keys and certificates</h3>
+    <p>OpenSSL is the Swiss army knife for everything certificate-related. All commands run in Git Bash on Windows, macOS and Linux. Lab values only; real CAs are run by your security team.</p>
+    <div class="code"><div class="code-head"><span>Bash · 1. a lab root CA (self-signed)</span></div><pre><code>openssl req -x509 -newkey rsa:4096 -sha256 -days 1825 -nodes \
+  -keyout abc-lab-ca.key -out abc-lab-ca.crt \
+  -subj "/C=IN/O=ABC Manufacturing Pvt. Ltd./CN=ABC Lab Root CA"</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · 2. client key and CSR</span></div><pre><code>openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out abc-client.key
+openssl req -new -key abc-client.key -out abc-client.csr \
+  -subj "/C=IN/O=ABC Manufacturing Pvt. Ltd./OU=Integration/CN=abc-cpi-client"
+openssl req -in abc-client.csr -noout -text | head -15      # inspect the CSR</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · 3. sign the CSR with the lab CA</span></div><pre><code>printf "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=clientAuth\n" &gt; client.ext
+openssl x509 -req -in abc-client.csr -CA abc-lab-ca.crt -CAkey abc-lab-ca.key \
+  -CAcreateserial -out abc-client.crt -days 365 -sha256 -extfile client.ext
+openssl verify -CAfile abc-lab-ca.crt abc-client.crt          # expect: abc-client.crt: OK</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · 4. PKCS#12 bundle for upload as Key Pair</span></div><pre><code>openssl pkcs12 -export -name abc_client_cert \
+  -inkey abc-client.key -in abc-client.crt -certfile abc-lab-ca.crt \
+  -out abc-client.p12
+# asks for an export password; you need it when uploading to the CPI Keystore</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · 5. inspect any certificate and check expiry</span></div><pre><code>openssl x509 -in abc-client.crt -noout -subject -issuer -dates -serial
+openssl x509 -in abc-client.crt -noout -fingerprint -sha256
+openssl x509 -in abc-client.crt -noout -checkend 2592000 \
+  &amp;&amp; echo "valid for 30+ days" || echo "expires within 30 days"</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · 6. see the chain a server presents (for TLS trust)</span></div><pre><code>openssl s_client -connect api.abc-warehouse.example.com:443 \
+  -servername api.abc-warehouse.example.com -showcerts &lt;/dev/null
+# the last certificate printed is closest to the root; copy the root CA from your security team
+# or from the CA's official site, not from an untrusted connection</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · 7. format conversions</span></div><pre><code>openssl x509 -in cert.der -inform DER -out cert.pem -outform PEM     # DER to PEM
+openssl pkcs12 -in abc-client.p12 -nokeys -out chain.pem              # certificates out of a p12
+openssl rsa -in abc-client.key -pubout -out abc-client.pub            # public key from private key</code></pre></div>
+    <table>
+      <thead><tr><th>Option</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>-x509</code></td><td>With <code>req</code>: produce a self-signed certificate instead of a CSR.</td></tr>
+        <tr><td><code>-nodes</code></td><td>Do not encrypt the private key file (lab convenience; protect the file).</td></tr>
+        <tr><td><code>-subj</code></td><td>Distinguished name: C country, O organisation, OU unit, CN common name.</td></tr>
+        <tr><td><code>-CAcreateserial</code></td><td>Creates a serial number file for the CA on first use.</td></tr>
+        <tr><td><code>extendedKeyUsage=clientAuth</code></td><td>Marks the certificate for TLS client authentication.</td></tr>
+        <tr><td><code>-checkend N</code></td><td>Exit code 0 if the certificate is still valid in N seconds (2,592,000 = 30 days).</td></tr>
+        <tr><td><code>-servername</code></td><td>Sends SNI; without it, shared hosts may return a different certificate.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 Variation 1: trust a partner server's private root CA</h3>
+    <ol class="steps">
+      <li><strong>Run the TLS connectivity test</strong> <span class="path">Monitor → Connectivity Tests → TLS</span>, Host <code>api.abc-warehouse.example.com</code>, Port 443, Send. If the result says the chain is not trusted, note the issuer of the top certificate.</li>
+      <li><strong>Get the root CA from a trusted source</strong> (partner's onboarding pack, their security team, the CA's website). Verify its fingerprint with <code>openssl x509 -noout -fingerprint -sha256</code> against the value the partner tells you by phone or signed mail.</li>
+      <li><strong>Import</strong> <span class="path">Keystore → Add → Certificate</span>, alias <code>abc_warehouse_rootca</code>, choose the file, Add. Rerun the TLS test: trusted.</li>
+    </ol>
+    <div class="callout warn"><span class="c-title">Import the root, not the leaf</span>If you import only the server's own certificate, the call works until the partner renews it (often yearly, sometimes every 90 days), then fails on a Sunday night. Import the root CA (and intermediate if not sent by the server).</div>
+
+    <h3>5.3 Variation 2: inbound client certificate</h3>
+    <p>A partner wants to call ABC with mTLS instead of secrets. Practise it with a certificate-type service key:</p>
+    <ol class="steps">
+      <li>On <code>abc-warehouse-mock-client</code> create a second service key <code>abc-warehouse-mock-cert</code> with key type certificate (SAP-generated, validity e.g. 365 days; labels may differ by release).</li>
+      <li>The key JSON contains a certificate and a private key (PEM text with <code>\n</code> escapes) and the URLs to use with mTLS. Save them as <code>wh.crt</code> and <code>wh.key</code> (replace <code>\n</code> with real line breaks).</li>
+      <li>Call the mock iFlow with the certificate. For certificate-based calls the runtime uses a dedicated certificate host; take the URL exactly as given in the key or in SAP Help for your region.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · mTLS call with curl</span></div><pre><code>curl -i -X POST "$MOCK_CERT_URL/http/abc/mock/warehouse/stock" \
+  --cert wh.crt --key wh.key \
+  -H "Content-Type: application/json" -d '{"material":"FG100"}'</code></pre></div>
+    <p>Because the service key carries the instance's roles, the HTTPS sender can stay on Authorization <code>User Role</code>. Use Authorization <code>Client Certificate</code> when the partner brings its own certificate from its own CA and you want to whitelist it by subject and issuer.</p>
+
+    <h3>5.4 Variation 3: sign and encrypt, and decrypt what the warehouse sends</h3>
+    <p>Banks and many partners require "sign then encrypt" so the receiver also knows the file really came from ABC.</p>
+    <div class="code"><div class="code-head"><span>Bash · ABC's own PGP key pair (to sign outgoing and decrypt incoming files)</span></div><pre><code>mkdir -p ~/pgp-lab/abc &amp;&amp; chmod 700 ~/pgp-lab/abc
+export GNUPGHOME=~/pgp-lab/abc
+gpg --quick-generate-key "ABC Integration Lab &lt;integration@abc-manufacturing.example.com&gt;" rsa3072 default 2y
+gpg --armor --export integration@abc-manufacturing.example.com &gt; abc_pub.asc
+gpg --export-secret-keys integration@abc-manufacturing.example.com &gt; abc_sec.gpg   # asks passphrase
+# give abc_pub.asc to the warehouse; upload abc_sec.gpg as PGP Secret Keyring (with passphrase)
+
+# exchange public keys between the two lab homes
+GNUPGHOME=~/pgp-lab/warehouse gpg --import abc_pub.asc
+GNUPGHOME=~/pgp-lab/abc       gpg --import warehouse_pub.asc</code></pre></div>
+    <table>
+      <thead><tr><th>Direction</th><th>CPI step and settings</th><th>Keys needed in CPI</th></tr></thead>
+      <tbody>
+        <tr><td>ABC → warehouse (sign and encrypt)</td><td>PGP Encryptor, Signatures checked, Signer User ID <code>integration@abc-manufacturing.example.com</code>, Encryption Key User ID <code>wh-it@abc-warehouse.example.com</code></td><td>Public keyring: warehouse public key; Secret keyring: ABC secret key</td></tr>
+        <tr><td>Warehouse → ABC (decrypt and verify)</td><td>PGP Decryptor, Signatures Required, Signer User ID <code>wh-it@abc-warehouse.example.com</code></td><td>Secret keyring: ABC secret key; Public keyring: warehouse public key</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · warehouse side: verify ABC's signed and encrypted file, and create one for ABC</span></div><pre><code>export GNUPGHOME=~/pgp-lab/warehouse
+gpg --decrypt orders_20261202_01.csv.asc &gt; orders.csv     # prints "Good signature from ABC Integration Lab"
+
+gpg --sign --encrypt --armor -u wh-it@abc-warehouse.example.com \
+    -r integration@abc-manufacturing.example.com \
+    -o conf_20261202_01.csv.asc conf_20261202_01.csv     # send this to CPI's Decryptor</code></pre></div>
+
+    <h3>5.5 Variation 4: practise OAuth locally with WireMock</h3>
+    <p>To understand what a token service and a protected API do on the wire, stub both with WireMock (open source). Use curl locally; exposing it to CPI would need Cloud Connector, and whether an OAuth2 artifact can fetch its token through Cloud Connector depends on the release (check SAP Help), so treat this as a learning tool.</p>
+    <div class="code"><div class="code-head"><span>JSON · wiremock/mappings/token.json</span></div><pre><code>{
+  "request": {
+    "method": "POST",
+    "url": "/oauth/token",
+    "bodyPatterns": [ { "contains": "grant_type=client_credentials" } ],
+    "basicAuthCredentials": { "username": "abc-client", "password": "abc-secret" }
+  },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": { "access_token": "lab-token-123", "token_type": "bearer", "expires_in": 3600 }
+  }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · wiremock/mappings/stock-ok.json and stock-401.json (two files)</span></div><pre><code>{
+  "priority": 1,
+  "request": {
+    "method": "GET",
+    "urlPath": "/api/stock",
+    "headers": { "Authorization": { "equalTo": "Bearer lab-token-123" } }
+  },
+  "response": { "status": 200, "jsonBody": { "material": "FG100", "available": 120 } }
+}
+
+{
+  "priority": 10,
+  "request": { "method": "GET", "urlPath": "/api/stock" },
+  "response": { "status": 401, "jsonBody": { "error": "invalid_token" } }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · run WireMock and walk through the flow</span></div><pre><code>docker run --rm -d --name wiremock -p 8089:8080 \
+  -v "$PWD/wiremock:/home/wiremock" wiremock/wiremock:3.9.1
+
+curl -s -u abc-client:abc-secret -d grant_type=client_credentials http://localhost:8089/oauth/token
+curl -i http://localhost:8089/api/stock                                   # 401
+curl -i -H "Authorization: Bearer lab-token-123" http://localhost:8089/api/stock   # 200</code></pre></div>
+
+    <h3>5.6 Variation 5: Basic authentication and API keys</h3>
+    <table>
+      <thead><tr><th>Receiver expects</th><th>CPI configuration</th></tr></thead>
+      <tbody>
+        <tr><td>Basic user/password</td><td>User Credentials <code>ABC_S4_USER</code>; HTTP/OData receiver Authentication Basic, Credential Name <code>ABC_S4_USER</code></td></tr>
+        <tr><td>API key in a header</td><td>Secure Parameter <code>ABC_WAREHOUSE_APIKEY</code>; Groovy from Chapter 3.4 sets <code>X-API-Key</code>; HTTP receiver Request Headers includes <code>X-API-Key</code></td></tr>
+        <tr><td>API key in the query string</td><td>Same script sets a property; HTTP receiver Query field <code>apikey=${property.ApiKey}</code>. Avoid if possible: query strings end up in server logs.</td></tr>
+        <tr><td>Token from a custom login call</td><td>Request Reply to the login endpoint, Groovy or JSON-to-XML plus XPath extracts the token, Content Modifier sets <code>Authorization: Bearer ${property.Token}</code>; cache in a Data Store/global variable only if the provider allows token reuse</td></tr>
+      </tbody>
+    </table>
+    <div class="callout danger"><span class="c-title">Never log secrets</span>A Groovy script that adds the headers map as an MPL attachment, or a trace on a step after the API key header is set, exposes the key to everyone with payload access. Remove secret headers in a Content Modifier after the call, and keep trace off in production unless needed.</div>
+
+    <h3>5.7 Variation 6: renew a client certificate with a CSR (click by click)</h3>
+    <p>The partner's API switches from OAuth to mTLS and wants ABC's certificate signed by their CA. The private key must stay inside CPI.</p>
+    <ol class="steps">
+      <li><strong>Create the key pair</strong> <span class="path">Monitor → Keystore → Create → Key Pair</span> (menu label may differ by release). Alias <code>abc_wh_client_2026</code> (the year in the alias makes renewal overlaps easy), key type RSA, key size 2048 or as the partner requires, Common Name <code>abc-cpi-client</code>, Organisation <code>ABC Manufacturing Pvt. Ltd.</code>, Country <code>IN</code>, validity of the temporary self-signed certificate e.g. 1 year. Create.</li>
+      <li><strong>Create the signing request</strong> Select the entry → <strong>Create Signing Request</strong>. A <code>.csr</code> (PEM) file downloads.</li>
+      <li><strong>Inspect it before sending</strong>: <code>openssl req -in abc_wh_client_2026.csr -noout -subject -verify</code> prints the subject and "verify OK".</li>
+      <li><strong>The CA signs it</strong> The partner returns <code>abc_wh_client_2026.crt</code> plus their CA chain. In the lab, sign it yourself with the lab CA from 5.1 (step 3) to see the mechanics.</li>
+      <li><strong>Upload the signed certificate</strong> Select the entry → <strong>Update</strong> / upload signed certificate (label may differ by release), choose the certificate (with chain if offered). The entry now shows the CA as issuer and the new validity.</li>
+      <li><strong>Trust their CA too</strong> If the partner's server certificate comes from the same CA, add their root as a certificate entry (Variation 1).</li>
+      <li><strong>Switch the iFlow</strong> HTTP receiver Authentication <code>Client Certificate</code>, Private Key Alias <code>{{WH_CLIENT_ALIAS}}</code> externalized, value <code>abc_wh_client_2026</code>. Deploy and test.</li>
+      <li><strong>Next year</strong> repeat with alias <code>abc_wh_client_2027</code> a month before expiry, give the new certificate to the partner, switch the externalized alias on the agreed date, delete the old entry afterwards.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · sign the CPI CSR with the lab CA and check the result</span></div><pre><code>openssl x509 -req -in abc_wh_client_2026.csr -CA abc-lab-ca.crt -CAkey abc-lab-ca.key \
+  -CAcreateserial -out abc_wh_client_2026.crt -days 365 -sha256 -extfile client.ext
+cat abc_wh_client_2026.crt abc-lab-ca.crt &gt; abc_wh_client_2026_chain.pem   # leaf first, then CA
+openssl x509 -in abc_wh_client_2026.crt -noout -subject -issuer -dates</code></pre></div>
+
+    <h3>5.8 Variation 7: Kleopatra (Gpg4win) instead of the command line</h3>
+    <table>
+      <thead><tr><th>Task</th><th>Kleopatra click path</th><th>gpg equivalent</th></tr></thead>
+      <tbody>
+        <tr><td>Create key pair</td><td><span class="path">File → New OpenPGP Key Pair</span>, name, e-mail, Advanced Settings for RSA 3072 and expiry, enter passphrase</td><td><code>gpg --quick-generate-key</code></td></tr>
+        <tr><td>Export public key</td><td>Right-click key → Export → save <code>.asc</code></td><td><code>gpg --armor --export</code></td></tr>
+        <tr><td>Export secret key (backup or CPI secret keyring)</td><td>Right-click key → Backup Secret Keys (confirm passphrase)</td><td><code>gpg --export-secret-keys</code></td></tr>
+        <tr><td>Import partner key</td><td><span class="path">File → Import</span>, then certify after checking the fingerprint</td><td><code>gpg --import</code></td></tr>
+        <tr><td>Check fingerprint</td><td>Double-click key → Fingerprint field</td><td><code>gpg --fingerprint</code></td></tr>
+        <tr><td>Encrypt / sign a file</td><td><span class="path">File → Sign/Encrypt</span>, choose recipients and signer</td><td><code>gpg --sign --encrypt -r ... -u ...</code></td></tr>
+        <tr><td>Decrypt / verify</td><td><span class="path">File → Decrypt/Verify</span></td><td><code>gpg --decrypt</code></td></tr>
+      </tbody>
+    </table>
+    <p>Kleopatra and the command line share the same GnuPG home by default, so keys created in one appear in the other. For the lab's two separate homes, use the command line.</p>
+
+    <h3>5.9 Choosing the right artifact for a secret</h3>
+    <table>
+      <thead><tr><th>Secret</th><th>Artifact</th><th>Consumed by</th><th>Why not something else</th></tr></thead>
+      <tbody>
+        <tr><td>User and password</td><td>User Credentials</td><td>Adapter Credential Name, Groovy</td><td>Secure Parameter has no user field</td></tr>
+        <tr><td>Single API key or token</td><td>Secure Parameter</td><td>Groovy</td><td>Externalized parameters are readable by developers</td></tr>
+        <tr><td>OAuth client ID and secret</td><td>OAuth2 Client Credentials</td><td>HTTP/OData/SOAP receiver</td><td>Adapter handles token fetch, caching and renewal</td></tr>
+        <tr><td>Private key for TLS or signing</td><td>Keystore key pair</td><td>Private Key Alias, signer steps</td><td>Keystore protects it and supports CSR/renewal</td></tr>
+        <tr><td>SSH private key</td><td>Keystore key pair</td><td>SFTP adapter</td><td>Same</td></tr>
+        <tr><td>Partner CA or server certificate</td><td>Keystore certificate</td><td>TLS trust, signature verification</td><td>Public data, but must be in the trust store</td></tr>
+        <tr><td>PGP keys</td><td>PGP Public / Secret Keyring</td><td>PGP Encryptor / Decryptor</td><td>PGP steps only read the keyrings</td></tr>
+        <tr><td>JDBC database password</td><td>JDBC Data Source (its own artifact in Manage Security)</td><td>JDBC adapter</td><td>Covered in <a href="34-jdbc-hana.html">Topic 34</a></td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.10 OAuth2 SAML Bearer and Authorization Code in one paragraph each</h3>
+    <p><strong>SAML Bearer Assertion:</strong> CPI creates a SAML assertion about a user (a fixed technical user or the user from the inbound context), signs it with a Keystore key the target trusts, and exchanges it at the target's token endpoint for an access token. Typical for SuccessFactors OData APIs and some S/4HANA Cloud scenarios. You configure the target, token URL, client key, audience, user source and signing key in the artifact, and set up trust (upload CPI's certificate) on the target side.</p>
+    <p><strong>Authorization Code:</strong> for APIs that only allow delegated user access (for example Microsoft Graph mail, Google APIs). An administrator registers CPI as an app with the provider, creates the artifact with the provider's URLs, client ID/secret and scopes, adds CPI's redirect URL to the app registration (shown in the artifact dialog), then clicks <strong>Authorize</strong> and logs on once. CPI stores the refresh token and gets new access tokens itself. Use a technical mailbox/account and document who re-authorizes if the refresh token is revoked.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>ABC goes live with the warehouse partner's real systems. Security requirements from the partner contract and ABC's audit:</p>
+    <ul>
+      <li>Stock API: OAuth 2.0 client credentials issued by the partner, TLS 1.2 or higher, partner certificate from a private CA.</li>
+      <li>Order files on SFTP: PGP encrypted with the partner's key and signed by ABC; SFTP login with public key.</li>
+      <li>Partner calls ABC's confirmation endpoint with a client certificate issued by the partner's CA.</li>
+      <li>Audit: list of all technical clients and their roles; certificate expiry alerts 30 days ahead; no secrets in Git, mails or tickets.</li>
+    </ul>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant S4 as S4D
+  participant CPI as Cloud Integration
+  participant TS as Partner token service
+  participant API as Partner stock API
+  participant SF as Partner SFTP
+  S4->>CPI: Stock request via Cloud Connector
+  CPI->>TS: Client credentials, TLS with partner root CA
+  TS-->>CPI: Access token, cached until expiry
+  CPI->>API: GET stock with Bearer token
+  API-->>CPI: Stock JSON
+  CPI-->>S4: Mapped reply
+  CPI->>SF: Order file, PGP signed and encrypted, SSH key login
+  API->>CPI: Confirmation call with partner client certificate
+</pre>
+      <div class="diagram-caption">Figure: Every connection of the go-live, each with its own security mechanism.</div>
+    </div>
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Area</th><th>Decision</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Inbound from S/4</td><td>Service instance <code>abc-s4-client</code>, default role, OAuth</td><td>One client per caller, easy revocation</td></tr>
+        <tr><td>Inbound from partner</td><td>Authorization Client Certificate on <code>/abc/warehouse/confirmation</code>, subject and issuer of the partner certificate, partner root CA in Keystore</td><td>No shared secret; partner rotates its own certificate</td></tr>
+        <tr><td>Custom role</td><td><code>ABC_Warehouse_Send</code> for warehouse-facing endpoints</td><td>A leaked S/4 client cannot call partner endpoints and vice versa</td></tr>
+        <tr><td>Outbound API</td><td><code>ABC_WAREHOUSE_OAUTH</code> per environment (dev/qa/prod point to partner test/prod)</td><td>Environment separation; transport only the iFlow, not the secret</td></tr>
+        <tr><td>TLS</td><td>Partner root CA alias <code>abc_warehouse_rootca</code></td><td>Survives leaf renewals</td></tr>
+        <tr><td>PGP</td><td>Partner public key in public keyring, ABC key in secret keyring, Encryptor with signatures, AES/256</td><td>Contract requirement</td></tr>
+        <tr><td>SFTP</td><td>Keystore-generated key pair <code>abc_sftp_key</code>, OpenSSH public key sent to partner, host key verified by phone</td><td>Private key never leaves the tenant</td></tr>
+        <tr><td>Expiry</td><td>Daily ops iFlow reads keystore entries via API and mails owners at 30 and 7 days; PGP key expiry in the same runbook</td><td>Expired keys are the top cause of avoidable outages</td></tr>
+      </tbody>
+    </table>
+    <h3>Build summary and test data</h3>
+    <table>
+      <thead><tr><th>Artifact</th><th>Type</th><th>Owner</th><th>Expires</th></tr></thead>
+      <tbody>
+        <tr><td><code>ABC_WAREHOUSE_OAUTH</code></td><td>OAuth2 Client Credentials</td><td>Integration ops</td><td>Secret rotated every 12 months</td></tr>
+        <tr><td><code>abc_warehouse_rootca</code></td><td>Keystore certificate</td><td>Integration ops</td><td>2031-06-30 (CA)</td></tr>
+        <tr><td><code>abc_sftp_key</code></td><td>Keystore key pair</td><td>Integration ops</td><td>2028-12-01</td></tr>
+        <tr><td>Partner PGP public key</td><td>PGP Public Keyring</td><td>Partner, imported by ops</td><td>2028-12-02</td></tr>
+        <tr><td>ABC PGP key</td><td>PGP Secret Keyring</td><td>ABC security</td><td>2028-12-02</td></tr>
+        <tr><td><code>abc-s4-client</code> key</td><td>Service key</td><td>Basis team</td><td>Rotated with S/4 credential policy</td></tr>
+      </tbody>
+    </table>
+    <p>Monitoring in production: 401/403 errors on inbound calls never reach the message monitor, so partner-facing endpoints are monitored by the partner's error reports and by the BTP audit log for security events (availability depends on your audit log setup). Outbound token errors appear as failed messages at the HTTP receiver step with the token service's status code.</p>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <ul>
+      <li><strong>Inbound tests</strong> always include a negative call (no token, wrong secret, client without the role) to prove the protection works.</li>
+      <li><strong>Outbound tests</strong> start with the Connectivity Tests (TLS for the chain, then an HTTP call through the iFlow).</li>
+      <li><strong>Crypto tests</strong> always round-trip: what CPI encrypts must decrypt with the partner's tool; what the partner encrypts must decrypt in CPI.</li>
+    </ul>
+    <div class="code"><div class="code-head"><span>Bash · inbound negative tests</span></div><pre><code>URL="https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/warehouse/stock/query"
+curl -s -o /dev/null -w "%{http_code}\n" -X POST "$URL" -d '{}'                                   # 401
+curl -s -o /dev/null -w "%{http_code}\n" -X POST "$URL" -H "Authorization: Bearer invalid" -d '{}'  # 401
+curl -s -o /dev/null -w "%{http_code}\n" -X POST "$URL" -u "$CLIENT_ID:wrong" -d '{}'               # 401</code></pre></div>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1. Happy path OAuth outbound</td><td><code>stock-query.json</code> with valid token</td><td>200 with stock JSON; two Completed MPLs</td><td>curl output, Monitor</td></tr>
+        <tr><td>2. No token inbound</td><td>Call without Authorization</td><td>401, no MPL</td><td>curl status code; Monitor shows nothing</td></tr>
+        <tr><td>3. Client without role</td><td>Token of an instance whose roles do not include the User Role</td><td>403, no MPL</td><td>curl status code</td></tr>
+        <tr><td>4. Wrong outbound secret</td><td>Change <code>ABC_WAREHOUSE_OAUTH</code> secret</td><td>Caller MPL Failed at HTTP receiver with a token/401 error</td><td>MPL error details</td></tr>
+        <tr><td>5. PGP round trip</td><td>Orders CSV</td><td>Armored message; <code>gpg --decrypt</code> equals input</td><td><code>diff</code></td></tr>
+        <tr><td>6. Unknown PGP recipient</td><td>Encryption Key User ID <code>nobody@example.com</code></td><td>MPL Failed in PGP Encryptor (no public key found)</td><td>MPL error</td></tr>
+        <tr><td>7. Tampered PGP file</td><td>Change a character in the armored text, send to Decryptor iFlow</td><td>Failed: integrity or format error</td><td>MPL error</td></tr>
+        <tr><td>8. Untrusted TLS server</td><td>HTTP receiver to a host with a private CA not in the Keystore</td><td>Failed with a certificate path error</td><td>TLS connectivity test shows untrusted</td></tr>
+        <tr><td>9. Expired client cert (simulate)</td><td>OpenSSL cert with <code>-days 1</code>, wait or use a past validity in a test CA</td><td>Receiver rejects the handshake</td><td>Receiver logs; <code>openssl x509 -checkend 0</code></td></tr>
+      </tbody>
+    </table>
+
+    <h3>Bruno or Postman setup for the OAuth tests</h3>
+    <ol class="steps">
+      <li><strong>Create a collection</strong> <code>ABC Security Lab</code> with an environment holding <code>tokenUrl</code>, <code>clientId</code>, <code>clientSecret</code>, <code>runtimeHost</code> (mark the secret as secret so it is not synced or exported in clear text).</li>
+      <li><strong>Collection auth</strong> OAuth 2.0, Grant Type Client Credentials, Access Token URL <code>{{tokenUrl}}</code>, Client ID and Secret from the environment, credentials sent as Basic Auth header.</li>
+      <li><strong>Requests</strong> <code>POST {{runtimeHost}}/http/abc/warehouse/stock/query</code> with <code>stock-query.json</code>; <code>POST {{runtimeHost}}/http/abc/warehouse/orders/pgp</code> with the CSV as body.</li>
+      <li><strong>Negative request</strong> duplicate the first one with Auth set to No Auth: expect 401.</li>
+    </ol>
+
+    <h3>Where security events show up</h3>
+    <table>
+      <thead><tr><th>Event</th><th>Where to look</th><th>What you see</th></tr></thead>
+      <tbody>
+        <tr><td>Inbound 401/403</td><td>Caller side only; BTP audit log if enabled for your subaccount</td><td>Status code; no MPL</td></tr>
+        <tr><td>Outbound token failure</td><td>Monitor Message Processing → MPL → error details</td><td>Failed at HTTP receiver, token service status</td></tr>
+        <tr><td>TLS trust failure</td><td>MPL error; Connectivity Tests → TLS</td><td>Certificate path error, chain display</td></tr>
+        <tr><td>PGP failure</td><td>MPL error at the PGP step</td><td>Missing key, signature or integrity problem</td></tr>
+        <tr><td>Security material changes</td><td>Security Material list (modified by/at); audit log</td><td>Who changed which artifact when</td></tr>
+        <tr><td>Expiring entries</td><td>Keystore list (validity column); API-based ops iFlow</td><td>Valid Until dates</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Inspecting a PGP file without decrypting it</h3>
+    <p><code>gpg --list-packets</code> shows to which key a file was encrypted and which algorithms were used, even without the secret key. This settles most "we cannot decrypt" disputes in minutes.</p>
+    <div class="code"><div class="code-head"><span>Bash · list packets of the CPI output (output shortened, exact wording depends on the GnuPG version)</span></div><pre><code>GNUPGHOME=~/pgp-lab/abc gpg --list-packets orders_20261202_01.csv.asc
+# gpg: encrypted with rsa3072 key, ID 6C77A1B2C3D4E5F6, created 2026-12-02
+#       "ABC Warehouse Lab &lt;wh-it@abc-warehouse.example.com&gt;"
+# :pubkey enc packet: version 3, algo 1, keyid 6C77A1B2C3D4E5F6
+# :encrypted data packet:  (integrity protected)
+#         mdc_method: 2
+
+GNUPGHOME=~/pgp-lab/warehouse gpg --list-keys --with-subkey-fingerprints --keyid-format long
+# compare the keyid above with the warehouse encryption subkey [E]</code></pre></div>
+    <table>
+      <thead><tr><th>What to compare</th><th>Meaning if different</th></tr></thead>
+      <tbody>
+        <tr><td>Key ID in the file vs partner's current encryption subkey</td><td>CPI still has an old partner key: update the public keyring</td></tr>
+        <tr><td>"integrity protected" present</td><td>If missing, modern GnuPG may refuse: enable Integrity Protected Data Packet</td></tr>
+        <tr><td>Armored vs binary</td><td>Partner tool may expect one; agree it in the spec (<code>.asc</code> vs <code>.pgp</code>)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h3>Problem 1: caller gets 401 Unauthorized</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Symptom</td><td>HTTP 401 to the caller; nothing in the message monitor</td></tr>
+        <tr><td>Where you see it</td><td>Caller's client (Postman, curl, S/4 SM59 test)</td></tr>
+        <tr><td>Root cause</td><td>Missing or expired token, token from another subaccount, wrong client secret, service key deleted</td></tr>
+        <tr><td>Fix</td><td>Fetch a new token from the <code>tokenurl</code> of the same key; check the key still exists in the BTP cockpit</td></tr>
+        <tr><td>Prevention</td><td>One environment file per subaccount; document key owners</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Problem 2: caller gets 403 Forbidden</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Symptom</td><td>HTTP 403; no MPL</td></tr>
+        <tr><td>Where you see it</td><td>Caller's client</td></tr>
+        <tr><td>Root cause</td><td>Client authenticated but lacks the User Role configured in the sender (custom role not granted, or role name typo, case-sensitive)</td></tr>
+        <tr><td>Fix</td><td>Add the role to the service instance (update parameters) or to the user's role collection; for user-based calls log off and on to refresh the token</td></tr>
+        <tr><td>Prevention</td><td>Naming convention for custom roles; checklist in the interface spec</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Problem 3: outbound token request fails</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Symptom</td><td>MPL Failed at the HTTP receiver with an error about fetching the OAuth token (401 or 400 from the token service, for example <code>invalid_client</code>)</td></tr>
+        <tr><td>Where you see it</td><td>MPL error details</td></tr>
+        <tr><td>Root cause</td><td>Wrong client ID/secret, Client Authentication method not what the provider expects (header vs body), scope required but not sent, token URL wrong</td></tr>
+        <tr><td>Fix</td><td>Reproduce with curl exactly as the provider documents; then mirror the working call in the OAuth2 artifact settings</td></tr>
+        <tr><td>Prevention</td><td>Keep a curl recipe per partner in the runbook (without secrets)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Problem 4: certificate path error (TLS)</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Symptom</td><td>Error mentioning PKIX path building failed or unable to find valid certification path</td></tr>
+        <tr><td>Where you see it</td><td>MPL, TLS connectivity test</td></tr>
+        <tr><td>Root cause</td><td>Server's root/intermediate CA not in the Keystore; server sends an incomplete chain; you imported only the old leaf certificate</td></tr>
+        <tr><td>Fix</td><td>TLS connectivity test → identify issuer → import the root (and intermediate) CA</td></tr>
+        <tr><td>Prevention</td><td>Trust roots, not leaves; ask partners for CA changes in advance</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Problem 5: client certificate rejected by the receiver</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Symptom</td><td>Handshake failure, 401 or 403 from the receiver although the key alias is set</td></tr>
+        <tr><td>Where you see it</td><td>MPL; receiver's logs</td></tr>
+        <tr><td>Root cause</td><td>Certificate expired; receiver does not trust the issuing CA; wrong alias (default tenant key sent instead); certificate lacks clientAuth usage</td></tr>
+        <tr><td>Fix</td><td>Check entry validity in Keystore; send the CA chain to the receiver; set Private Key Alias explicitly</td></tr>
+        <tr><td>Prevention</td><td>Expiry monitoring; renewal 30 days ahead with overlap</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Problem 6: PGP encryption or decryption fails</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Symptom</td><td>MPL Failed in the PGP step: no public key found for user ID, no secret key, wrong passphrase, signature verification failed</td></tr>
+        <tr><td>Where you see it</td><td>MPL error details</td></tr>
+        <tr><td>Root cause</td><td>User ID typo, key expired, keyring upload replaced earlier keys, partner encrypted with an old ABC key, partner did not sign but Signatures = Required</td></tr>
+        <tr><td>Fix</td><td>Open the keyring artifact and compare user IDs and expiry; <code>gpg --list-packets file.pgp</code> shows which key ID a file was encrypted to</td></tr>
+        <tr><td>Prevention</td><td>Key inventory with expiry; master keyring files kept in a secured repository</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Problem 7: credential not found</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Symptom</td><td>Error saying the credential or alias could not be found</td></tr>
+        <tr><td>Where you see it</td><td>MPL or deployment error after a transport</td></tr>
+        <tr><td>Root cause</td><td>Security material is not transported with packages; name differs between tenants; artifact not deployed</td></tr>
+        <tr><td>Fix</td><td>Create the artifact with the same name in the target tenant; deploy it</td></tr>
+        <tr><td>Prevention</td><td>Externalize credential names; go-live checklist lists every security artifact per tenant</td></tr>
+      </tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Security error"] --> B{"Is there an MPL"}
+  B -->|"No"| C{"HTTP status"}
+  C -->|"401"| D["Token or credentials wrong or expired"]
+  C -->|"403"| E["Role missing for User Role"]
+  B -->|"Yes"| F{"Failing step"}
+  F -->|"HTTP receiver token"| G["Check OAuth2 artifact vs curl recipe"]
+  F -->|"TLS or PKIX"| H["Import root CA in Keystore"]
+  F -->|"Handshake with cert"| I["Alias, expiry, receiver trust"]
+  F -->|"PGP step"| J["User ID, expiry, keyring content, passphrase"]
+  F -->|"Credential not found"| K["Create and deploy in this tenant"]
+</pre>
+      <div class="diagram-caption">Figure: Security troubleshooting decision tree.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <h3>Secret hygiene</h3>
+    <ul>
+      <li><strong>Secrets live in Security Material only.</strong> Never in externalized parameters, Content Modifier constants, scripts, value mappings or iFlow descriptions: those are exported with the package and visible to every developer.</li>
+      <li><strong>Never in Git, tickets, chat or mail.</strong> Exchange secrets through a password manager or a one-time secret link; send service keys to the person who will enter them, not to a group.</li>
+      <li><strong>One credential per partner and per environment.</strong> Revoking one partner must not break another; a dev secret must never work in prod.</li>
+      <li><strong>Rotation plan.</strong> Know for each secret who rotates it, how often, and whether both old and new can be valid during the switch (two service keys, two PGP keys).</li>
+      <li><strong>Clean up.</strong> Delete service keys of leavers and decommissioned interfaces; review the instance list quarterly.</li>
+      <li><strong>Trace is a data leak.</strong> Trace and MPL attachments may contain personal data and tokens. Limit <code>PI_Business_Expert</code>-style payload access in production and remove secret headers after use.</li>
+    </ul>
+    <h3>Other lessons</h3>
+    <ul>
+      <li>The default role <code>ESBMessaging.send</code> is a master key: any client with it can call any iFlow that uses it. Custom roles per partner are cheap insurance.</li>
+      <li>Security material is <strong>not</strong> part of package transports (cTMS, Content Agent, export). Plan its creation per tenant (<a href="38-ctms-transport.html">Topic 38</a>).</li>
+      <li>OAuth tokens are cached by the adapter; after rotating a client secret, an old token may work until it expires. Do not misread that as "the new secret works".</li>
+      <li>PGP keys expire too. Unlike TLS certificates, nobody gets a browser warning: files simply stop decrypting at the partner.</li>
+      <li>SAP periodically renews SAP-owned keys of the tenant. Partners that pinned the tenant's client certificate must import the new one; follow SAP's notifications.</li>
+    </ul>
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>One service instance per caller</td><td>Share one client ID across S/4, Salesforce and partners</td></tr>
+        <tr><td>Generate key pairs inside the Keystore</td><td>Generate private keys on laptops and mail them</td></tr>
+        <tr><td>Trust root CAs</td><td>Trust leaf server certificates</td></tr>
+        <tr><td>Monitor expiry of certificates and PGP keys 30 days ahead</td><td>Wait for the outage</td></tr>
+        <tr><td>Use OAuth or certificates for machine calls</td><td>Use personal user passwords for interfaces</td></tr>
+        <tr><td>Separate admin (security material) from developer roles in prod</td><td>Give everyone PI_Administrator "to be fast"</td></tr>
+        <tr><td>Integrity protection and AES/256 for PGP</td><td>Old ciphers because "the example used them"</td></tr>
+        <tr><td>Remove secret headers after use</td><td>Leave API keys in headers that a later step logs</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">War story: the New Year certificate</span>A bank interface failed on 2 January. The client certificate had expired on 31 December; the renewal CSR had been created in November but the signed certificate was never uploaded because the owner was on leave. Lesson: expiry alerts go to a team mailbox, not a person, and renewal is a tracked change with a deputy.</div>
+    <div class="callout warn"><span class="c-title">War story: the overwritten keyring</span>A developer uploaded a new partner's PGP public key as a fresh keyring and chose to replace the existing one. Three other partners' files could no longer be encrypted. Lesson: the master keyring is kept outside CPI under version control; uploads are always the merged file, done by one owner.</div>
+    <div class="callout warn"><span class="c-title">War story: the shared client</span>One service key was used by S/4, a test tool and an external consultant's script. When the consultant left, rotating the secret took down S/4 integration for an hour. Lesson: one client per consumer, so revocation is surgical.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is the difference between authentication and authorization in CPI inbound calls?</summary><div class="answer"><p>Authentication proves the caller's identity (client ID and secret, OAuth token, client certificate). Authorization checks that this identity has the role configured as User Role in the sender adapter, by default <code>ESBMessaging.send</code>.</p></div></details>
+    <details class="qa"><summary>Q2. Which service and plan create credentials for calling iFlows?</summary><div class="answer"><p>Process Integration Runtime with plan <code>integration-flow</code>; a service key provides clientid, clientsecret, tokenurl and url (or a certificate).</p></div></details>
+    <details class="qa"><summary>Q3. Name the security material types.</summary><div class="answer"><p>User Credentials, Secure Parameter, OAuth2 Client Credentials, OAuth2 SAML Bearer Assertion, OAuth2 Authorization Code, Known Hosts (SSH), PGP Public Keyring, PGP Secret Keyring. Key pairs and certificates live in the Keystore.</p></div></details>
+    <details class="qa"><summary>Q4. What is a CSR and why use one?</summary><div class="answer"><p>A Certificate Signing Request contains the public key and subject of a key pair. You send it to a CA to get a signed certificate, so the private key never leaves the place where it was generated (for example the CPI Keystore).</p></div></details>
+    <details class="qa"><summary>Q5. What does the PGP Encryptor need to encrypt for a partner?</summary><div class="answer"><p>The partner's public key in the tenant's PGP Public Keyring and the matching Encryption Key User ID in the step. For signing it additionally needs ABC's private key in the Secret Keyring.</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. A partner should only be able to call its own two iFlows, not all of yours. How?</summary><div class="answer"><p>Create a custom role (for example <code>ABC_Warehouse_Send</code>), set it as User Role in those two iFlows' sender adapters, and grant it to a dedicated service instance for the partner, without <code>ESBMessaging.send</code>.</p></div></details>
+    <details class="qa"><summary>Q7. A REST API requires OAuth client credentials with the secret in the body and a scope. Configure it.</summary><div class="answer"><p>OAuth2 Client Credentials artifact with the token URL, client ID and secret, Client Authentication "send as body parameter", Include Scope with the scope value; HTTP receiver Authentication OAuth2 Client Credentials referencing it. Verify first with curl.</p></div></details>
+    <details class="qa"><summary>Q8. The partner's HTTPS server uses a certificate from their own CA. What do you do?</summary><div class="answer"><p>Obtain the root (and intermediate) CA from a trusted channel, verify the fingerprint, import it into the Keystore as a certificate, and confirm with the TLS connectivity test.</p></div></details>
+    <details class="qa"><summary>Q9. S/4HANA on-premise must see the real user who triggered a call from a BTP app. Which option?</summary><div class="answer"><p>Principal Propagation through Cloud Connector: the HTTP/OData receiver with Proxy Type On-Premise and Authentication Principal Propagation, Cloud Connector trust and certificate mapping in S/4. It requires a user context in the inbound call.</p></div></details>
+    <details class="qa"><summary>Q10. How do you renew a client certificate without downtime?</summary><div class="answer"><p>Create a new key pair (new alias) or a CSR, get it signed, upload the signed certificate, give it to the receiver so it trusts both, switch the Private Key Alias (externalized) to the new alias, deploy, and remove the old one after confirmation.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. Why does a 403 not appear in the message monitor?</summary><div class="answer"><p>Authorization is checked before the request reaches the iFlow, so no exchange and no MPL are created.</p></div></details>
+    <details class="qa"><summary>Q12. PKIX path building failed. Steps?</summary><div class="answer"><p>Run the TLS connectivity test, see the chain and issuer, import the missing root/intermediate CA into the Keystore, retest. Check also whether the server sends an incomplete chain.</p></div></details>
+    <details class="qa"><summary>Q13. The partner cannot decrypt your PGP files since today. Causes?</summary><div class="answer"><p>Their key expired or was replaced and you still encrypt to the old key; your keyring upload replaced keys; algorithm or integrity settings incompatible with their tool; armor vs binary mismatch. Check the keyring artifact and <code>gpg --list-packets</code> on a sample file.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. When is TLS enough and when do you need message-level encryption?</summary><div class="answer"><p>TLS protects data in transit between two endpoints. Message-level encryption (PGP, PKCS#7) is needed when data rests in between (SFTP folders, mailboxes, queues), when intermediaries must not read it, or when non-repudiation via signatures is required (banks, tax authorities).</p></div></details>
+    <details class="qa"><summary>Q15. Design a role concept for a CPI landscape with dev, QA and prod.</summary><div class="answer"><p>Dev: developers with integration developer rights. QA: developers read-only plus a test team; deployment through transports. Prod: no design rights for developers; ops with monitoring and restart rights; payload access only for a small approved group; security material and keystore only for a security/ops admin group; one technical client per consumer with custom roles for partners; quarterly access review.</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw the full security design for "S/4 sends payment files to a bank via CPI".</summary><div class="answer">
+      <ol>
+        <li>S/4 → CPI: OAuth client credentials (or client certificate) via a dedicated service instance with a custom role; HTTPS through Cloud Connector is not needed for S/4-to-cloud calls.</li>
+        <li>CPI: mapping to the bank format; PGP Encryptor with the bank's public key, signed with ABC's key (secret keyring), AES/256, integrity protection.</li>
+        <li>CPI → bank SFTP: public key authentication with a Keystore key pair, bank host key in known_hosts verified out of band, bank's egress IP allowlist.</li>
+        <li>Bank → CPI: status files PGP encrypted for ABC and signed by the bank; PGP Decryptor with Signatures Required.</li>
+        <li>Operations: expiry monitoring for SSH key, PGP keys and certificates; secrets per environment; trace off in prod; payload access restricted because payment data is sensitive.</li>
+      </ol>
+    </div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">I-O-T-M + 2 safes</div>
+      <p><strong>Memory trick:</strong> every connection has four questions: <strong>I</strong>nbound (who calls me?), <strong>O</strong>utbound (how do I log on?), <strong>T</strong>ransport (TLS trusted?), <strong>M</strong>essage (encrypt/sign the payload?). The answers live in two safes: <strong>Security Material</strong> (secrets) and <strong>Keystore</strong> (keys and certificates).</p>
+      <p><strong>One-line trick:</strong> "Roles at the door, tokens on the road, roots in the keystore, PGP in the briefcase."</p>
+      <p><strong>Real-life analogy:</strong> reception checks badges (roles), your staff show ID cards elsewhere (outbound auth), armoured car with a verified seal (TLS), locked briefcase inside (PGP).</p>
+      <div class="flow-line"><span>Generate key</span><i>→</i><span>CSR</span><i>→</i><span>CA signs</span><i>→</i><span>Upload signed cert</span><i>→</i><span>Partner trusts</span><i>→</i><span>Monitor expiry</span><i>→</i><span>Renew</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Item</th><th>Remember</th></tr></thead>
+      <tbody>
+        <tr><td>Default inbound role</td><td><code>ESBMessaging.send</code></td></tr>
+        <tr><td>Plan to call iFlows</td><td><code>integration-flow</code> (not <code>api</code>)</td></tr>
+        <tr><td>401 vs 403</td><td>401 who are you; 403 not allowed; neither creates an MPL</td></tr>
+        <tr><td>Outbound options</td><td>None, Basic, Client Certificate, OAuth2 CC, SAML Bearer, Authorization Code, Principal Propagation</td></tr>
+        <tr><td>TLS trust</td><td>Import the root CA</td></tr>
+        <tr><td>PGP</td><td>Encrypt with their public key, sign with our secret key</td></tr>
+        <tr><td>OpenSSL quartet</td><td><code>genpkey</code>, <code>req -new</code>, <code>x509 -req</code>, <code>pkcs12 -export</code></td></tr>
+        <tr><td>Transport</td><td>Security material is never transported</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Security Essentials: 3-minute revision</span><span>Topic 30</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Inbound auth and roles, outbound auth, TLS trust, message-level security; secrets in Security Material, keys in Keystore, referenced by name.</td></tr>
+          <tr><td>Why it exists</td><td>CPI holds the keys to many systems; one weak link exposes them all.</td></tr>
+          <tr><td>Key settings</td><td>Sender Authorization and User Role; receiver Authentication and Credential Name or Private Key Alias; OAuth2 artifact fields; PGP user IDs, AES/256, integrity, armor.</td></tr>
+          <tr><td>Code to remember</td><td><code>ITApiFactory.getService(SecureStoreService.class, null).getUserCredential(name)</code>; <code>openssl req -new</code>, <code>openssl x509 -checkend</code>; <code>gpg --armor --export</code>, <code>gpg --decrypt</code>.</td></tr>
+          <tr><td>Typical errors</td><td>401/403 without MPL, token fetch failure, PKIX path error, expired certificate, PGP key not found, credential missing after transport.</td></tr>
+          <tr><td>Performance tip</td><td>OAuth tokens are cached by the adapter; do not fetch tokens manually per message unless required. PGP on very large files costs CPU and memory; compress once.</td></tr>
+          <tr><td>Security tip</td><td>One client per consumer, custom roles for partners, root CAs not leaves, private keys generated in the Keystore, no secrets in parameters or logs.</td></tr>
+          <tr><td>Interview one-liner</td><td>"Roles at the door, tokens on the road, roots in the keystore, PGP in the briefcase."</td></tr>
+          <tr><td>Memory trick</td><td>I-O-T-M plus two safes.</td></tr>
+          <tr><td>Senior tip</td><td>Keep an inventory of every secret, key and certificate per tenant with owner and expiry; it is the difference between a calm year and an outage on 2 January.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. Where do you create an OAuth2 Client Credentials artifact?</summary><div class="answer"><p>Monitor → Integrations and APIs → Security Material → Create → OAuth2 Client Credentials; then reference its name in the receiver adapter.</p></div></details>
+    <details class="qa"><summary>2. Which Keystore action lets you obtain a CA-signed certificate without exporting the private key?</summary><div class="answer"><p>Create a key pair in the Keystore, then Create Signing Request; upload the signed certificate to the same entry.</p></div></details>
+    <details class="qa"><summary>3. Which file do you upload to encrypt for a partner with PGP?</summary><div class="answer"><p>The partner's public key as (part of) the PGP Public Keyring.</p></div></details>
+    <details class="qa"><summary>4. What OpenSSL command shows a certificate's validity dates?</summary><div class="answer"><p><code>openssl x509 -in cert.crt -noout -dates</code> (add <code>-subject -issuer</code> for identity).</p></div></details>
+    <details class="qa"><summary>5. Why should a partner get its own service instance?</summary><div class="answer"><p>So its credentials can be rotated or revoked without affecting other callers, and so it can be given only the custom role it needs.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Secure confirmation inbound</span>
+      <p><strong>Goal:</strong> Build <code>ABC_Warehouse_to_CPI_ConfirmationSecure</code> that accepts PGP-encrypted, signed confirmation files from the warehouse over HTTPS, decrypts and verifies them, and returns the plain CSV, callable only by a dedicated client.</p>
+      <p><strong>Input file (before encryption):</strong></p>
+      <div class="code"><div class="code-head"><span>CSV · conf_20261202_01.csv</span></div><pre><code>OrderID,Material,ConfirmedQty,ShipDate,Status
+4500000101,FG100,2,2026-12-03,CONFIRMED
+4500000102,RAW001,40,2026-12-04,PARTIAL</code></pre></div>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>HTTPS sender <code>/abc/warehouse/confirmation/secure</code>, User Role <code>ESBMessaging.send</code> (stretch: custom role).</li>
+        <li>New service instance <code>abc-warehouse-partner</code> and key; only this key is given to the "partner".</li>
+        <li>ABC PGP secret key and warehouse public key uploaded (Chapter 5.4).</li>
+        <li>PGP Decryptor with Signatures Required and Signer User ID <code>wh-it@abc-warehouse.example.com</code>.</li>
+        <li>Reply: decrypted CSV with <code>Content-Type: text/csv</code>.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> a file made with <code>gpg --sign --encrypt</code> by the warehouse home returns the original CSV; an encrypted but unsigned file fails in the Decryptor; a file signed by an unknown key fails; a call without a token returns 401 with no MPL.</p>
+      <p><strong>Stretch goal:</strong> add a daily ops iFlow that reads keystore entries through the Cloud Integration API and mails <code>integration-support@abc-manufacturing.example.com</code> about entries expiring within 30 days.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>GnuPG: create ABC and warehouse keys in two homes, exchange public keys (Chapter 5.4).</li>
+          <li>Security Material: upload <code>abc_sec.gpg</code> as PGP Secret Keyring with passphrase; make sure the public keyring contains <code>warehouse_pub.gpg</code>; deploy both.</li>
+          <li>iFlow: HTTPS sender → PGP Decryptor (Signatures Required, Signer User ID) → Content Modifier header <code>Content-Type</code> = <code>text/csv</code> → End.</li>
+          <li>BTP cockpit: instance <code>abc-warehouse-partner</code>, key, token via curl.</li>
+          <li>Test: <code>gpg --sign --encrypt --armor -u wh-it@... -r integration@... -o conf.asc conf_20261202_01.csv</code>; <code>curl -X POST ... --data-binary @conf.asc</code>.</li>
+          <li>Negative: <code>gpg --encrypt</code> without <code>--sign</code> → Decryptor fails; no token → 401.</li>
+          <li>Stretch: Timer start daily → HTTP receiver GET <code>/api/v1/KeystoreEntries</code> on the tenant with an <code>api</code>-plan key (read rights) → Groovy filters entries whose validity end is within 30 days → Mail via the common alert service (<a href="29-mail-sftp-compression.html">Topic 29</a>). Check the exact property names in the API reference on SAP Business Accelerator Hub.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

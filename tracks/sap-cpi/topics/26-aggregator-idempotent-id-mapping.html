@@ -1,0 +1,1120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aggregator, Idempotency &amp; ID Mapping · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="26-aggregator-idempotent-id-mapping.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 26 · Phase 2 · Production Readiness</div>
+    <h1>Aggregator, Idempotency &amp; ID Mapping</h1>
+    <p>Collect related messages into one with the Aggregator (correlation, combine or combine in sequence, last message condition, completion timeout), make processing safe against duplicates with the Idempotent Process Call, translate identifiers consistently with ID Mapping, and understand why JMS gives you at-least-once delivery and how to turn it into effectively exactly-once processing.</p>
+    <div class="hero-chips"><span>Aggregator</span><span>Correlation Expression</span><span>Combine in Sequence</span><span>Completion Timeout</span><span>Idempotent Process Call</span><span>CamelDuplicateMessage</span><span>ID Mapping</span><span>At-least-once vs exactly-once</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>Topics 11 to 14 taught you how to route, split and recombine <em>one</em> message. This topic is about relationships <em>between</em> messages over time:</p>
+    <ol>
+      <li><strong>Aggregator</strong>: several messages that belong together (all items of order 4500000105) arrive separately, minutes apart, maybe out of order. The Aggregator keeps them in a data store, groups them by a <strong>correlation</strong> key and releases <strong>one</strong> combined message when the group is complete (last message arrived) or when it waited long enough (timeout).</li>
+      <li><strong>Idempotent Process Call</strong>: the same message arrives twice (sender retry, JMS redelivery, someone clicks "resend"). The Idempotent Process Call remembers business keys it has already processed successfully and skips (or flags) duplicates, so S/4HANA does not get the same order twice.</li>
+      <li><strong>ID Mapping</strong>: a source system's identifier must be translated into a target identifier that stays the same every time the same source ID comes again. CPI generates and remembers the target ID per source ID and context.</li>
+    </ol>
+    <p>Why does this matter? Real networks are unreliable. Every reliable transport (JMS, AMQP, SFTP with retries, XI) guarantees that a message is delivered <strong>at least once</strong>, which means <em>sometimes twice</em>. And many senders publish fine-grained events while receivers want coarse documents. A senior consultant designs for both facts from day one.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Think of a restaurant. The <strong>Aggregator</strong> is the waiter at the pass who collects the dishes for table 7 on one tray and only walks out when the last dish is ready, or when the starter has waited ten minutes and must go anyway. The <strong>Idempotent Process Call</strong> is the cashier who stamps every bill number; if the same bill is presented again he says "already paid" and does not charge the card twice. <strong>ID Mapping</strong> is the cloakroom: your coat gets ticket 117; if you come back with the same coat, you get ticket 117 again, never a new one.</div>
+
+    <h3>Where they sit</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["Web shop: one message per item"] --> Q["JMS queue ABC_Q_ORDER_ITEMS"]
+  Q --> AG["Aggregator: group by OrderID"]
+  AG --> M["XSLT: build one order"]
+  M --> IP["Idempotent Process Call: OrderID"]
+  IP --> L["Local process: map legacy ref, post to S4D"]
+  L --> IDM["ID Mapping: web ref to S4 ref"]
+  IDM --> S4["S4D sales order"]
+</pre>
+      <div class="diagram-caption">Figure: The three steps often appear together: aggregate fine-grained events, protect the posting against duplicates, translate references consistently.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Aggregator</td><td>Integration step (Routing group) that combines several incoming messages with the same correlation value into one message.</td></tr>
+        <tr><td>Correlation Expression</td><td>XPath that returns the grouping key of each incoming message, for example <code>/OrderItem/OrderID</code>.</td></tr>
+        <tr><td>Aggregate</td><td>The group of messages collected so far for one correlation value.</td></tr>
+        <tr><td>Aggregation Algorithm</td><td>How messages are combined: <strong>Combine</strong> (in arrival order) or <strong>Combine in Sequence</strong> (sorted by a sequence number).</td></tr>
+        <tr><td>Message Sequence Expression</td><td>XPath to the sequence number used by Combine in Sequence, for example <code>/OrderItem/Seq</code>.</td></tr>
+        <tr><td>Last Message Condition</td><td>XPath condition that is true for the message that closes the group, for example <code>/OrderItem/LastItem = 'true'</code>.</td></tr>
+        <tr><td>Completion Timeout</td><td>How long the Aggregator waits for further messages before releasing an incomplete aggregate.</td></tr>
+        <tr><td><code>CamelAggregatedCompletedBy</code></td><td>Header set on the aggregated message telling why it was released: <code>predicate</code> (last message condition) or <code>timeout</code>.</td></tr>
+        <tr><td>Multimap format</td><td>The SAP wrapper <code>multimap:Messages / multimap:Message1</code> (namespace <code>http://sap.com/xi/XI/SplitAndMerge</code>) used for combined messages.</td></tr>
+        <tr><td>Idempotent</td><td>An operation that has the same effect whether it runs once or many times. "Post order 4500000106" is idempotent if the second call changes nothing.</td></tr>
+        <tr><td>Idempotent Process Call</td><td>Step that calls a Local Integration Process only if its Message ID was not processed successfully before.</td></tr>
+        <tr><td>Idempotent repository</td><td>Tenant storage of processed IDs, with a retention period.</td></tr>
+        <tr><td><code>CamelDuplicateMessage</code></td><td>Header set to <code>true</code> when the Idempotent Process Call detects a duplicate.</td></tr>
+        <tr><td>ID Mapping</td><td>Step that maps a source ID (in a source context) to a target ID (in a target context) and returns the same target ID for the same source ID every time.</td></tr>
+        <tr><td>Context</td><td>A name for the "ID space", usually the system or partner, for example <code>ABC_WEBSHOP</code> or <code>ABC_S4D</code>.</td></tr>
+        <tr><td>At-most-once</td><td>Fire and forget; a message may be lost, never duplicated.</td></tr>
+        <tr><td>At-least-once</td><td>Retried until acknowledged; never lost, may be duplicated. JMS in CPI works like this.</td></tr>
+        <tr><td>Exactly-once</td><td>Each message has its effect exactly one time. In practice achieved as at-least-once delivery plus idempotent processing ("effectively once").</td></tr>
+        <tr><td>JMS queue</td><td>Persistent queue on the tenant (Topic 27) used to decouple and retry processing.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC's dealer web shop publishes <strong>one message per order item</strong> as soon as a dealer adds it to a confirmed order, plus a flag on the last item. The warehouse and S/4HANA need <strong>one sales order</strong> with all items. The web shop retries on any timeout, so the same item or the same complete order can arrive twice. The web shop uses its own references (<code>WEB-2026-000777</code>), and ABC wants a stable ABC reference per web order that never changes, also when the shop resends.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Item producer iFlow</div><div class="v">ABC_Shop_to_JMS_OrderItems</div></div>
+      <div class="data-card"><div class="k">Aggregating iFlow</div><div class="v">ABC_JMS_to_CPI_OrderAggregate</div></div>
+      <div class="data-card"><div class="k">Queue</div><div class="v">ABC_Q_ORDER_ITEMS</div></div>
+      <div class="data-card"><div class="k">Idempotent iFlow</div><div class="v">ABC_Shop_to_S4_OrderPostOnce</div></div>
+      <div class="data-card"><div class="k">ID Mapping iFlow</div><div class="v">ABC_Legacy_to_S4_OrderRefMap</div></div>
+      <div class="data-card"><div class="k">Sample order</div><div class="v">4500000105, customer 500000</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Tenant for all three labs</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>JMS queues may not be available or may be limited in trial; see the fallback below</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>JMS-based aggregation as in production</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>JMS queue capacity depends on plan and entitlements</td></tr>
+        <tr><td>SAP Help Portal</td><td>Reference for Aggregator, Idempotent Process Call, ID Mapping, JMS adapter</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Define Aggregator", "Define Idempotent Process Call", "Define ID Mapping"</td></tr>
+        <tr><td>Postman</td><td>Send items, orders and references</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a></td><td>Collection <code>ABC CPI Labs</code>, folder <code>Topic 26</code></td></tr>
+        <tr><td>curl</td><td>Every call on this page</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td><code>curl.exe</code> in PowerShell</td></tr>
+        <tr><td>Saxon-HE</td><td>Test the BuildOrder XSLT locally</td><td><a href="https://www.saxonica.com/download/java.xml" target="_blank" rel="noopener">saxonica.com</a></td><td>Open source (HE edition)</td><td>Itself open source</td><td><code>java -jar saxon-he-&lt;version&gt;.jar -s:in.xml -xsl:BuildOrder.xsl</code></td></tr>
+        <tr><td>Apache ActiveMQ Artemis</td><td>Practise queues, redelivery and duplicates locally</td><td><a href="https://activemq.apache.org/components/artemis/" target="_blank" rel="noopener">activemq.apache.org</a></td><td>Open source</td><td>Also <a href="https://www.rabbitmq.com" target="_blank" rel="noopener">RabbitMQ</a></td><td>Concept practice only; CPI's JMS queues are internal to the tenant</td></tr>
+        <tr><td>Apache Camel</td><td>Aggregator and Idempotent Consumer EIPs, the patterns CPI steps are built on</td><td><a href="https://camel.apache.org" target="_blank" rel="noopener">camel.apache.org</a></td><td>Open source</td><td>Itself open source</td><td>Optional; sketch in Chapter 5</td></tr>
+        <tr><td>SFTPGo</td><td>Alternative asynchronous sender for the aggregator (files per item)</td><td><a href="https://github.com/drakkan/sftpgo" target="_blank" rel="noopener">github.com/drakkan/sftpgo</a></td><td>Open source</td><td>OpenSSH server</td><td>Expose only via Cloud Connector</td></tr>
+        <tr><td>Groovy + JDK</td><td>Logging script</td><td><a href="https://groovy-lang.org/download.html" target="_blank" rel="noopener">groovy-lang.org</a>, <a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td><td>Open source</td><td>Itself open source</td><td>Optional local test</td></tr>
+        <tr><td>Code editor</td><td>Payloads, XSLT</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>XML extension</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection / authorization</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Build and deploy</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Same as Topic 7</td></tr>
+        <tr><td>View queues, data stores</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Monitor → Manage Stores</td></tr>
+        <tr><td>View payloads in trace</td><td><code>PI_Business_Expert</code> or <code>PI_Administrator</code></td><td>Topic 8</td></tr>
+        <tr><td>Call iFlows</td><td><code>integration-flow</code> key with <code>ESBMessaging.send</code></td><td>Reuse <code>abc-iflow-client</code></td></tr>
+        <tr><td>JMS queues</td><td>Enterprise messaging capability of the tenant</td><td>Check <span class="path">Monitor → Manage Stores → Message Queues</span>. If queues cannot be used in your plan, deploy fails or the tile is missing: use Variation 1 (HTTPS directly into the Aggregator, learning only)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="12-splitters.html">Topic 12</a> and <a href="13-multicast-join-gather.html">Topic 13</a>: splitting and Gather (Gather combines within one message; Aggregator across messages).</li>
+      <li><a href="14-process-call-local-process.html">Topic 14</a>: Local Integration Process and the Idempotent Process Call preview.</li>
+      <li><a href="20-xslt-advanced.html">Topic 20</a>: XSLT grouping, sorting and parameters from headers.</li>
+      <li><a href="24-data-stores-variables.html">Topic 24</a> and <a href="25-persist-message-digest.html">Topic 25</a>: data stores, Persist, change detection.</li>
+      <li><a href="27-exception-handling-jms-retry.html">Topic 27</a>: JMS sender and receiver, retries, dead-letter queue (read in parallel if JMS is new to you).</li>
+    </ul>
+
+    <h3>4. Sample files</h3>
+    <p><code>item-1.xml</code>, <code>item-2.xml</code>, <code>item-3.xml</code> (three items of order 4500000105), <code>order-post.xml</code> (idempotency lab), <code>legacy-order.xml</code> (ID mapping lab). All are shown in Chapter 4; save them in <code>C:\cpi-labs\topic26\</code>.</p>
+
+    <h3>5. Readiness checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Package ABC_Order_Integration</td><td>Design → Integrations and APIs</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Token for iFlow calls</td><td>Topic 7 call returns 200</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>JMS available</td><td>Message Queues tile in Manage Stores</td><td><span class="badge optional">Optional</span> (fallback exists)</td></tr>
+        <tr><td>Saxon-HE</td><td><code>java -jar saxon-he-*.jar -?</code></td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Trace allowed</td><td>Log Configuration offers Trace</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 Aggregator: runtime behaviour</h3>
+    <ol>
+      <li><strong>Every incoming message ends at the Aggregator.</strong> The runtime evaluates the Correlation Expression, stores the message in the aggregator's data store under that key, and the processing of this incoming message is finished. The sender (JMS consumer) gets its acknowledgement; nothing flows past the Aggregator for this message.</li>
+      <li><strong>Completion check.</strong> If the incoming message satisfies the Last Message Condition (and, for Combine in Sequence, the sequence is complete), the aggregate is closed by "predicate". Otherwise a timer runs; if no further message for that key arrives within the Completion Timeout, the aggregate is closed by "timeout".</li>
+      <li><strong>Release.</strong> The closed aggregate becomes a <em>new</em> message that continues with the step after the Aggregator. It is a separate processing with its own MPL entry in Monitor (display may differ by release). The header <code>CamelAggregatedCompletedBy</code> says <code>predicate</code> or <code>timeout</code>.</li>
+      <li><strong>Output format.</strong> The bodies are combined into the multimap structure: root <code>multimap:Messages</code>, a <code>multimap:Message1</code> element, and inside it the original roots one after another. Check the exact output with trace once.</li>
+      <li><strong>Late messages.</strong> A message that arrives after its aggregate was released starts a <em>new</em> aggregate with the same key, which is later released on its own (usually by timeout). Design receivers or downstream logic for this.</li>
+      <li><strong>Constraints.</strong> Use the Aggregator only in the main Integration Process (not in a Local Integration Process) and only in asynchronous scenarios: the caller never receives the aggregated result. SAP recommends a reliable asynchronous sender such as JMS (or SFTP, AMQP, XI) in front. Incoming format must be XML (Same Format). Check SAP Help for current restrictions and limits.</li>
+      <li><strong>Storage.</strong> Pending aggregates live in a data store (name configurable) and count against the tenant database quota. You can see pending aggregates under <span class="path">Monitor → Manage Stores → Data Stores</span> while they are open.</li>
+    </ol>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Incoming item from JMS"] --> B["Evaluate Correlation Expression"]
+  B --> C["Store in aggregate for key 4500000105"]
+  C --> D{"Last Message Condition true?"}
+  D -->|"Yes"| E["Close aggregate: predicate"]
+  D -->|"No"| F["Wait, restart timer"]
+  F -->|"Timeout reached"| G["Close aggregate: timeout"]
+  F -->|"Next item"| B
+  E --> H["New message in multimap format"]
+  G --> H
+  H --> I["Steps after the Aggregator"]
+</pre>
+      <div class="diagram-caption">Figure: Each item stops at the Aggregator; the completed aggregate starts a new processing.</div>
+    </div>
+
+    <h3>3.2 Aggregator: configuration reference</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example value</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step label</td><td>Collect order items</td><td>Visible in the MPL of the released message</td></tr>
+        <tr><td>Correlation</td><td><strong>Correlation Expression (XPath)</strong></td><td>XPath returning a value</td><td>Grouping key</td><td><code>/OrderItem/OrderID</code></td><td>Namespaced payloads need Namespace Mapping in Runtime Configuration; an empty result groups all such messages together</td></tr>
+        <tr><td>Aggregation Strategy</td><td><strong>Incoming Format</strong></td><td>XML (Same Format)</td><td>Declares that all messages share one structure</td><td>XML (Same Format)</td><td>JSON must be converted to XML first (Topic 10)</td></tr>
+        <tr><td>Aggregation Strategy</td><td><strong>Aggregation Algorithm</strong></td><td>Combine, Combine in Sequence</td><td>Combine keeps arrival order; Combine in Sequence sorts by sequence number</td><td>Combine in Sequence</td><td>With Combine in Sequence, SAP expects numbers starting at 1 without gaps; with gaps, completion falls back to the timeout (verify in SAP Help)</td></tr>
+        <tr><td>Aggregation Strategy</td><td><strong>Message Sequence Expression (XPath)</strong></td><td>XPath to an integer</td><td>Position of the message in the aggregate</td><td><code>/OrderItem/Seq</code></td><td>Only shown for Combine in Sequence; must be numeric</td></tr>
+        <tr><td>Aggregation Strategy</td><td><strong>Last Message Condition (XPath)</strong></td><td>XPath boolean condition</td><td>Closes the aggregate when true</td><td><code>/OrderItem/LastItem = 'true'</code></td><td>If the last item arrives before others (Combine), the aggregate closes early and late items form a new aggregate</td></tr>
+        <tr><td>Aggregation Strategy</td><td><strong>Completion Timeout</strong> (in minutes in current versions)</td><td>Number</td><td>Maximum waiting time without a new message for this key</td><td>10</td><td>Unit and default may differ by release; it is the safety net for missing last messages, never the main completion mechanism in a well-designed interface</td></tr>
+        <tr><td>Aggregation Strategy</td><td><strong>Data Store Name</strong></td><td>Text</td><td>Data store holding open aggregates</td><td><code>ABC_AGG_ORDER_ITEMS</code></td><td>Use a unique name per Aggregator; two iFlows sharing a name can interfere (check SAP Help for the default value)</td></tr>
+      </tbody>
+    </table>
+    <p>(Tab and field labels may differ slightly by release; check SAP Help "Define Aggregator".)</p>
+
+    <h3>3.3 Aggregator output and headers</h3>
+    <div class="code"><div class="code-head"><span>XML · aggregated body (Combine in Sequence, 3 items)</span></div><pre><code>&lt;multimap:Messages xmlns:multimap="http://sap.com/xi/XI/SplitAndMerge"&gt;
+  &lt;multimap:Message1&gt;
+    &lt;OrderItem&gt;...Seq 1...&lt;/OrderItem&gt;
+    &lt;OrderItem&gt;...Seq 2...&lt;/OrderItem&gt;
+    &lt;OrderItem&gt;...Seq 3...&lt;/OrderItem&gt;
+  &lt;/multimap:Message1&gt;
+&lt;/multimap:Messages&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>Header / property</th><th>Value</th><th>Use</th></tr></thead>
+      <tbody>
+        <tr><td><code>CamelAggregatedCompletedBy</code> (header)</td><td><code>predicate</code> or <code>timeout</code></td><td>Route incomplete orders (timeout) to a review path or alert</td></tr>
+        <tr><td>Headers from the items</td><td>Not reliably carried; behaviour may differ by release</td><td>Put everything you need into the payload, not into headers of the items</td></tr>
+        <tr><td>MPL status of each item</td><td>Usually Completed once stored (display may differ by release)</td><td>A "Completed" item does not mean the order was posted</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 Idempotent Process Call: runtime and settings</h3>
+    <ol>
+      <li>The step evaluates the <strong>Message ID</strong> expression (for example <code>${property.OrderID}</code>).</li>
+      <li>It looks the ID up in the idempotent repository (tenant database).</li>
+      <li><strong>Not found</strong>: the Local Integration Process (LIP) runs. When it completes successfully, the ID is recorded. If the LIP fails, the ID is not recorded, so a retry is processed again.</li>
+      <li><strong>Found</strong> (duplicate): header <code>CamelDuplicateMessage</code> = <code>true</code>. With <strong>Skip Process Call for Duplicates</strong> selected the LIP is not called; without it the LIP runs and can decide using the header.</li>
+      <li>IDs stay in the repository for a retention period (commonly documented as 90 days; check SAP Help). After that, the same ID would be processed again.</li>
+    </ol>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example value</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step label</td><td>Post order once</td><td>none</td></tr>
+        <tr><td>Processing</td><td><strong>Idempotent Repository</strong></td><td>Database (older versions offered in-memory)</td><td>Where IDs are kept</td><td>Database</td><td>In-memory would lose IDs on restart; may not be offered any more</td></tr>
+        <tr><td>Processing</td><td><strong>Message ID</strong></td><td>Camel Simple expression (header, property)</td><td>Key for duplicate detection</td><td><code>${property.OrderID}</code></td><td>Never <code>SAP_MessageProcessingLogID</code> or a timestamp: they are new on every retry. Empty ID: behaviour undefined, validate first</td></tr>
+        <tr><td>Processing</td><td><strong>Skip Process Call for Duplicates</strong></td><td>Checkbox</td><td>Skip LIP for duplicates</td><td>Selected</td><td>Even when skipped, the outer flow continues: build the reply for duplicates yourself</td></tr>
+        <tr><td>Processing</td><td><strong>Local Integration Process</strong></td><td>Dropdown of LIPs</td><td>Logic to protect</td><td>Post order to S4</td><td>Only the LIP is protected, not steps before or after the call</td></tr>
+      </tbody>
+    </table>
+    <p>(Labels may differ by release; check SAP Help "Define Idempotent Process Call".)</p>
+    <div class="callout warn"><span class="c-title">Scope of the ID</span>The repository is keyed per iFlow and step (implementation detail; verify), not globally. Two iFlows posting the same order each need their own protection, or one shared posting iFlow called via ProcessDirect.</div>
+
+    <h3>3.5 ID Mapping: runtime and settings</h3>
+    <p>ID Mapping translates a source identifier into a target identifier and stores the pair. For the same source ID and the same contexts it returns the same target ID every time; for a new source ID it generates a new target ID. Typical use: a sender retransmits, and the receiver must recognise the retransmission by an ID that CPI keeps stable, or a target system needs IDs in its own namespace.</p>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example value</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step label</td><td>Map web ref</td><td>none</td></tr>
+        <tr><td>Processing</td><td><strong>Source Message ID</strong></td><td>Expression (header or property)</td><td>Value to translate</td><td><code>${property.LegacyRef}</code></td><td>Must not be empty</td></tr>
+        <tr><td>Processing</td><td><strong>Source Context</strong></td><td>Text</td><td>ID space of the source</td><td><code>ABC_WEBSHOP</code></td><td>Changing it later creates new target IDs for old source IDs</td></tr>
+        <tr><td>Processing</td><td><strong>Target Context</strong></td><td>Text</td><td>ID space of the target</td><td><code>ABC_S4D</code></td><td>Same as above</td></tr>
+        <tr><td>Processing</td><td><strong>Target Header Name</strong></td><td>Header name</td><td>Header that receives the target ID</td><td><code>S4OrderRef</code></td><td>Read it right after the step; copy it into the payload</td></tr>
+      </tbody>
+    </table>
+    <p>(Field labels and the format of generated IDs may differ by release; check SAP Help "Define ID Mapping" before you use it in a specification. CPI generates the target ID; you cannot choose it. If you need to map to IDs that the <em>target system</em> creates (for example the S/4HANA sales order number returned by a BAPI), store that pair yourself in a Data Store, as shown in Chapter 4 Part E.)</p>
+
+    <h3>3.6 Delivery guarantees with JMS</h3>
+    <table>
+      <thead><tr><th>Pattern</th><th>How it works in CPI</th><th>Loss possible?</th><th>Duplicates possible?</th><th>When to use</th></tr></thead>
+      <tbody>
+        <tr><td>Synchronous HTTPS, no queue</td><td>Caller waits; on error the caller decides to retry</td><td>If the caller gives up</td><td>Yes, if the caller retries after a timeout that actually succeeded</td><td>Lookups, short request-reply</td></tr>
+        <tr><td>At-least-once (JMS)</td><td>Inbound flow writes to a JMS queue and acknowledges; consumer iFlow processes; on failure the message stays in the queue and is retried (header <code>SAPJMSRetries</code> counts)</td><td>No (until expiry or dead-letter)</td><td>Yes: a retry after partial success, or a sender resend</td><td>Default for asynchronous integration</td></tr>
+        <tr><td>Effectively exactly-once</td><td>At-least-once plus Idempotent Process Call keyed by a business ID (or an idempotent receiver API)</td><td>No</td><td>Delivered yes, <em>processed</em> no</td><td>Postings, payments, stock movements</td></tr>
+        <tr><td>Exactly-once in order (EOIO)</td><td>Ordered processing per key, typically with one consumer per queue or the XI adapter's EOIO quality of service</td><td>No</td><td>Handled as above</td><td>Status sequences where order matters (check SAP Help for the XI adapter options)</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Transaction Handling</span>The Integration Process has a <strong>Transaction Handling</strong> setting (values such as Required for JMS, Required for JDBC, Not Required). With JMS, "Required for JMS" makes the queue reads and writes of one processing commit or roll back together, which prevents half-processed messages inside CPI. It cannot roll back an HTTP call to S/4HANA: that is why idempotency is still needed. Details in <a href="27-exception-handling-jms-retry.html">Topic 27</a>.</div>
+
+    <h3>3.7 JMS settings that matter for these patterns</h3>
+    <table>
+      <thead><tr><th>Adapter</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example value</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>JMS receiver</td><td><strong>Queue Name</strong></td><td>Text</td><td>Queue to write to (created on first deployment)</td><td><code>ABC_Q_ORDER_ITEMS</code></td><td>Sender and receiver names must match exactly</td></tr>
+        <tr><td>JMS receiver</td><td><strong>Retention Threshold for Alerting</strong></td><td>Days</td><td>Messages older than this are highlighted in Message Queues</td><td>2</td><td>Only a visual warning</td></tr>
+        <tr><td>JMS receiver</td><td><strong>Expiration Period</strong></td><td>Days</td><td>Messages older than this are deleted</td><td>30</td><td>An expired item silently leaves the aggregate incomplete</td></tr>
+        <tr><td>JMS receiver</td><td><strong>Encrypt Stored Message</strong></td><td>Checkbox</td><td>Encrypt the queued payload</td><td>Selected</td><td>Keep it selected for business data</td></tr>
+        <tr><td>JMS receiver</td><td><strong>Transfer Exchange Properties</strong></td><td>Checkbox</td><td>Carry properties to the consumer</td><td>Not selected</td><td>Large properties count against queue message size; prefer payload or headers</td></tr>
+        <tr><td>JMS sender</td><td><strong>Number of Concurrent Processes</strong></td><td>Number</td><td>Parallel consumers of the queue</td><td>1</td><td>More consumers: more throughput, no ordering</td></tr>
+        <tr><td>JMS sender</td><td><strong>Retry Interval</strong>, <strong>Exponential Backoff</strong>, <strong>Maximum Retry Interval</strong></td><td>Minutes, checkbox, minutes</td><td>Waiting time between redeliveries</td><td>1, selected, 60</td><td>Every redelivery is a potential duplicate: idempotency needed</td></tr>
+        <tr><td>JMS sender</td><td><strong>Dead-Letter Queue</strong></td><td>Checkbox</td><td>Moves a message aside after repeated failures (for example when the worker node crashes during processing)</td><td>Selected</td><td>Restarting from the dead-letter queue is another duplicate source</td></tr>
+        <tr><td>Message</td><td>Header <code>SAPJMSRetries</code></td><td>Number</td><td>How often this message was already retried</td><td>3</td><td>Use it to stop retrying business errors and alert instead (Topic 27)</td></tr>
+      </tbody>
+    </table>
+    <p>(Labels may differ by release; Topic 27 covers the JMS adapter completely.)</p>
+
+    <h3>3.8 Aggregator vs Gather vs Data Store batching</h3>
+    <table>
+      <thead><tr><th>Criterion</th><th>Gather (Topic 13)</th><th>Aggregator</th><th>Data Store + timer (Topic 24)</th></tr></thead>
+      <tbody>
+        <tr><td>Combines</td><td>Parts of one message</td><td>Different messages with the same key</td><td>Any stored messages you select</td></tr>
+        <tr><td>Time span</td><td>Milliseconds to seconds, one processing</td><td>Seconds to hours</td><td>Minutes to days</td></tr>
+        <tr><td>State</td><td>In memory</td><td>Persistent data store</td><td>Persistent data store</td></tr>
+        <tr><td>Completion</td><td>All branches or splits done</td><td>Last message condition or timeout</td><td>Timer, your own logic</td></tr>
+        <tr><td>Sender</td><td>Any</td><td>Asynchronous</td><td>Any, writes first</td></tr>
+        <tr><td>Control and reconciliation</td><td>Not needed</td><td>Limited (open aggregates in data store)</td><td>Full: you can count, select, delete</td></tr>
+        <tr><td>Typical use</td><td>Splitter plus Gather, Multicast plus Join</td><td>Order items into orders, lines into delivery notes</td><td>Hourly or daily batch files</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout s4"><span class="c-title">Release and Neo differences</span>Aggregator, Idempotent Process Call and ID Mapping exist on Neo and Cloud Foundry. On Cloud Foundry, JMS queues require the tenant's messaging capability and capacity per plan. Newer releases changed some field labels (for example timeout units) and the Monitor display of aggregates. Always check the step version in the property sheet and SAP Help for your release.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>Three labs, each usable on its own: <strong>Lab 1</strong> collects ABC order items into one order with the Aggregator (Parts A to C), <strong>Lab 2</strong> posts an order exactly once with the Idempotent Process Call (Part D), <strong>Lab 3</strong> maps web shop references to stable ABC references with ID Mapping, including a reverse lookup (Part E).</p>
+
+    <h3>Lab 1 design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  P["Postman or curl: 3 items"] --> F1["iFlow 1: HTTPS /abc/order/items"]
+  F1 --> Q["JMS queue ABC_Q_ORDER_ITEMS"]
+  Q --> F2["iFlow 2: JMS sender"]
+  F2 --> AG["Aggregator by OrderID"]
+  AG --> X["XSLT BuildOrder"]
+  X --> G["Groovy: attach order to MPL"]
+  G --> PS["Persist ABC_ORDER_AGG"]
+</pre>
+      <div class="diagram-caption">Figure: Lab 1. iFlow 1 decouples the web shop with a queue; iFlow 2 aggregates.</div>
+    </div>
+
+    <h3>Lab 1 input: three items (sent out of order)</h3>
+    <div class="code"><div class="code-head"><span>XML · item-1.xml</span></div><pre><code>&lt;OrderItem&gt;
+  &lt;OrderID&gt;4500000105&lt;/OrderID&gt;
+  &lt;Customer&gt;500000&lt;/Customer&gt;
+  &lt;Country&gt;IN&lt;/Country&gt;
+  &lt;Seq&gt;1&lt;/Seq&gt;
+  &lt;ItemCount&gt;3&lt;/ItemCount&gt;
+  &lt;Material&gt;RAW001&lt;/Material&gt;
+  &lt;Quantity&gt;50&lt;/Quantity&gt;
+  &lt;Price&gt;1200&lt;/Price&gt;
+  &lt;Currency&gt;INR&lt;/Currency&gt;
+  &lt;LastItem&gt;false&lt;/LastItem&gt;
+&lt;/OrderItem&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · item-2.xml</span></div><pre><code>&lt;OrderItem&gt;
+  &lt;OrderID&gt;4500000105&lt;/OrderID&gt;
+  &lt;Customer&gt;500000&lt;/Customer&gt;
+  &lt;Country&gt;IN&lt;/Country&gt;
+  &lt;Seq&gt;2&lt;/Seq&gt;
+  &lt;ItemCount&gt;3&lt;/ItemCount&gt;
+  &lt;Material&gt;PACK01&lt;/Material&gt;
+  &lt;Quantity&gt;200&lt;/Quantity&gt;
+  &lt;Price&gt;35&lt;/Price&gt;
+  &lt;Currency&gt;INR&lt;/Currency&gt;
+  &lt;LastItem&gt;false&lt;/LastItem&gt;
+&lt;/OrderItem&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · item-3.xml (last item)</span></div><pre><code>&lt;OrderItem&gt;
+  &lt;OrderID&gt;4500000105&lt;/OrderID&gt;
+  &lt;Customer&gt;500000&lt;/Customer&gt;
+  &lt;Country&gt;IN&lt;/Country&gt;
+  &lt;Seq&gt;3&lt;/Seq&gt;
+  &lt;ItemCount&gt;3&lt;/ItemCount&gt;
+  &lt;Material&gt;FG100&lt;/Material&gt;
+  &lt;Quantity&gt;2&lt;/Quantity&gt;
+  &lt;Price&gt;15000&lt;/Price&gt;
+  &lt;Currency&gt;INR&lt;/Currency&gt;
+  &lt;LastItem&gt;true&lt;/LastItem&gt;
+&lt;/OrderItem&gt;</code></pre></div>
+
+    <h3>Part A: iFlow 1, items into the queue</h3>
+    <ol class="steps">
+      <li><strong>Create iFlow 1</strong> <span class="path">Design → Integrations and APIs → ABC_Order_Integration → Edit → Add → Integration Flow</span>, name <code>ABC_Shop_to_JMS_OrderItems</code>.</li>
+      <li><strong>HTTPS sender</strong> Connect Sender to Start with <strong>HTTPS</strong>: Address <code>/abc/order/items</code>, User Role <code>ESBMessaging.send</code>, CSRF Protected cleared.</li>
+      <li><strong>Receiver</strong> Drag a <strong>Receiver</strong> participant to the right, name it <code>ItemQueue</code>, connect End to it and choose <strong>JMS</strong>.</li>
+      <li><strong>JMS receiver settings</strong> <strong>Queue Name</strong> <code>ABC_Q_ORDER_ITEMS</code>, <strong>Retention Threshold for Alerting</strong> 2 days, <strong>Expiration Period</strong> 30 days, <strong>Encrypt Stored Message</strong> selected, <strong>Transfer Exchange Properties</strong> not selected (labels may differ by release).</li>
+      <li><strong>Deploy</strong> Save and Deploy. In <span class="path">Monitor → Manage Integration Content</span> wait for Started.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>After the first call, <span class="path">Monitor → Manage Stores → Message Queues</span> lists <code>ABC_Q_ORDER_ITEMS</code>. As long as iFlow 2 is not deployed, the item stays in the queue with an entry count of 1.</div>
+
+    <h3>Part B: iFlow 2, aggregate</h3>
+    <ol class="steps" start="6">
+      <li><strong>Create iFlow 2</strong> Name <code>ABC_JMS_to_CPI_OrderAggregate</code>.</li>
+      <li><strong>JMS sender</strong> Connect Sender to Start with <strong>JMS</strong>: <strong>Queue Name</strong> <code>ABC_Q_ORDER_ITEMS</code>, <strong>Number of Concurrent Processes</strong> 1, <strong>Retry Interval</strong> 1 minute, <strong>Exponential Backoff</strong> selected, <strong>Maximum Retry Interval</strong> 60 minutes, <strong>Dead-Letter Queue</strong> selected (Topic 27 explains each).</li>
+      <li><strong>Transaction handling</strong> Click the Integration Process frame, <strong>Processing</strong> tab: <strong>Transaction Handling</strong> = Required for JMS.</li>
+      <li><strong>Add Aggregator</strong> <span class="path">Palette → Routing → Aggregator</span>, place after Start. Name <code>Collect order items</code>.</li>
+      <li><strong>Correlation tab</strong> <strong>Correlation Expression (XPath)</strong> <code>/OrderItem/OrderID</code>.</li>
+      <li><strong>Aggregation Strategy tab</strong> <strong>Incoming Format</strong> XML (Same Format); <strong>Aggregation Algorithm</strong> Combine in Sequence; <strong>Message Sequence Expression (XPath)</strong> <code>/OrderItem/Seq</code>; <strong>Last Message Condition (XPath)</strong> <code>/OrderItem/LastItem = 'true'</code>; <strong>Completion Timeout</strong> 10; <strong>Data Store Name</strong> <code>ABC_AGG_ORDER_ITEMS</code>.</li>
+      <li><strong>Add XSLT</strong> <span class="path">Palette → Mapping → XSLT Mapping</span> after the Aggregator, name <code>Build order</code>, create <code>BuildOrder.xsl</code> with the code from Chapter 5.</li>
+      <li><strong>Add Groovy</strong> Script step <code>Attach order</code> with <code>AttachAggregate.groovy</code> from Chapter 5.</li>
+      <li><strong>Add Persist</strong> Persist step, Step ID <code>ABC_ORDER_AGG</code> (Topic 25).</li>
+      <li><strong>Deploy</strong> Save, Deploy, wait for Started. Set the log level to Trace for the first test.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>Start, Collect order items, Build order, Attach order, Persist, End. The Aggregator property sheet shows two tabs besides General. If deploy fails with a message about the Aggregator inside a local process or about the sender, re-check the constraints in Chapter 3.</div>
+
+    <h3>Part C: Test Lab 1</h3>
+    <ol class="steps" start="16">
+      <li><strong>Send item 2 first</strong>, then item 1, then item 3, with a few seconds between calls.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · send the items out of order</span></div><pre><code>ITEMS='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/items'
+for f in item-2.xml item-1.xml item-3.xml; do
+  curl -s -o /dev/null -w "$f %{http_code}\n" -X POST "$ITEMS" \
+    -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" \
+    --data-binary @"$f"
+  sleep 3
+done</code></pre></div>
+    <ol class="steps" start="17">
+      <li><strong>Watch the data store</strong> Between the calls open <span class="path">Monitor → Manage Stores → Data Stores</span>: <code>ABC_AGG_ORDER_ITEMS</code> holds the open aggregate (entry details may differ by release).</li>
+      <li><strong>Find the aggregated message</strong> In <span class="path">Monitor → Monitor Message Processing</span>, filter Artifact <code>ABC_JMS_to_CPI_OrderAggregate</code>: three item MPLs plus one MPL for the released order that ran through Build order and Persist.</li>
+      <li><strong>Open the attachment</strong> On the order MPL open <strong>Attachments</strong> → <code>AggregatedOrder</code>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · expected aggregated order (attachment AggregatedOrder)</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000105&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Currency&gt;INR&lt;/Currency&gt;
+    &lt;ItemsExpected&gt;3&lt;/ItemsExpected&gt;
+    &lt;ItemsReceived&gt;3&lt;/ItemsReceived&gt;
+    &lt;Complete&gt;true&lt;/Complete&gt;
+    &lt;CompletedBy&gt;predicate&lt;/CompletedBy&gt;
+    &lt;TotalValue&gt;97000&lt;/TotalValue&gt;
+    &lt;Item&gt;&lt;ItemNo&gt;10&lt;/ItemNo&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Quantity&gt;50&lt;/Quantity&gt;&lt;Price&gt;1200&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item&gt;&lt;ItemNo&gt;20&lt;/ItemNo&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;200&lt;/Quantity&gt;&lt;Price&gt;35&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item&gt;&lt;ItemNo&gt;30&lt;/ItemNo&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <ol class="steps" start="20">
+      <li><strong>Timeout test</strong> Change OrderID to <code>4500000107</code> in item-1 and item-2 only and send both (no last item). After about 10 minutes the order MPL appears with <code>&lt;CompletedBy&gt;timeout&lt;/CompletedBy&gt;</code>, <code>ItemsReceived</code> 2 and <code>Complete</code> false.</li>
+    </ol>
+
+    <h3>Part D: Lab 2, post an order exactly once</h3>
+    <div class="code"><div class="code-head"><span>XML · order-post.xml</span></div><pre><code>&lt;Order&gt;
+  &lt;OrderID&gt;4500000106&lt;/OrderID&gt;
+  &lt;Customer&gt;500000&lt;/Customer&gt;
+  &lt;Country&gt;IN&lt;/Country&gt;
+  &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;4&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+&lt;/Order&gt;</code></pre></div>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["HTTPS /abc/order/post"] --> B["CM: OrderID, Posted false"]
+  B --> C["Idempotent Process Call: OrderID"]
+  C --> D{"Router: Posted"}
+  D -->|"true"| E["CM reply POSTED"]
+  D -->|"default"| F["CM reply DUPLICATE"]
+  C -.-> L["LIP Post order: validate, DS Write, Posted true"]
+</pre>
+      <div class="diagram-caption">Figure: Lab 2. The Local Integration Process simulates the S/4HANA posting with a Data Store Write.</div>
+    </div>
+    <ol class="steps" start="21">
+      <li><strong>Create iFlow</strong> <code>ABC_Shop_to_S4_OrderPostOnce</code>, HTTPS sender Address <code>/abc/order/post</code>.</li>
+      <li><strong>Content Modifier "Read keys"</strong> Exchange properties: <code>OrderID</code> XPath <code>/Order/OrderID</code> (java.lang.String); <code>Customer</code> XPath <code>/Order/Customer</code> (java.lang.String); <code>Posted</code> Constant <code>false</code>.</li>
+      <li><strong>Add the Local Integration Process</strong> <span class="path">Palette → Process → Local Integration Process</span> below the main process, name <code>Post order</code>. Inside it: Groovy <code>ValidateOrder.groovy</code> (Chapter 5); Data Store Write <code>ABC_DS_PostedOrders</code>, Entry ID <code>${property.OrderID}</code>, <strong>Overwrite Existing Message</strong> not selected (a second posting would fail: our stand-in for "S/4 would create a duplicate order"); Content Modifier property <code>Posted</code> Constant <code>true</code>.</li>
+      <li><strong>Add the Idempotent Process Call</strong> <span class="path">Palette → Call → Local Call → Idempotent Process Call</span> after "Read keys". <strong>Message ID</strong> <code>${property.OrderID}</code>, <strong>Skip Process Call for Duplicates</strong> selected, <strong>Local Integration Process</strong> <code>Post order</code>.</li>
+      <li><strong>Router</strong> after the call: route <code>Posted</code> with Non-XML condition <code>${property.Posted} = 'true'</code>; route <code>Duplicate</code> as Default Route.</li>
+      <li><strong>Replies</strong> Content Modifier per route, header <code>Content-Type</code> <code>application/xml</code>, body: <code>&lt;PostResult&gt;&lt;OrderID&gt;${property.OrderID}&lt;/OrderID&gt;&lt;Status&gt;POSTED&lt;/Status&gt;&lt;/PostResult&gt;</code> and the same with <code>DUPLICATE</code>. Connect both to End.</li>
+      <li><strong>Deploy and test</strong> Send <code>order-post.xml</code> three times.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · send the same order three times</span></div><pre><code>POST_URL='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/post'
+for i in 1 2 3; do
+  curl -s -X POST "$POST_URL" -H "Authorization: Bearer $TOKEN" \
+    -H "Content-Type: application/xml" --data-binary @order-post.xml; echo
+done</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · expected replies</span></div><pre><code>&lt;PostResult&gt;&lt;OrderID&gt;4500000106&lt;/OrderID&gt;&lt;Status&gt;POSTED&lt;/Status&gt;&lt;/PostResult&gt;
+&lt;PostResult&gt;&lt;OrderID&gt;4500000106&lt;/OrderID&gt;&lt;Status&gt;DUPLICATE&lt;/Status&gt;&lt;/PostResult&gt;
+&lt;PostResult&gt;&lt;OrderID&gt;4500000106&lt;/OrderID&gt;&lt;Status&gt;DUPLICATE&lt;/Status&gt;&lt;/PostResult&gt;</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>Manage Stores shows exactly one entry <code>4500000106</code> in <code>ABC_DS_PostedOrders</code>. Now remove the idempotent protection mentally: the second call would have hit the Data Store Write without overwrite and failed, just like a real S/4 posting would have created a second order.</div>
+    <ol class="steps" start="28">
+      <li><strong>Failure test</strong> Send an order <code>4500000108</code> with an empty <code>&lt;Customer/&gt;</code>: HTTP 500, ValidateOrder failed, nothing recorded. Fix the payload (Customer 500000) and send again: POSTED. This proves the ID is recorded only on success.</li>
+    </ol>
+
+    <h3>How Lab 2 behaves behind a JMS queue</h3>
+    <p>In production the posting iFlow reads from a queue. The diagram shows why the Idempotent Process Call turns at-least-once delivery into exactly-once processing.</p>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant Q as JMS queue
+  participant F as Posting iFlow
+  participant R as Idempotent repository
+  participant S4 as S4D
+  Q->>F: Order 4500000106, attempt 1
+  F->>R: ID known?
+  R-->>F: No
+  F->>S4: Post order
+  S4-->>F: HTTP 500 maintenance
+  F-->>Q: Rollback, ID not recorded
+  Q->>F: Same order, attempt 2 after backoff
+  F->>R: ID known?
+  R-->>F: No
+  F->>S4: Post order
+  S4-->>F: Created 0000012345
+  F->>R: Record ID
+  Q->>F: Shop resends same order later
+  F->>R: ID known?
+  R-->>F: Yes, skip and reply DUPLICATE
+</pre>
+      <div class="diagram-caption">Figure: Redelivery and resend both reach the iFlow, but only one posting happens.</div>
+    </div>
+
+    <h3>Part E: Lab 3, ID Mapping with reverse lookup</h3>
+    <div class="code"><div class="code-head"><span>XML · legacy-order.xml</span></div><pre><code>&lt;LegacyOrder&gt;
+  &lt;LegacyRef&gt;WEB-2026-000777&lt;/LegacyRef&gt;
+  &lt;Dealer&gt;500000&lt;/Dealer&gt;
+  &lt;Material&gt;PACK01&lt;/Material&gt;
+  &lt;Quantity&gt;500&lt;/Quantity&gt;
+&lt;/LegacyOrder&gt;</code></pre></div>
+    <ol class="steps" start="29">
+      <li><strong>Create iFlow</strong> <code>ABC_Legacy_to_S4_OrderRefMap</code>, HTTPS Address <code>/abc/order/refmap</code>.</li>
+      <li><strong>Content Modifier "Read ref"</strong> property <code>LegacyRef</code>, XPath <code>/LegacyOrder/LegacyRef</code>, java.lang.String.</li>
+      <li><strong>Add ID Mapping</strong> Search "ID Mapping" in the palette search (palette group may differ by release). <strong>Source Message ID</strong> <code>${property.LegacyRef}</code>, <strong>Source Context</strong> <code>ABC_WEBSHOP</code>, <strong>Target Context</strong> <code>ABC_S4D</code>, <strong>Target Header Name</strong> <code>S4OrderRef</code>.</li>
+      <li><strong>Store the reverse pair</strong> Content Modifier body <code>${property.LegacyRef}</code>, then Data Store Write <code>ABC_DS_RefReverse</code>, visibility Global, Entry ID <code>${header.S4OrderRef}</code>, Overwrite selected, expiration 180 days.</li>
+      <li><strong>Reply</strong> Content Modifier body <code>&lt;RefMap&gt;&lt;LegacyRef&gt;${property.LegacyRef}&lt;/LegacyRef&gt;&lt;TargetRef&gt;${header.S4OrderRef}&lt;/TargetRef&gt;&lt;/RefMap&gt;</code>. Deploy.</li>
+      <li><strong>Test twice, then a new ref</strong> Send <code>legacy-order.xml</code> twice: both replies contain the <em>same</em> TargetRef. Change LegacyRef to <code>WEB-2026-000778</code>: a different TargetRef.</li>
+      <li><strong>Reverse lookup iFlow</strong> Create <code>ABC_S4_to_Legacy_OrderRefLookup</code>, HTTPS <code>/abc/order/refmap/reverse</code>, Allowed Header(s) <code>X-Target-Ref</code>; Data Store Get <code>ABC_DS_RefReverse</code>, visibility Global, Entry ID <code>${header.X-Target-Ref}</code>, Throw Exception on Missing Entry selected; reply body <code>&lt;RefMap&gt;&lt;TargetRef&gt;${header.X-Target-Ref}&lt;/TargetRef&gt;&lt;LegacyRef&gt;${in.body}&lt;/LegacyRef&gt;&lt;/RefMap&gt;</code>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · map, map again, reverse</span></div><pre><code>MAP_URL='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/refmap'
+curl -s -X POST "$MAP_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" --data-binary @legacy-order.xml; echo
+curl -s -X POST "$MAP_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" --data-binary @legacy-order.xml; echo
+
+TARGET='&lt;TargetRef from the replies&gt;'
+curl -s -X POST "$MAP_URL/reverse" -H "Authorization: Bearer $TOKEN" -H "X-Target-Ref: $TARGET" -d ''; echo</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · expected replies (target ID format generated by CPI)</span></div><pre><code>&lt;RefMap&gt;&lt;LegacyRef&gt;WEB-2026-000777&lt;/LegacyRef&gt;&lt;TargetRef&gt;&lt;generated ID A&gt;&lt;/TargetRef&gt;&lt;/RefMap&gt;
+&lt;RefMap&gt;&lt;LegacyRef&gt;WEB-2026-000777&lt;/LegacyRef&gt;&lt;TargetRef&gt;&lt;generated ID A, identical&gt;&lt;/TargetRef&gt;&lt;/RefMap&gt;
+&lt;RefMap&gt;&lt;TargetRef&gt;&lt;generated ID A&gt;&lt;/TargetRef&gt;&lt;LegacyRef&gt;WEB-2026-000777&lt;/LegacyRef&gt;&lt;/RefMap&gt;</code></pre></div>
+    <div class="callout warn"><span class="c-title">Why a Data Store for the reverse direction?</span>Configuring a second ID Mapping with source and target contexts swapped looks like a reverse lookup, but whether it returns the original ID or generates a brand-new one depends on the implementation; test it in your tenant before relying on it. The Data Store pair is explicit, visible in Manage Stores and readable via API (Topic 25). Note the endpoint <code>/abc/order/refmap/reverse</code> is a separate iFlow address; HTTPS addresses must be unique per tenant.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 Expressions</h3>
+    <table>
+      <thead><tr><th>Where</th><th>Expression</th><th>Meaning</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Aggregator correlation</td><td><code>/OrderItem/OrderID</code></td><td>Group key</td><td>Leading/trailing spaces in the value create different groups; normalise at the source or in iFlow 1</td></tr>
+        <tr><td>Message sequence</td><td><code>/OrderItem/Seq</code></td><td>1, 2, 3</td><td>Must be numeric, start at 1, no gaps</td></tr>
+        <tr><td>Last message</td><td><code>/OrderItem/LastItem = 'true'</code></td><td>Boolean XPath</td><td>String comparison; <code>'TRUE'</code> would not match</td></tr>
+        <tr><td>Alternative last message</td><td><code>/OrderItem/Seq = /OrderItem/ItemCount</code></td><td>Closes when the item number equals the item count</td><td>Robust if the sender has no last flag but sends a count</td></tr>
+        <tr><td>Idempotent Message ID</td><td><code>${property.OrderID}</code></td><td>Business key</td><td>Validate it is not empty before the call</td></tr>
+        <tr><td>Composite ID</td><td><code>${property.Partner}_${property.OrderID}_${property.DocType}</code></td><td>Key unique across partners and document types</td><td>Use a separator that cannot occur in the parts</td></tr>
+        <tr><td>Duplicate routing</td><td><code>${header.CamelDuplicateMessage} = 'true'</code></td><td>Inside the LIP when Skip is not selected</td><td>Header absent for first-time messages; compare with <code>'true'</code>, not <code>!= 'false'</code></td></tr>
+        <tr><td>Completion reason</td><td><code>${header.CamelAggregatedCompletedBy} = 'timeout'</code></td><td>Route incomplete aggregates</td><td>Check spelling in trace once</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 BuildOrder.xsl</h3>
+    <div class="code"><div class="code-head"><span>XSLT 2.0 · mapping/BuildOrder.xsl</span></div><pre><code>&lt;xsl:stylesheet version="2.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:multimap="http://sap.com/xi/XI/SplitAndMerge"
+    exclude-result-prefixes="xs multimap"&gt;
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+
+  &lt;!-- CPI passes headers and properties as stylesheet parameters (Topic 20) --&gt;
+  &lt;xsl:param name="CamelAggregatedCompletedBy" select="'unknown'"/&gt;
+
+  &lt;xsl:template match="/"&gt;
+    &lt;!-- one item per Seq, even if the shop sent an item twice --&gt;
+    &lt;xsl:variable name="items" select="//OrderItem[not(Seq = preceding::OrderItem/Seq)]"/&gt;
+    &lt;xsl:variable name="first" select="$items[1]"/&gt;
+    &lt;Orders&gt;
+      &lt;Order&gt;
+        &lt;OrderID&gt;&lt;xsl:value-of select="$first/OrderID"/&gt;&lt;/OrderID&gt;
+        &lt;Customer&gt;&lt;xsl:value-of select="$first/Customer"/&gt;&lt;/Customer&gt;
+        &lt;Country&gt;&lt;xsl:value-of select="$first/Country"/&gt;&lt;/Country&gt;
+        &lt;Currency&gt;&lt;xsl:value-of select="$first/Currency"/&gt;&lt;/Currency&gt;
+        &lt;ItemsExpected&gt;&lt;xsl:value-of select="$first/ItemCount"/&gt;&lt;/ItemsExpected&gt;
+        &lt;ItemsReceived&gt;&lt;xsl:value-of select="count($items)"/&gt;&lt;/ItemsReceived&gt;
+        &lt;Complete&gt;&lt;xsl:value-of select="count($items) = xs:integer($first/ItemCount)"/&gt;&lt;/Complete&gt;
+        &lt;CompletedBy&gt;&lt;xsl:value-of select="$CamelAggregatedCompletedBy"/&gt;&lt;/CompletedBy&gt;
+        &lt;TotalValue&gt;
+          &lt;xsl:value-of select="sum(for $i in $items return xs:decimal($i/Quantity) * xs:decimal($i/Price))"/&gt;
+        &lt;/TotalValue&gt;
+        &lt;xsl:for-each select="$items"&gt;
+          &lt;xsl:sort select="xs:integer(Seq)"/&gt;
+          &lt;Item&gt;
+            &lt;ItemNo&gt;&lt;xsl:value-of select="xs:integer(Seq) * 10"/&gt;&lt;/ItemNo&gt;
+            &lt;Material&gt;&lt;xsl:value-of select="Material"/&gt;&lt;/Material&gt;
+            &lt;Quantity&gt;&lt;xsl:value-of select="Quantity"/&gt;&lt;/Quantity&gt;
+            &lt;Price&gt;&lt;xsl:value-of select="Price"/&gt;&lt;/Price&gt;
+          &lt;/Item&gt;
+        &lt;/xsl:for-each&gt;
+      &lt;/Order&gt;
+    &lt;/Orders&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>Line</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>xmlns:multimap=...</code>, <code>exclude-result-prefixes</code></td><td>Declares the wrapper namespace (not strictly needed because <code>//OrderItem</code> ignores the wrapper) and keeps it out of the output.</td></tr>
+        <tr><td><code>xsl:param name="CamelAggregatedCompletedBy"</code></td><td>Receives the header value; default <code>unknown</code> when testing locally.</td></tr>
+        <tr><td><code>//OrderItem[not(Seq = preceding::OrderItem/Seq)]</code></td><td>De-duplicates items with the same Seq (sender retries before aggregation). Keeps the first occurrence.</td></tr>
+        <tr><td><code>count($items) = xs:integer($first/ItemCount)</code></td><td>Prints <code>true</code> or <code>false</code>: was the order complete?</td></tr>
+        <tr><td><code>sum(for $i in $items return xs:decimal(...) * xs:decimal(...))</code></td><td>XPath 2.0 decimal arithmetic: 60000 + 7000 + 30000 = 97000, no floating-point artefacts.</td></tr>
+        <tr><td><code>xsl:sort select="xs:integer(Seq)"</code></td><td>Numeric sort, so 10 sorts after 9 (with Combine the arrival order is random).</td></tr>
+        <tr><td><code>xs:integer(Seq) * 10</code></td><td>SAP-style item numbers 10, 20, 30.</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>XML · agg-sample.xml, for testing the XSLT locally</span></div><pre><code>&lt;multimap:Messages xmlns:multimap="http://sap.com/xi/XI/SplitAndMerge"&gt;
+  &lt;multimap:Message1&gt;
+    &lt;OrderItem&gt;&lt;OrderID&gt;4500000105&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;Seq&gt;2&lt;/Seq&gt;&lt;ItemCount&gt;3&lt;/ItemCount&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;200&lt;/Quantity&gt;&lt;Price&gt;35&lt;/Price&gt;&lt;Currency&gt;INR&lt;/Currency&gt;&lt;LastItem&gt;false&lt;/LastItem&gt;&lt;/OrderItem&gt;
+    &lt;OrderItem&gt;&lt;OrderID&gt;4500000105&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;Seq&gt;1&lt;/Seq&gt;&lt;ItemCount&gt;3&lt;/ItemCount&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Quantity&gt;50&lt;/Quantity&gt;&lt;Price&gt;1200&lt;/Price&gt;&lt;Currency&gt;INR&lt;/Currency&gt;&lt;LastItem&gt;false&lt;/LastItem&gt;&lt;/OrderItem&gt;
+    &lt;OrderItem&gt;&lt;OrderID&gt;4500000105&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;&lt;Country&gt;IN&lt;/Country&gt;&lt;Seq&gt;3&lt;/Seq&gt;&lt;ItemCount&gt;3&lt;/ItemCount&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;Currency&gt;INR&lt;/Currency&gt;&lt;LastItem&gt;true&lt;/LastItem&gt;&lt;/OrderItem&gt;
+  &lt;/multimap:Message1&gt;
+&lt;/multimap:Messages&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · run with Saxon-HE (passes the header value as a parameter)</span></div><pre><code>java -jar saxon-he-&lt;version&gt;.jar -s:agg-sample.xml -xsl:BuildOrder.xsl CamelAggregatedCompletedBy=predicate</code></pre></div>
+    <p>The output equals the expected order in Chapter 4 (Saxon adds an XML declaration).</p>
+
+    <h3>5.3 AttachAggregate.groovy</h3>
+    <div class="code"><div class="code-head"><span>Groovy · script/AttachAggregate.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    String body = message.getBody(String)
+    String completedBy = (message.getHeaders().get('CamelAggregatedCompletedBy') ?: 'unknown') as String
+    def order = new XmlSlurper().parseText(body)
+
+    def log = messageLogFactory.getMessageLog(message)
+    if (log != null) {
+        log.addAttachmentAsString('AggregatedOrder', body, 'application/xml')
+        log.addCustomHeaderProperty('OrderID', order.Order.OrderID.text())
+        log.addCustomHeaderProperty('CompletedBy', completedBy)
+        log.addCustomHeaderProperty('ItemsReceived', order.Order.ItemsReceived.text())
+    }
+    message.setHeader('SAP_ApplicationID', order.Order.OrderID.text())
+    return message
+}</code></pre></div>
+    <p>Custom header properties make the order searchable in Monitor by OrderID; <code>SAP_ApplicationID</code> fills the Application ID column (Topic 8). In production, attach only small documents and avoid personal data in attachments.</p>
+
+    <h3>5.4 ValidateOrder.groovy (Lab 2)</h3>
+    <div class="code"><div class="code-head"><span>Groovy · script/ValidateOrder.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    String id       = (message.getProperty('OrderID') ?: '') as String
+    String customer = (message.getProperty('Customer') ?: '') as String
+    if (!id.trim()) {
+        throw new IllegalArgumentException('OrderID missing: cannot post')
+    }
+    if (!customer.trim()) {
+        throw new IllegalStateException("Customer missing for order ${id}")
+    }
+    return message
+}</code></pre></div>
+    <p>An exception inside the LIP fails the processing, so the Idempotent Process Call does not record the ID. Validate the Message ID <em>before</em> the call in production (Router to an error reply), because an empty ID is never a good key.</p>
+
+    <h3>Variation 1: HTTPS directly into the Aggregator (trial fallback, learning only)</h3>
+    <p>If JMS is not available in your tenant, connect the HTTPS sender of iFlow 2 directly (Address <code>/abc/order/items/direct</code>) and remove iFlow 1. Each call returns once the item is stored; the caller never sees the aggregate. This is not reliable for production (no retry, no queue): use it only to learn the Aggregator settings. If your release rejects this combination at deployment, use Variation 2.</p>
+
+    <h3>Variation 2: SFTP as asynchronous sender</h3>
+    <p>The web shop drops one file per item into <code>/inbound/orderitems</code> on SFTPGo (exposed via Cloud Connector, location ID <code>ABC_PUNE</code>). The SFTP sender polls, each file becomes one message, and the Aggregator works unchanged. Post-processing "Move file" to <code>/archive/orderitems</code> gives you a natural audit trail (Topic 29).</p>
+
+    <h3>Variation 3: Combine without sequence, completion by count</h3>
+    <p>If items have no reliable sequence numbers, use <strong>Combine</strong>. Remember that the Last Message Condition is evaluated on each incoming message, not over the aggregate, so a condition such as <code>count(/OrderItem) = 3</code> can never count the items collected so far. Use a last flag or <code>Seq = ItemCount</code> and sort in the XSLT. To check completeness by count, do it after aggregation (the <code>Complete</code> element in BuildOrder.xsl) and route incomplete orders to review.</p>
+
+    <h3>Variation 4: duplicates visible to the LIP</h3>
+    <p>Clear <strong>Skip Process Call for Duplicates</strong>. The LIP now always runs; a Router inside it checks <code>${header.CamelDuplicateMessage} = 'true'</code> and, for duplicates, only builds a reply that repeats the original result (read from <code>ABC_DS_PostedOrders</code> with Data Store Get). Use this when the sender expects the same answer for a retry as for the original call, for example the S/4 order number.</p>
+
+    <h3>Variation 6: namespaced items</h3>
+    <p>If the shop sends namespaced XML, declare the prefix in <span class="path">Runtime Configuration → Namespace Mapping</span>: <code>xmlns:shop=http://abc-manufacturing.example.com/shop</code>, then use prefixed XPaths in the Aggregator.</p>
+    <div class="code"><div class="code-head"><span>XML · namespaced item</span></div><pre><code>&lt;shop:OrderItem xmlns:shop="http://abc-manufacturing.example.com/shop"&gt;
+  &lt;shop:OrderID&gt;4500000109&lt;/shop:OrderID&gt;
+  &lt;shop:Seq&gt;1&lt;/shop:Seq&gt;
+  &lt;shop:LastItem&gt;true&lt;/shop:LastItem&gt;
+&lt;/shop:OrderItem&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>Field</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Correlation Expression</td><td><code>/shop:OrderItem/shop:OrderID</code></td></tr>
+        <tr><td>Message Sequence Expression</td><td><code>/shop:OrderItem/shop:Seq</code></td></tr>
+        <tr><td>Last Message Condition</td><td><code>/shop:OrderItem/shop:LastItem = 'true'</code></td></tr>
+      </tbody>
+    </table>
+    <p>Without the namespace mapping the expressions return nothing, all items share an empty key and the result is chaos. In BuildOrder.xsl declare the same namespace and adapt the paths.</p>
+
+    <h3>Variation 7: normalise the correlation key before queuing</h3>
+    <p>Keys such as <code>" 4500000105"</code> or <code>"4500000105 "</code> form separate aggregates. Clean them in iFlow 1 before the JMS receiver:</p>
+    <div class="code"><div class="code-head"><span>Groovy · script/NormaliseOrderID.groovy (iFlow 1)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.xml.XmlUtil
+
+def Message processData(Message message) {
+    def item = new XmlParser().parseText(message.getBody(String))
+    def idNode = item.OrderID[0]
+    if (idNode == null || !idNode.text().trim()) {
+        throw new IllegalArgumentException('OrderItem without OrderID rejected')
+    }
+    idNode.value = idNode.text().trim().toUpperCase()
+    message.setBody(XmlUtil.serialize(item))
+    message.setHeader('SAP_ApplicationID', idNode.text())
+    return message
+}</code></pre></div>
+    <p>Rejecting items without a key in iFlow 1 gives the shop an immediate HTTP 500 instead of an orphan aggregate released by timeout 10 minutes later. Depending on the Groovy version of your runtime, <code>XmlParser</code> lives in <code>groovy.util</code> or <code>groovy.xml</code> (Topic 22); add the matching import if the script does not compile.</p>
+
+    <h3>Variation 8: idempotency per item inside a splitter</h3>
+    <p>When one message contains many independent documents (a file with 200 invoices), split first and put the Idempotent Process Call inside the split processing with a key per document: <code>${property.CompanyCode}_${property.InvoiceNo}</code>. A rerun of the whole file then posts only the invoices that failed the first time. Keep the splitter sequential (no parallel processing) so two copies of the same invoice in one file are not processed simultaneously.</p>
+
+    <h3>Variation 5: practise the patterns in plain Apache Camel</h3>
+    <p>CPI steps are built on Camel's Aggregator and Idempotent Consumer EIPs. A sketch with Camel's Java DSL (check names against the Camel documentation for your Camel version) helps you see the moving parts:</p>
+    <div class="code"><div class="code-head"><span>Java · Camel route sketch (Camel 3 or 4)</span></div><pre><code>from("activemq:queue:ABC_Q_ORDER_ITEMS")
+    .aggregate(xpath("/OrderItem/OrderID/text()", String.class), new GroupedBodyAggregationStrategy())
+        .eagerCheckCompletion()                                  // evaluate on the incoming item
+        .completionPredicate(xpath("/OrderItem/LastItem = 'true'"))
+        .completionTimeout(600000)                               // 10 minutes in milliseconds
+    .log("Order complete, completed by ${exchangeProperty.CamelAggregatedCompletedBy}")
+    .to("activemq:queue:ABC_Q_ORDER_POST");
+
+from("activemq:queue:ABC_Q_ORDER_POST")
+    .idempotentConsumer(simple("${header.OrderID}"),
+                        MemoryIdempotentRepository.memoryIdempotentRepository(1000))
+        .skipDuplicate(true)
+    .log("Posting order ${header.OrderID}");</code></pre></div>
+    <p>Note: in plain Camel, <code>CamelAggregatedCompletedBy</code> is an exchange property; CPI documents it as a header. Run ActiveMQ Artemis locally and send the same message twice to watch the idempotent consumer drop it.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+
+    <h3>Business requirement</h3>
+    <ul>
+      <li>The dealer web shop sends one item message per confirmed order line, with a sequence number, the total item count and a last-item flag. Typical orders have 1 to 40 items, sent within seconds; occasionally the shop crashes mid-order.</li>
+      <li>S/4HANA <code>S4D</code> must receive one sales order per web order, exactly once, even when the shop resends single items or the whole order.</li>
+      <li>Every web reference (<code>WEB-2026-000777</code>) must get a stable ABC reference for the dealer portal, the same on every resend; the support team must be able to look up the web reference from the ABC reference.</li>
+      <li>Incomplete orders (missing items after 15 minutes) must not be posted; they go to the sales back office by mail.</li>
+    </ul>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant WS as Dealer web shop
+  participant IN as CPI inbound iFlow
+  participant Q as JMS ABC_Q_ORDER_ITEMS
+  participant AG as CPI aggregate iFlow
+  participant S4 as S4D sales order API
+  participant BO as Back office mail
+  WS->>IN: Item 1 of 3
+  IN->>Q: Store item, reply 2xx
+  WS->>IN: Item 2 and item 3, last flag
+  IN->>Q: Store items
+  Q->>AG: Items consumed one by one
+  AG->>AG: Aggregator closes by predicate
+  AG->>AG: XSLT order, ID Mapping web ref to ABC ref
+  AG->>S4: Idempotent Process Call posts order once
+  S4-->>AG: Sales order number
+  AG->>BO: Only if completed by timeout or incomplete
+</pre>
+      <div class="diagram-caption">Figure: Production design combining all three steps.</div>
+    </div>
+
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Decoupling</td><td>Inbound HTTPS iFlow writes to JMS, aggregating iFlow reads JMS</td><td>Aggregator needs an asynchronous, reliable sender; the shop gets a fast acknowledgement</td></tr>
+        <tr><td>Algorithm</td><td>Combine in Sequence on <code>Seq</code></td><td>Items arrive out of order; S/4 item numbers must follow the shop sequence</td></tr>
+        <tr><td>Last message</td><td><code>/OrderItem/LastItem = 'true'</code></td><td>The shop sends a reliable flag; count check after aggregation as second line of defence</td></tr>
+        <tr><td>Completion timeout</td><td>15 minutes</td><td>Normal orders complete in seconds; 15 minutes covers shop retries without delaying back office too long</td></tr>
+        <tr><td>Incomplete orders</td><td>Router on <code>CamelAggregatedCompletedBy = 'timeout'</code> or <code>Complete = 'false'</code> to mail</td><td>Never post partial orders</td></tr>
+        <tr><td>Duplicate protection</td><td>Idempotent Process Call, Message ID <code>${property.WebRef}</code>, Skip selected, LIP posts to S/4</td><td>Shop resends whole orders after timeouts; JMS retries after S/4 errors</td></tr>
+        <tr><td>Reply to duplicates</td><td>Data Store <code>ABC_DS_PostedOrders</code> keeps WebRef to S/4 number</td><td>Portal asks again for the S/4 number after a resend</td></tr>
+        <tr><td>Reference translation</td><td>ID Mapping web context to ABC context, reverse pair in a global Data Store</td><td>Stable references, support lookup both ways</td></tr>
+        <tr><td>Retry</td><td>JMS sender with exponential backoff, dead-letter queue after repeated failures</td><td>S/4 maintenance windows</td></tr>
+        <tr><td>Concurrency</td><td>Number of Concurrent Processes 1 on the item queue at first, raised after load tests</td><td>Simplest behaviour while learning the real traffic</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build summary</h3>
+    <ol>
+      <li>iFlow <code>ABC_Shop_to_JMS_OrderItems</code> (Lab 1 Part A) with a Content Modifier that trims OrderID (Groovy <code>trim()</code> if needed).</li>
+      <li>iFlow <code>ABC_JMS_to_S4_SalesOrder</code>: JMS sender, Aggregator (15 minutes, Combine in Sequence), BuildOrder.xsl, Router (complete vs incomplete), ID Mapping, Idempotent Process Call around LIP "Post to S4" (mapping to the S/4 API format, Request Reply, Data Store Write WebRef to S/4 number), reply handling.</li>
+      <li>Exception subprocess: mail to <code>integration-support@abc-manufacturing.example.com</code> with OrderID and error text (Topic 27).</li>
+    </ol>
+
+    <h3>Test data in, result out</h3>
+    <table>
+      <thead><tr><th>Scenario</th><th>Input</th><th>Result in S/4</th><th>Monitor shows</th></tr></thead>
+      <tbody>
+        <tr><td>Normal order</td><td>3 items, last flag on item 3</td><td>One order, items 10, 20, 30</td><td>3 item MPLs, 1 order MPL, CompletedBy predicate</td></tr>
+        <tr><td>Shop resends item 2</td><td>Items 1, 2, 2, 3</td><td>One order, 3 items</td><td>XSLT de-duplicates by Seq</td></tr>
+        <tr><td>Shop resends the whole order after 20 minutes</td><td>Items 1 to 3 again</td><td>No second order</td><td>Second aggregate released, Idempotent Process Call skips, portal gets the same S/4 number</td></tr>
+        <tr><td>Shop crashes after item 2</td><td>Items 1 and 2</td><td>Nothing posted</td><td>Aggregate released by timeout, mail to back office</td></tr>
+        <tr><td>S/4 down 30 minutes</td><td>Normal order</td><td>Posted once after S/4 is back</td><td>JMS retries with backoff; LIP fails until S/4 is up; ID recorded only on success</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Monitoring in production</h3>
+    <ul>
+      <li>Message Queues: <code>ABC_Q_ORDER_ITEMS</code> should be near empty; a growing queue means the aggregating iFlow is stopped or failing.</li>
+      <li>Data Stores: open aggregates in the aggregator store older than the timeout indicate a problem.</li>
+      <li>Custom header properties OrderID and CompletedBy: daily count of <code>timeout</code> completions reported to the web shop team.</li>
+      <li>Dead-letter queue entries: alert and runbook (Topic 27).</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+
+    <h3>7.1 Requests</h3>
+    <table>
+      <thead><tr><th>Lab</th><th>Method and URL</th><th>Headers</th><th>Body</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td><code>POST https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/items</code></td><td><code>Content-Type: application/xml</code>, <code>Authorization: Bearer &lt;token&gt;</code></td><td>item-1/2/3.xml</td></tr>
+        <tr><td>2</td><td><code>POST .../http/abc/order/post</code></td><td>Same</td><td>order-post.xml</td></tr>
+        <tr><td>3</td><td><code>POST .../http/abc/order/refmap</code> and <code>.../refmap/reverse</code></td><td>Same, plus <code>X-Target-Ref</code> for reverse</td><td>legacy-order.xml / empty</td></tr>
+      </tbody>
+    </table>
+    <p>In Bruno, create folder <code>Topic 26</code> with one request per file, auth inherited from the collection (OAuth 2.0 client credentials from Topic 7). For the out-of-order test, use Bruno's collection runner with the order item 2, item 1, item 3 and a delay between requests (runner options vary by version).</p>
+
+    <h3>7.2 Expected results</h3>
+    <table>
+      <thead><tr><th>#</th><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Complete order, out of order</td><td>items 2, 1, 3</td><td>One order, items sorted 10, 20, 30, Complete true, predicate</td><td>Attachment AggregatedOrder</td></tr>
+        <tr><td>2</td><td>Missing last item</td><td>items 1, 2 of order 4500000107</td><td>Released after timeout, Complete false, CompletedBy timeout</td><td>Order MPL after about 10 minutes</td></tr>
+        <tr><td>3</td><td>Duplicate item</td><td>items 1, 2, 2, 3</td><td>3 items in order</td><td>ItemsReceived 3</td></tr>
+        <tr><td>4</td><td>Two orders interleaved</td><td>A1, B1, A2, B2 (last), A3 (last)</td><td>Two separate orders</td><td>Two order MPLs, different OrderID custom properties</td></tr>
+        <tr><td>5 (negative)</td><td>Item without OrderID</td><td><code>&lt;OrderID/&gt;</code></td><td>Grouped under an empty key, released alone by timeout; must be rejected in iFlow 1 in production</td><td>Data store, order MPL</td></tr>
+        <tr><td>6</td><td>Idempotent first call</td><td>order-post.xml</td><td>POSTED</td><td>Reply, Data Store entry</td></tr>
+        <tr><td>7</td><td>Idempotent repeat</td><td>Same again</td><td>DUPLICATE, no new store entry, no error</td><td>Reply, trace: LIP not executed</td></tr>
+        <tr><td>8 (negative)</td><td>LIP fails, then fixed</td><td>Customer empty, then filled</td><td>500, then POSTED</td><td>MPL Failed then Completed</td></tr>
+        <tr><td>9</td><td>ID Mapping stable</td><td>legacy-order.xml twice</td><td>Same TargetRef</td><td>Replies</td></tr>
+        <tr><td>10</td><td>ID Mapping new source</td><td>WEB-2026-000778</td><td>Different TargetRef</td><td>Reply</td></tr>
+        <tr><td>11 (negative)</td><td>Reverse lookup unknown ref</td><td><code>X-Target-Ref: UNKNOWN</code></td><td>Failure (Throw Exception on Missing Entry)</td><td>HTTP 500, MPL error</td></tr>
+      </tbody>
+    </table>
+
+    <div class="code"><div class="code-head"><span>Bruno · Topic 26/Order post.bru</span></div><pre><code>meta {
+  name: Order post
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{runtimeUrl}}/http/abc/order/post
+  body: xml
+  auth: inherit
+}
+
+headers {
+  Content-Type: application/xml
+}
+
+body:xml {
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000106&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;4&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+}
+
+tests {
+  test("status 200", function() { expect(res.getStatus()).to.equal(200); });
+}</code></pre></div>
+    <p>Run it twice in the collection runner: the first response contains POSTED, the second DUPLICATE. (The <code>.bru</code> syntax can change between Bruno versions; create the request in the UI if your version complains.)</p>
+
+    <h3>Practise redelivery locally with ActiveMQ Artemis</h3>
+    <p>CPI's internal queues cannot be reached from outside, but you can watch at-least-once behaviour on your laptop:</p>
+    <div class="code"><div class="code-head"><span>Bash · Artemis: create a broker, send twice, inspect</span></div><pre><code># unpack apache-artemis-&lt;version&gt; and create a broker instance
+./bin/artemis create abc-broker --user admin --password admin --allow-anonymous
+./abc-broker/bin/artemis run          # keep this terminal open
+
+# second terminal: send the same order twice (simulates a sender resend)
+./abc-broker/bin/artemis producer --destination queue://ABC_Q_ORDER_POST --message-count 2 \
+  --message "&lt;Order&gt;&lt;OrderID&gt;4500000106&lt;/OrderID&gt;&lt;/Order&gt;" --user admin --password admin
+
+# two messages with identical content are now in the queue
+./abc-broker/bin/artemis queue stat --user admin --password admin</code></pre></div>
+    <p>Both copies are delivered to any consumer: the broker has no idea they are business duplicates. Run the Camel route from Variation 5 against this broker to see the idempotent consumer drop the second one. (Command options can differ between Artemis versions; <code>artemis help producer</code> lists them.)</p>
+
+    <h3>7.3 What to check in Monitor</h3>
+    <ul>
+      <li>Item MPLs: status Completed, last step the Aggregator.</li>
+      <li>Order MPL: with Trace, the body after the Aggregator in multimap format and the header <code>CamelAggregatedCompletedBy</code>.</li>
+      <li>Manage Stores → Message Queues: entry count of <code>ABC_Q_ORDER_ITEMS</code> back to 0 after consumption.</li>
+      <li>Manage Stores → Data Stores: <code>ABC_AGG_ORDER_ITEMS</code> entries only while an aggregate is open; <code>ABC_DS_PostedOrders</code> one entry per order; <code>ABC_DS_RefReverse</code> one entry per target reference.</li>
+      <li>The idempotent repository is not shown as a normal data store in all releases; verify duplicates by behaviour (trace shows the LIP is not called) rather than by browsing the repository.</li>
+    </ul>
+    <div class="code"><div class="code-head"><span>Bash · count order MPLs of the aggregating iFlow via API (api key from Topic 8)</span></div><pre><code>curl -s -G "$API_URL/api/v1/MessageProcessingLogs" \
+  -H "Authorization: Bearer $API_TOKEN" -H "Accept: application/json" \
+  --data-urlencode "\$filter=IntegrationFlowName eq 'ABC_JMS_to_CPI_OrderAggregate'" \
+  --data-urlencode "\$orderby=LogEnd desc" --data-urlencode "\$top=10" \
+  --data-urlencode "\$select=MessageGuid,Status,LogEnd,ApplicationMessageId" | jq '.d.results'</code></pre></div>
+    <p>Order MPLs have <code>ApplicationMessageId</code> = OrderID (set via <code>SAP_ApplicationID</code>); item MPLs have none. Field names follow the MPL API; adapt if your tenant returns different names.</p>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h4>Problem 1: the order is never released</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Items Completed, no order MPL, even after the timeout</td><td>Monitor, Data Stores</td><td>(a) iFlow undeployed or redeployed while the aggregate was open; (b) Completion Timeout much longer than you think (unit); (c) correlation key differs (spaces, case)</td><td>Check open entries in the aggregator data store; check the timeout unit in the property sheet; trace the correlation value</td><td>Normalise keys in the inbound iFlow; document timeout values with unit</td></tr></tbody>
+    </table>
+
+    <h4>Problem 2: orders released with too few items</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>CompletedBy predicate but ItemsReceived less than ItemsExpected</td><td>Attachment, custom properties</td><td>Last item arrived before other items with <strong>Combine</strong>; late items form a second aggregate</td><td>Use Combine in Sequence, or <code>Seq = ItemCount</code>, plus the completeness check after aggregation</td><td>Never post without the completeness check</td></tr></tbody>
+    </table>
+
+    <h4>Problem 3: deployment error with the Aggregator</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Deployment fails or the check reports an unsupported configuration (text varies)</td><td>Manage Integration Content, iFlow check</td><td>Aggregator inside a Local Integration Process, or an unsupported sender combination</td><td>Move the Aggregator to the main process; use JMS or another asynchronous sender</td><td>Design reviews against SAP Help restrictions</td></tr></tbody>
+    </table>
+
+    <h4>Problem 4: duplicates still reach S/4</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Two S/4 orders for one web order</td><td>S/4, MPLs</td><td>(a) Message ID uses MPL ID or a timestamp; (b) the posting happens outside the LIP; (c) two different iFlows post; (d) retention of the repository exceeded; (e) S/4 call succeeded but the LIP failed afterwards, so the ID was not recorded and the retry posted again</td><td>Business key as Message ID; move posting into the LIP; for (e) make the last step of the LIP the posting, or check S/4 for the external reference before posting</td><td>Combine CPI idempotency with an idempotent receiver (S/4 external reference uniqueness)</td></tr></tbody>
+    </table>
+
+    <h4>Problem 5: every message reported as duplicate</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Second and all further orders reply DUPLICATE</td><td>Replies</td><td>Message ID evaluates to a constant or empty value (wrong XPath, property not set)</td><td>Trace the property before the call; fix the XPath; reject empty IDs</td><td>Router "ID empty" before the Idempotent Process Call</td></tr></tbody>
+    </table>
+
+    <h4>Problem 6: ID Mapping returns a new ID for a known source</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Same LegacyRef, different TargetRef</td><td>Replies, portal</td><td>Context names changed (typo, externalized parameter differs per tenant), whitespace in the source ID, or mapping expired (retention, check SAP Help)</td><td>Fix contexts; trim the source ID; restore expected references from the reverse store</td><td>Constants for contexts; document them in the interface spec</td></tr></tbody>
+    </table>
+
+    <h4>Problem 7: the item queue keeps growing</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Entry count of <code>ABC_Q_ORDER_ITEMS</code> rises, items show retry status</td><td>Manage Stores → Message Queues</td><td>Aggregating iFlow undeployed or in error, or a message that always fails (for example invalid XML) keeps being retried</td><td>Redeploy the consumer; inspect a failed entry, move it aside or delete it after analysis; check <code>SAPJMSRetries</code></td><td>Alert on queue size and on dead-letter entries; validate items in iFlow 1</td></tr></tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Problem with aggregated or deduplicated orders"] --> B{"Order released?"}
+  B -->|"No"| B1["Check open aggregate, timeout unit, correlation value"]
+  B -->|"Yes"| C{"All items inside?"}
+  C -->|"No"| C1["Use Combine in Sequence and completeness check"]
+  C -->|"Yes"| D{"Posted twice?"}
+  D -->|"Yes"| D1["Check Message ID is a business key and posting is inside LIP"]
+  D -->|"No"| E{"Everything DUPLICATE?"}
+  E -->|"Yes"| E1["Message ID constant or empty"]
+  E -->|"No"| F["Check ID Mapping contexts and source ID"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshooting decision tree for Topic 26.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+
+    <h3>At-least-once vs exactly-once with JMS, in depth</h3>
+    <ol>
+      <li><strong>Where duplicates come from.</strong> (a) The sender times out although CPI accepted the message and resends; (b) a JMS consumer processes the message, the S/4 call succeeds, then a later step fails: the whole processing rolls back and JMS redelivers; (c) a support user restarts a message from the dead-letter queue that was in fact processed; (d) a partner resends a file.</li>
+      <li><strong>Where the protection must sit.</strong> As close to the side effect as possible: the Idempotent Process Call should wrap the <em>receiver call</em>, and the LIP should do as little as possible after the call, because anything failing after the call prevents the ID from being recorded.</li>
+      <li><strong>The unavoidable window.</strong> If CPI crashes after S/4 created the order but before the ID was committed, a retry posts again. No middleware can close this window alone. Close it at the receiver: S/4 rejects a second order with the same external reference (customer reference / purchase order number check), or you query S/4 for the reference before posting. Exactly-once is a property of the <em>whole</em> chain.</li>
+      <li><strong>Choose the key carefully.</strong> A good idempotency key identifies the business intent: order number plus partner, invoice number plus company code. A technical message ID from the sender is good only if the sender reuses it on resends (many do not).</li>
+      <li><strong>Retention vs resend horizon.</strong> If partners can resend messages after 100 days but the repository keeps IDs for about 90 days, the protection silently disappears. Ask the business how old a resend can be.</li>
+      <li><strong>Ordering.</strong> Multiple concurrent JMS consumers break ordering. If order matters per key (status updates: created, changed, cancelled), use one consumer, or include a version number and let the receiver ignore older versions.</li>
+    </ol>
+
+    <h3>Aggregator nuance</h3>
+    <ul>
+      <li><strong>Redeploying during open aggregates.</strong> Plan deployments of aggregating iFlows for quiet periods; check the aggregator data store before undeploying.</li>
+      <li><strong>Large aggregates.</strong> Thousands of items in one aggregate mean a large message and memory use at release time. Consider grouping in the source or a database instead.</li>
+      <li><strong>Timeout is a safety net.</strong> If most of your aggregates complete by timeout, your interface design is wrong (missing last flag); fix it with the sender.</li>
+      <li><strong>Aggregator vs Gather.</strong> Gather recombines parts of one message within one processing (synchronous, in memory). The Aggregator combines different messages over time (persistent). Interviewers love this question.</li>
+      <li><strong>Batching by time.</strong> "Collect all orders of the hour into one file" is a different need: a timer-started iFlow that reads a Data Store with Select (Topic 24) is easier to control than an Aggregator with a constant correlation key.</li>
+    </ul>
+
+    <h3>Idempotency key catalogue</h3>
+    <table>
+      <thead><tr><th>Document</th><th>Good key</th><th>Bad key</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td>Sales order from a shop</td><td><code>ShopID_WebOrderNo</code></td><td>MPL ID</td><td>MPL ID is new on every resend</td></tr>
+        <tr><td>Supplier invoice</td><td><code>SupplierID_InvoiceNo_FiscalYear</code></td><td>Invoice number alone</td><td>Different suppliers reuse numbers; numbers may restart per year</td></tr>
+        <tr><td>Goods receipt from 3PL</td><td><code>DeliveryNote_LineNo</code></td><td>JMS message ID</td><td>3PL resends create new JMS messages</td></tr>
+        <tr><td>Payment run file</td><td><code>CompanyCode_RunDate_RunID</code></td><td>File name</td><td>Renamed resends slip through; identical names on different days are blocked</td></tr>
+        <tr><td>IDoc from S/4</td><td>IDoc number plus sender system</td><td>Content hash</td><td>Two legitimate identical IDocs (same quantity twice) must both post</td></tr>
+        <tr><td>Master data update</td><td>Not idempotency: use change detection (Topic 25)</td><td>Material number</td><td>The same material legitimately changes many times</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Feed the Aggregator from JMS or another reliable asynchronous sender</td><td>Expect a synchronous caller to receive the aggregate</td></tr>
+        <tr><td>Use Combine in Sequence when order matters and items can arrive out of order</td><td>Rely on arrival order</td></tr>
+        <tr><td>Check completeness after aggregation and route timeouts separately</td><td>Post whatever the Aggregator releases</td></tr>
+        <tr><td>Use business keys as idempotency Message IDs</td><td>Use MPL ID, timestamps or GUIDs created in the iFlow</td></tr>
+        <tr><td>Wrap exactly the side effect in the idempotent LIP</td><td>Put long post-processing after the receiver call inside the LIP</td></tr>
+        <tr><td>Combine CPI idempotency with receiver-side duplicate checks</td><td>Claim "exactly-once" based on CPI alone</td></tr>
+        <tr><td>Keep ID Mapping contexts constant and documented</td><td>Externalize contexts that differ between tenants by accident</td></tr>
+        <tr><td>Store pairs you need to look up both ways explicitly</td><td>Assume swapped contexts give a reverse lookup without testing</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story 1: the midnight duplicates</span>A wholesaler posted goods receipts from a warehouse system via JMS into S/4HANA. The idempotent key was the JMS message ID. When the warehouse system had a network glitch it resent the same receipts as <em>new</em> messages with new IDs; S/4 booked the stock twice. Fix: key = warehouse document number plus line. Lesson: the key must survive the sender's resend logic, so ask how the sender resends.</div>
+    <div class="callout warn"><span class="c-title">War story 2: the aggregator that ate orders</span>A project deployed a fix to an aggregating iFlow at 11:00 on a Monday, the peak ordering time. Aggregates open at that moment were not completed as expected, and about 30 dealer orders never reached ERP; nobody noticed for two days because every item MPL said Completed. Fix: deployment window at night, a check of the aggregator data store before deployment, and a daily reconciliation (orders in shop vs orders in ERP). Lesson: "Completed" on an item means "stored", not "delivered".</div>
+    <div class="callout warn"><span class="c-title">War story 3: post, then crash</span>An invoice interface posted to a finance API inside an idempotent LIP, then wrote a large archive file to SFTP in the same LIP. When the SFTP server was full, the LIP failed after the posting, the ID was not recorded, and JMS retried: invoices were posted up to five times. Fix: the LIP contains only the posting; archiving moved to a separate queue-based iFlow. Lesson: nothing that can fail belongs after the side effect inside the idempotent scope.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What does the Aggregator do?</summary><div class="answer"><p>It collects separate incoming messages with the same correlation value (XPath) in a data store and releases one combined message when the last message condition is met or the completion timeout expires.</p></div></details>
+    <details class="qa"><summary>Q2. What is the difference between Combine and Combine in Sequence?</summary><div class="answer"><p>Combine appends messages in arrival order. Combine in Sequence orders them by a numeric sequence expression (starting at 1, no gaps).</p></div></details>
+    <details class="qa"><summary>Q3. How do you know why an aggregate was released?</summary><div class="answer"><p>Header <code>CamelAggregatedCompletedBy</code>: <code>predicate</code> (last message condition) or <code>timeout</code>.</p></div></details>
+    <details class="qa"><summary>Q4. What does the Idempotent Process Call do?</summary><div class="answer"><p>It calls a Local Integration Process only if the Message ID was not processed successfully before. IDs are kept in an idempotent repository for a retention period. Duplicates are skipped (option) and flagged with <code>CamelDuplicateMessage = true</code>.</p></div></details>
+    <details class="qa"><summary>Q5. What does ID Mapping do?</summary><div class="answer"><p>It maps a source ID in a source context to a CPI-generated target ID in a target context and returns the same target ID for the same source ID every time; the target ID is written to a header you name.</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. Items arrive out of order and the last item sometimes comes first. Design the aggregation.</summary><div class="answer"><p>Combine in Sequence with the sequence number and a last-message condition; with gaps the aggregate waits until the timeout. After aggregation, check count vs expected count and route incomplete orders to review. Alternative condition: <code>Seq = ItemCount</code>.</p></div></details>
+    <details class="qa"><summary>Q7. A partner resends invoices whenever they do not receive a functional acknowledgement within 1 hour. How do you avoid double posting?</summary><div class="answer"><p>Idempotent Process Call keyed on partner + invoice number around the posting LIP, with Skip selected; reply to duplicates with the stored result; plus a duplicate check in the finance system on the external reference. Clarify the maximum resend age vs repository retention.</p></div></details>
+    <details class="qa"><summary>Q8. Your Aggregator should produce one file per hour with all orders. Good idea?</summary><div class="answer"><p>Usually not. A constant correlation key and timeout-based completion is fragile. Better: write orders to a Data Store and use a timer-started iFlow that selects and deletes them hourly, or let the target system pull.</p></div></details>
+    <details class="qa"><summary>Q9. The web shop needs a stable ABC reference per web order, and support needs the reverse lookup. How?</summary><div class="answer"><p>ID Mapping with constant source and target contexts for the forward direction; store the reverse pair (target ID → source ID) in a global Data Store, readable by a lookup iFlow and via API.</p></div></details>
+    <details class="qa"><summary>Q10. JMS gives at-least-once. How do you explain "exactly-once" to a business owner?</summary><div class="answer"><p>The message may be delivered more than once, but the business effect happens only once because every posting checks a unique business key (in CPI and ideally in the receiver). Exactly-once is achieved by the combination, not by the transport.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. All item MPLs are Completed, but no order reached S/4. Where do you look?</summary><div class="answer"><p>The aggregator data store (open aggregate?), the order MPLs of the aggregating iFlow (failed after release?), the correlation values in trace, the timeout unit, recent redeployments.</p></div></details>
+    <details class="qa"><summary>Q12. After go-live every second order returns DUPLICATE. Cause?</summary><div class="answer"><p>The Message ID expression evaluates to the same value for all messages (empty or constant), typically a wrong XPath or a property not set before the call.</p></div></details>
+    <details class="qa"><summary>Q13. Duplicates reached S/4 despite the Idempotent Process Call. Name three causes.</summary><div class="answer"><p>Technical instead of business key; posting outside the LIP or a failure after the posting inside the LIP (ID not recorded); retention exceeded; another iFlow posting the same order.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. Aggregator vs Gather vs Data Store batching: when which?</summary><div class="answer"><p>Gather: recombining branches or splits of one message in one processing. Aggregator: correlating different messages over minutes with a clear completion signal. Data Store batching with a timer: time-based batches or very large groups that need control and reconciliation.</p></div></details>
+    <details class="qa"><summary>Q15. Where should idempotency live: CPI, receiver or both?</summary><div class="answer"><p>Both where possible. The receiver is the only place that can close the crash window between its commit and CPI's commit; CPI idempotency reduces load and gives clean replies for duplicates. If the receiver cannot check duplicates, CPI's protection must sit directly around the call with nothing failing afterwards.</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw: SFTP files with one delivery line each, many files per delivery note; ERP needs one goods receipt per delivery note, exactly once; incomplete deliveries after 30 minutes go to a clerk.</summary><div class="answer"><p>SFTP sender (post-processing move to archive) → Content Modifier/XPath normalisation → Aggregator (correlation DeliveryNote, Combine in Sequence on LineNo, last condition LastLine = 'true', timeout 30) → XSLT build GR, completeness check → Router: incomplete or timeout → mail to clerk; complete → Idempotent Process Call (key Supplier_DeliveryNote) → LIP: mapping, Request Reply ERP (posting last), Data Store Write of the GR number → reply/ack. Mention JMS in between if SFTP polling and processing should be decoupled, transaction handling, dead-letter queue, receiver-side duplicate check on delivery note.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">C-A-L-T-D</div>
+      <p><strong>Memory trick (Aggregator settings):</strong> "<strong>C</strong>orrelate, <strong>A</strong>lgorithm, <strong>L</strong>ast message, <strong>T</strong>imeout, <strong>D</strong>ata store": "Cats Always Leave Their Den."</p>
+      <p><strong>One-line trick:</strong> "Delivered at least once, processed exactly once."</p>
+      <p><strong>Real-life analogy:</strong> the waiter collecting dishes for one table (Aggregator), the cashier stamping bill numbers (Idempotent Process Call), the cloakroom ticket that is always the same for the same coat (ID Mapping).</p>
+      <div class="flow-line"><span>Items on JMS</span><i>→</i><span>Aggregate by key</span><i>→</i><span>Check complete</span><i>→</i><span>Map ID</span><i>→</i><span>Idempotent post</span><i>→</i><span>Store result</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Artifact / setting</th><th>Remember</th></tr></thead>
+      <tbody>
+        <tr><td>Aggregator</td><td>Main process only, asynchronous sender, XML (Same Format), multimap output</td></tr>
+        <tr><td>Completion</td><td><code>CamelAggregatedCompletedBy</code> = predicate or timeout</td></tr>
+        <tr><td>Combine in Sequence</td><td>Sequence from 1, no gaps</td></tr>
+        <tr><td>Idempotent Process Call</td><td>Message ID = business key; Skip for duplicates; ID recorded on success; retention</td></tr>
+        <tr><td>Duplicate header</td><td><code>CamelDuplicateMessage = 'true'</code></td></tr>
+        <tr><td>ID Mapping</td><td>Source ID, Source Context, Target Context, Target Header Name; same in, same out</td></tr>
+        <tr><td>JMS semantics</td><td>At-least-once; exactly-once = at-least-once + idempotency</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Aggregator, Idempotency &amp; ID Mapping: 3-minute revision</span><span>Topic 26</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Aggregator: many related messages into one. Idempotent Process Call: process each business key once. ID Mapping: stable target ID per source ID.</td></tr>
+          <tr><td>Why it exists</td><td>Fine-grained events vs coarse documents; reliable transports deliver at least once, so duplicates happen.</td></tr>
+          <tr><td>Key settings</td><td>Correlation Expression, Incoming Format, Combine / Combine in Sequence, Message Sequence Expression, Last Message Condition, Completion Timeout, Data Store Name; Message ID, Skip Process Call for Duplicates, LIP; Source/Target Context, Target Header Name.</td></tr>
+          <tr><td>Expressions to remember</td><td><code>/OrderItem/OrderID</code>, <code>/OrderItem/LastItem = 'true'</code>, <code>${header.CamelAggregatedCompletedBy}</code>, <code>${header.CamelDuplicateMessage} = 'true'</code>, <code>${property.OrderID}</code>.</td></tr>
+          <tr><td>Typical errors</td><td>Aggregate never released, partial orders, Aggregator in a LIP, technical idempotency key, everything DUPLICATE (empty key), contexts changed.</td></tr>
+          <tr><td>Performance tip</td><td>Keep aggregates small; one JMS consumer if order matters; batching by time via Data Store and timer.</td></tr>
+          <tr><td>Security tip</td><td>Aggregator stores and idempotent data live in the tenant database; encrypt queues and stores; no personal data in MPL attachments.</td></tr>
+          <tr><td>Interview one-liner</td><td>"Delivered at least once, processed exactly once: JMS plus a business-key idempotency check, ideally also in the receiver."</td></tr>
+          <tr><td>Memory trick</td><td>C-A-L-T-D: Cats Always Leave Their Den.</td></tr>
+          <tr><td>Senior tip</td><td>Put only the side effect inside the idempotent LIP, check completeness after aggregation, and reconcile counts daily.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. Why does an HTTPS caller never receive the aggregated order?</summary><div class="answer"><p>Each incoming message ends at the Aggregator; the aggregate is released later as a new, separate processing. That is why the Aggregator belongs in asynchronous scenarios.</p></div></details>
+    <details class="qa"><summary>2. What happens to an item that arrives after its aggregate was released?</summary><div class="answer"><p>It starts a new aggregate with the same key, which is released later (usually by timeout).</p></div></details>
+    <details class="qa"><summary>3. The LIP of an Idempotent Process Call fails. Is the ID recorded?</summary><div class="answer"><p>No. The ID is recorded only when the LIP completes successfully, so a retry is processed again.</p></div></details>
+    <details class="qa"><summary>4. Which header tells the LIP that it is processing a duplicate?</summary><div class="answer"><p><code>CamelDuplicateMessage</code> with value <code>true</code> (relevant when Skip Process Call for Duplicates is not selected).</p></div></details>
+    <details class="qa"><summary>5. Why is "exactly-once" impossible to guarantee by CPI alone when calling an HTTP receiver?</summary><div class="answer"><p>Because CPI cannot roll back the receiver's commit: if CPI fails after the receiver processed the call but before CPI recorded success, a retry repeats the call. The receiver must also detect duplicates.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Delivery note aggregation, posted once</span>
+      <p><strong>Goal:</strong> Build <code>ABC_JMS_to_S4_GoodsReceipt</code> that aggregates delivery lines into one goods receipt per delivery note and protects the posting against duplicates.</p>
+      <p><strong>Input file (one per line):</strong></p>
+      <div class="code"><div class="code-head"><span>XML · line-1.xml</span></div><pre><code>&lt;DeliveryLine&gt;
+  &lt;Supplier&gt;300010&lt;/Supplier&gt;
+  &lt;DeliveryNote&gt;DN-2026-4411&lt;/DeliveryNote&gt;
+  &lt;LineNo&gt;1&lt;/LineNo&gt;
+  &lt;LineCount&gt;2&lt;/LineCount&gt;
+  &lt;Material&gt;RAW001&lt;/Material&gt;
+  &lt;Quantity&gt;500&lt;/Quantity&gt;
+  &lt;Unit&gt;KG&lt;/Unit&gt;
+  &lt;PurchaseOrder&gt;4500000101&lt;/PurchaseOrder&gt;
+  &lt;LastLine&gt;false&lt;/LastLine&gt;
+&lt;/DeliveryLine&gt;</code></pre></div>
+      <p>Line 2: same header data, <code>LineNo</code> 2, material <code>PACK01</code>, quantity 1000, unit <code>EA</code>, <code>LastLine</code> true.</p>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>Inbound iFlow writes lines to queue <code>ABC_Q_DELIVERY_LINES</code> (or HTTPS fallback in trial).</li>
+        <li>Aggregator: correlation <code>/DeliveryLine/DeliveryNote</code>, Combine in Sequence on <code>LineNo</code>, last condition <code>LastLine = 'true'</code>, timeout 30, data store <code>ABC_AGG_DELIVERY</code>.</li>
+        <li>XSLT builds <code>&lt;GoodsReceipt&gt;</code> with lines, <code>Complete</code> flag and <code>CompletedBy</code>.</li>
+        <li>Incomplete → Persist <code>ABC_GR_INCOMPLETE</code> and stop; complete → Idempotent Process Call with Message ID <code>${property.Supplier}_${property.DeliveryNote}</code>, LIP writes <code>ABC_DS_PostedGR</code> (no overwrite).</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> lines sent out of order produce one GR with lines 1, 2; sending both lines again produces a second aggregate but no second store entry; only line 1 produces a timeout GR with Complete false after 30 minutes.</p>
+      <p><strong>Stretch goal:</strong> use ID Mapping to give each delivery note a stable ABC GR reference and store the reverse pair; add a lookup endpoint.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Copy the Lab 1 iFlows; rename queue, addresses (<code>/abc/delivery/lines</code>) and the aggregator data store.</li>
+          <li>Aggregator settings as listed; BuildGR.xsl based on BuildOrder.xsl (replace OrderItem with DeliveryLine, Seq with LineNo, ItemCount with LineCount, drop the price sum).</li>
+          <li>Content Modifier after XSLT: properties <code>Supplier</code>, <code>DeliveryNote</code>, <code>Complete</code> via XPath on the GR.</li>
+          <li>Router <code>${property.Complete} = 'true'</code>; default route to Persist <code>ABC_GR_INCOMPLETE</code>.</li>
+          <li>Idempotent Process Call around LIP "Post GR" (Data Store Write <code>ABC_DS_PostedGR</code>, Entry ID <code>${property.Supplier}_${property.DeliveryNote}</code>, no overwrite).</li>
+          <li>Test with curl in the order line 2, line 1; then resend both; then send only line 1 of a new note.</li>
+          <li>Stretch: ID Mapping (source context <code>ABC_SUPPLIER_DN</code>, target context <code>ABC_GR</code>, header <code>GRRef</code>), Data Store Write <code>ABC_DS_GRReverse</code>, lookup iFlow as in Lab 3.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1074 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data Stores &amp; Variables · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="24-data-stores-variables.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 24 · Phase 2 · Production Readiness</div>
+    <h1>Data Stores &amp; Variables</h1>
+    <p>Give stateless iFlows a memory: park whole messages in data stores with Write, Get, Select and Delete, poll them with the Data Store sender adapter, remember small values such as a last-run timestamp with Write Variables, inspect and clean everything in Manage Stores, and apply the three classic patterns: store-and-forward, delta load with a watermark, and a deduplicating buffer.</p>
+    <div class="hero-chips"><span>Data Store Write</span><span>Get</span><span>Select</span><span>Delete</span><span>Entry ID</span><span>Data Store sender</span><span>Write Variables</span><span>Global vs Local</span><span>Manage Stores</span><span>${property.LastOrderDate}</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>Every message in CPI is processed in its own exchange (<a href="06-cpi-architecture-camel.html">Topic 6</a>). When the exchange ends, its body, headers and properties are gone. That is great for scale and isolation, but many real requirements need memory <em>between</em> messages: "only fetch orders changed since the last run", "keep this order until the warehouse is back online", "do not send the same invoice twice", "let support download the rejected payloads tomorrow".</p>
+    <p>CPI offers two built-in, tenant-side persistence mechanisms for this:</p>
+    <ul>
+      <li><strong>Data stores</strong>: named containers of <em>entries</em>. Each entry holds a whole message payload (optionally with its headers), identified by an <strong>entry ID</strong>, with an expiry date. You write, read one (Get), read many (Select) and delete entries with the <strong>Data Store Operations</strong> steps, or let the <strong>Data Store sender adapter</strong> pick them up automatically.</li>
+      <li><strong>Variables</strong>: single named values (a timestamp, a counter, an ID) written with the <strong>Write Variables</strong> step and read with a Content Modifier. <strong>Local</strong> variables are visible to one iFlow, <strong>global</strong> variables to every iFlow on the tenant.</li>
+    </ul>
+
+    <div class="callout info"><span class="c-title">In simple words</span>A <strong>data store</strong> is the left-luggage office at Pune railway station: you hand in a bag (payload), get a token number (entry ID), and must collect it within a fixed number of days (expiration) or it is disposed of. Anyone with the token and access to that office can collect it. A <strong>variable</strong> is the whiteboard at the plant gate that says "last truck dispatched: 14:05". It holds one value, everyone (global) or one team (local) reads it, and the next shift overwrites it.</div>
+
+    <h3>What projects use them for</h3>
+    <div class="card-grid">
+      <div class="card"><h4>Delta loads</h4><p>A global or local variable remembers the last successful run time or the highest change date; the next run asks only for newer data.</p></div>
+      <div class="card"><h4>Store-and-forward</h4><p>Accept an order instantly, write it to a data store, and forward it later when the receiver is available.</p></div>
+      <div class="card"><h4>Deduplication</h4><p>Remember business keys of processed documents and skip repeats.</p></div>
+      <div class="card"><h4>Correlation</h4><p>Keep a request until its asynchronous response arrives, then Get it by the shared ID.</p></div>
+      <div class="card"><h4>Parking rejected data</h4><p>Invalid records from validation (<a href="23-xml-validator.html">Topic 23</a>) wait in a store for support to fix.</p></div>
+      <div class="card"><h4>Batch collection</h4><p>Many small messages are written during the day and Selected once at night into one file.</p></div>
+    </div>
+
+    <h3>Where they sit</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  subgraph T["Tenant database"]
+    DS["Data store ABC_DS_ORDERS: entries by ID"]
+    GV["Global variable ABC_NW_LastOrderDate"]
+  end
+  I1["iFlow A: receive order"] -->|"Write"| DS
+  DS -->|"poll: Data Store sender"| I2["iFlow B: forward order"]
+  I3["iFlow C: admin"] -->|"Get, Select, Delete"| DS
+  I4["iFlow D: delta job"] -->|"read with Content Modifier"| GV
+  I4 -->|"Write Variables"| GV
+</pre>
+      <div class="diagram-caption">Figure 24.1: Data stores and variables live in the tenant's database, outside any single exchange, so several iFlows and several runs can share them.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Data store</td><td>A named container of entries in the tenant database, created automatically by the first Write.</td></tr>
+        <tr><td>Entry</td><td>One stored message: payload, optional headers, entry ID, creation time, expiry.</td></tr>
+        <tr><td>Entry ID</td><td>The key of an entry inside a data store. Usually a business key (<code>4500000101</code>). If you leave it empty on Write, CPI generates one.</td></tr>
+        <tr><td>Visibility</td><td><strong>Integration Flow</strong>: the store is private to the iFlow that writes it. <strong>Global</strong>: any iFlow on the tenant can use a store of that name.</td></tr>
+        <tr><td>Data Store Operations</td><td>Palette group (persistence) containing Write, Get, Select and Delete.</td></tr>
+        <tr><td>Write</td><td>Stores the current body (and optionally headers) as an entry.</td></tr>
+        <tr><td>Get</td><td>Reads one entry by ID into the body.</td></tr>
+        <tr><td>Select</td><td>Reads up to N entries into one body (bulk format).</td></tr>
+        <tr><td>Delete</td><td>Removes one entry by ID.</td></tr>
+        <tr><td>Delete On Completion</td><td>Option on Get and Select: remove the entries once the message has been processed successfully.</td></tr>
+        <tr><td>Expiration Period</td><td>Days after which an entry is removed automatically.</td></tr>
+        <tr><td>Retention Threshold for Alerting</td><td>Days after which an unprocessed entry is flagged as overdue in monitoring.</td></tr>
+        <tr><td>Data Store sender adapter</td><td>A sender adapter that polls a data store and starts the iFlow once per entry, deleting the entry after success.</td></tr>
+        <tr><td>Variable</td><td>One named, persisted value.</td></tr>
+        <tr><td>Local variable</td><td>Visible only to the iFlow that wrote it.</td></tr>
+        <tr><td>Global variable</td><td>Visible to all iFlows of the tenant.</td></tr>
+        <tr><td>Write Variables</td><td>Step that writes one or more variables from constants, expressions, headers, properties or XPath.</td></tr>
+        <tr><td>Watermark (high-water mark)</td><td>The highest timestamp or ID already processed; the starting point of the next delta load.</td></tr>
+        <tr><td>Manage Stores</td><td>Monitor area listing Data Stores, Variables, Message Queues and Number Ranges (<a href="08-monitoring-debugging.html">Topic 8</a>).</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>The warehouse partner's system is offline every night from 01:00 to 03:00 for backups, but distributors keep sending orders. ABC must accept every order immediately, store it, and forward it as soon as the warehouse is reachable. Separately, the reporting team needs a job that fetches only <em>new</em> orders from a source system each time it runs instead of everything since the beginning of time. You build both in this topic, using the public Northwind service as the source system.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Buffer iFlow</div><div class="v">ABC_Partner_to_DS_OrderBuffer</div></div>
+      <div class="data-card"><div class="k">Forwarder iFlow</div><div class="v">ABC_DS_to_WH_OrderForward</div></div>
+      <div class="data-card"><div class="k">Admin iFlow</div><div class="v">ABC_CPI_DS_OrderAdmin</div></div>
+      <div class="data-card"><div class="k">Delta iFlow</div><div class="v">ABC_Northwind_to_CPI_OrderDelta</div></div>
+      <div class="data-card"><div class="k">Data store</div><div class="v">ABC_DS_ORDERS (Global)</div></div>
+      <div class="data-card"><div class="k">Global variable</div><div class="v">ABC_NW_LastOrderDate</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Tenant with data stores and variables</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Cloud Integration activated (<a href="05-integration-suite-setup.html">Topic 5</a>)</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Same labs on a project account; realistic volumes</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Tenant database size depends on the plan</td></tr>
+        <tr><td>Postman</td><td>Send orders, call the admin endpoints</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a> (open source)</td><td>Reuse the Topic 7 OAuth setup</td></tr>
+        <tr><td>curl</td><td>Every call on this page, also direct OData calls to Northwind</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td><code>curl.exe</code> in Windows PowerShell; <code>jq</code> (<a href="https://jqlang.org" target="_blank" rel="noopener">jqlang.org</a>, open source) to read JSON</td></tr>
+        <tr><td>Northwind OData V2 (public)</td><td>Source system for the delta lab</td><td><a href="https://services.odata.org" target="_blank" rel="noopener">services.odata.org</a></td><td>Free public service</td><td>Run your own OData mock with <a href="https://wiremock.org" target="_blank" rel="noopener">WireMock</a> if the public service is down</td><td>Read-only, no credentials</td></tr>
+        <tr><td>SAP Business Accelerator Hub</td><td>Look up <code>API_SALES_ORDER_SRV</code> and its <code>LastChangeDateTime</code> field for the S/4HANA variant</td><td><a href="https://api.sap.com" target="_blank" rel="noopener">api.sap.com</a></td><td>Free with SAP account</td><td><a href="https://wiremock.org" target="_blank" rel="noopener">WireMock</a> to mock it locally</td><td>Sandbox needs an API key</td></tr>
+        <tr><td>Apache Groovy + JDK</td><td>Test the delta and dedup scripts locally</td><td><a href="https://groovy-lang.org/download.html" target="_blank" rel="noopener">groovy-lang.org</a>, <a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td><td>Open source</td><td>Itself open source</td><td>Mock the Message class as in <a href="21-groovy-basics.html">Topic 21</a></td></tr>
+        <tr><td>PostgreSQL (optional)</td><td>Practise the same patterns (watermark table, outbox, unique key dedup) in SQL to understand what CPI does for you</td><td><a href="https://www.postgresql.org" target="_blank" rel="noopener">postgresql.org</a></td><td>Open source</td><td>Itself open source</td><td>Chapter 5 shows the SQL equivalents</td></tr>
+        <tr><td>Code editor</td><td>Scripts and payloads</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>Groovy and XML extensions</td></tr>
+        <tr><td>SAP Help Portal</td><td>Reference for Data Store Operations, Data Store sender adapter, Write Variables, Manage Stores</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Define Data Store Operations", "Data Store Sender Adapter", "Define Write Variables"</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Build and deploy</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Same as Topic 7</td></tr>
+        <tr><td>View, download and delete data store entries and variables</td><td><code>PI_Administrator</code>, or a developer/business expert role depending on setup</td><td>Exact authorizations for Manage Stores can differ by release and by custom role design; check SAP Help if the tiles are missing</td></tr>
+        <tr><td>Call the endpoints</td><td>Service key with <code>ESBMessaging.send</code></td><td>Reuse <code>abc-iflow-client</code></td></tr>
+        <tr><td>Reach Northwind</td><td>None</td><td>Internet proxy type in the OData receiver</td></tr>
+      </tbody>
+    </table>
+    <p>Data stores, the Data Store sender adapter and variables work in the BTP trial. The trial tenant's database is small and shared by MPLs, data stores and variables, so keep test payloads small and delete your test entries when you are done.</p>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="07-first-iflow.html">Topic 7</a>: HTTPS iFlow, deploy, call with OAuth.</li>
+      <li><a href="08-monitoring-debugging.html">Topic 8</a>: Monitor, MPL, trace, Manage Stores overview.</li>
+      <li><a href="09-content-modifier.html">Topic 9</a>: Content Modifier sources, including Local and Global Variable.</li>
+      <li><a href="11-router-filter.html">Topic 11</a>: Router with non-XML conditions.</li>
+      <li><a href="12-splitters.html">Topic 12</a>: Iterating Splitter (to process a Select result).</li>
+      <li><a href="15-request-reply-enrichers.html">Topic 15</a>: Request Reply with OData and <code>$filter</code> (the lab gives all settings, so you can do this topic first).</li>
+      <li><a href="21-groovy-basics.html">Topic 21</a>: small Groovy scripts.</li>
+    </ul>
+
+    <h3>4. Sample files you will use</h3>
+    <table>
+      <thead><tr><th>File</th><th>Content</th><th>Shown in</th></tr></thead>
+      <tbody>
+        <tr><td><code>order-101.xml</code>, <code>order-102.xml</code>, <code>order-103.xml</code></td><td>Single ABC orders for the buffer</td><td>Chapter 4 Part A</td></tr>
+        <tr><td><code>PrepareDelta.groovy</code>, <code>ComputeWatermark.groovy</code></td><td>Delta lab scripts</td><td>Chapter 4 Part D</td></tr>
+        <tr><td><code>CheckDuplicate.groovy</code></td><td>Deduplicating buffer</td><td>Chapter 5</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5. Checklist before you start</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Need</th></tr></thead>
+      <tbody>
+        <tr><td>Package <code>ABC_Order_Integration</code> editable</td><td>Edit button active</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Token request works</td><td>Topic 7 curl returns <code>access_token</code></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>You can open Manage Stores</td><td><span class="path">Monitor → Integrations and APIs</span> shows the Manage Stores tiles</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Northwind reachable</td><td><code>curl -s "https://services.odata.org/V2/Northwind/Northwind.svc/Orders/$count"</code> prints a number</td><td><span class="badge mandatory">Mandatory</span> for Part D</td></tr>
+        <tr><td>Groovy locally</td><td><code>groovy --version</code></td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 Runtime behaviour</h3>
+    <ol>
+      <li><strong>Persistence is transactional with the message.</strong> Data store writes and deletes take part in the iFlow's processing transaction: when the message fails, a Write done earlier in the same run is normally rolled back, and Delete On Completion only deletes when processing completes successfully. This is what makes "read, process, delete" safe. Details (for example with JMS or in exception subprocesses) are release-specific; test failure paths explicitly.</li>
+      <li><strong>Write</strong> serialises the current body (and the headers, if you ask for it), encrypts it if selected, and inserts it under <code>(store name, visibility, entry ID)</code>. If the ID exists and overwrite is not allowed, the step fails.</li>
+      <li><strong>Get</strong> replaces the body with the stored payload. With headers stored, they are restored as message headers.</li>
+      <li><strong>Select</strong> replaces the body with a bulk XML document containing up to N entries.</li>
+      <li><strong>Delete</strong> removes one entry and leaves the body as it was.</li>
+      <li><strong>Data Store sender</strong> runs in the background on the runtime, finds entries in a store, locks one, starts the iFlow with it, and deletes it after success. On failure the entry stays and is retried later.</li>
+      <li><strong>Write Variables</strong> stores each configured value under (name, scope). Writing again overwrites. Reading is done with a Content Modifier source type Local Variable or Global Variable into a header or property; after that you use <code>${property.X}</code>. Camel Simple cannot read a variable directly.</li>
+      <li><strong>Memory.</strong> Get and Select load payloads into memory. Selecting many large entries in one go can create a very large body. Keep entries small and Select in limited batches.</li>
+    </ol>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  W["Write: body plus optional headers"] --> E["Entry: store, visibility, ID, expiry"]
+  E --> G["Get by ID: body replaced"]
+  E --> S["Select up to N: bulk body"]
+  E --> D["Delete by ID"]
+  E --> P["Data Store sender: one run per entry"]
+  G --> C{"Message completes OK?"}
+  S --> C
+  P --> C
+  C -->|"yes and delete on completion"| X["Entry removed"]
+  C -->|"no"| K["Entry kept for retry or inspection"]
+  E -->|"expiration reached"| Z["Entry removed automatically"]
+</pre>
+      <div class="diagram-caption">Figure 24.2: Life of a data store entry. Deletion is tied to successful completion, which is what makes these steps safe for store-and-forward.</div>
+    </div>
+
+    <h3>3.2 Configuration reference: Data Store Write</h3>
+    <p>Palette: <span class="path">Persistence → Data Store Operations → Write</span> (the group name and icon may differ slightly by release). Labels below follow current Cloud Foundry tenants; check SAP Help "Define Data Store Operations" for your version.</p>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong></td><td>Free text</td><td>Step label</td><td><code>Store Order</code></td><td>Shown in MPL step list</td></tr>
+        <tr><td>Processing</td><td><strong>Data Store Name</strong></td><td>Text; dynamic values with <code>${header.X}</code> / <code>${property.X}</code> are supported in current releases</td><td>Name of the container</td><td><code>ABC_DS_ORDERS</code></td><td>Mandatory. Same name + same visibility everywhere it is used. Case matters</td></tr>
+        <tr><td>Processing</td><td><strong>Visibility</strong></td><td>Global, Integration Flow</td><td>Global: shared tenant-wide. Integration Flow: private to this iFlow</td><td>Global</td><td>A Get with a different visibility than the Write simply finds nothing. Integration Flow stores of two iFlows with the same name are separate</td></tr>
+        <tr><td>Processing</td><td><strong>Entry ID</strong></td><td>Text or expression, empty allowed</td><td>Key of the entry</td><td><code>${property.OrderID}</code></td><td>Empty: CPI generates an ID (then you cannot Get it by business key). Keep IDs short and free of special characters</td></tr>
+        <tr><td>Processing</td><td><strong>Retention Threshold for Alerting (in d)</strong></td><td>Days (default 2 at the time of writing)</td><td>After this many days an unconsumed entry is marked overdue in Manage Stores</td><td><code>1</code></td><td>Not a deletion; it is a monitoring signal. Must be lower than the expiration period</td></tr>
+        <tr><td>Processing</td><td><strong>Expiration Period (in d)</strong></td><td>Days (default 90; SAP documents a maximum, 180 days at the time of writing)</td><td>Entry is deleted automatically after this period</td><td><code>30</code></td><td>Not an archive. For legal retention use an external store</td></tr>
+        <tr><td>Processing</td><td><strong>Encrypt Stored Message</strong></td><td>Checkbox (default selected)</td><td>Encrypts the payload at rest in the tenant database</td><td>Selected</td><td>Leave it selected for business data; clearing it saves little</td></tr>
+        <tr><td>Processing</td><td><strong>Overwrite Existing Message</strong></td><td>Checkbox (default not selected)</td><td>Allows replacing an entry with the same ID</td><td>Selected for "latest state" stores</td><td>Not selected + existing ID = the step fails. Use that deliberately for duplicate detection, or select it for upserts</td></tr>
+        <tr><td>Processing</td><td><strong>Include Message Headers</strong></td><td>Checkbox (default not selected; newer step versions)</td><td>Stores the message headers with the payload; Get restores them</td><td>Selected when the forwarder needs <code>OrderID</code>, <code>SAP_ApplicationID</code></td><td>Headers like <code>Authorization</code> would be stored too: delete sensitive headers before the Write</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 Configuration reference: Get, Select, Delete</h3>
+    <table>
+      <thead><tr><th>Step</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Get</td><td><strong>Data Store Name</strong>, <strong>Visibility</strong></td><td>As for Write</td><td>Which store to read</td><td><code>ABC_DS_ORDERS</code>, Global</td><td>Must match the Write exactly</td></tr>
+        <tr><td>Get</td><td><strong>Entry ID</strong></td><td>Text or expression (mandatory)</td><td>Which entry</td><td><code>${header.OrderID}</code></td><td>Header must be in Allowed Header(s) when it comes from HTTP</td></tr>
+        <tr><td>Get</td><td><strong>Delete On Completion</strong></td><td>Checkbox</td><td>Removes the entry when the message completes successfully</td><td>Selected for consume-once</td><td>Not selected: entry stays until expiry or Delete</td></tr>
+        <tr><td>Get</td><td><strong>Throw Exception on Missing Entry</strong></td><td>Checkbox (default selected)</td><td>Selected: unknown ID fails the step. Not selected: processing continues without the entry</td><td>Not selected for "check if exists" logic</td><td>When not selected, test what the body looks like for a missing entry in your release; the dedup pattern in Chapter 5 uses a marker body so it works either way</td></tr>
+        <tr><td>Select</td><td><strong>Data Store Name</strong>, <strong>Visibility</strong></td><td>As for Write</td><td>Which store to read</td><td><code>ABC_DS_ORDERS</code></td><td>Select reads in no business order; sort afterwards if order matters</td></tr>
+        <tr><td>Select</td><td><strong>Number of Polled Messages</strong></td><td>Integer (default 1)</td><td>Maximum entries returned in one Select</td><td><code>50</code></td><td>Leaving 1 is the classic "why do I only get one entry" bug. Large values mean large bodies</td></tr>
+        <tr><td>Select</td><td><strong>Delete On Completion</strong></td><td>Checkbox</td><td>Removes all selected entries after successful completion</td><td>Selected for batch collection</td><td>If one record fails and the message fails, none are deleted, so all are read again next run: design for that</td></tr>
+        <tr><td>Select</td><td>Output format</td><td>Bulk XML: a <code>messages</code> root with one <code>message</code> element per entry, the entry ID in an <code>id</code> attribute and the stored payload inside</td><td>Lets you split the result</td><td>Iterating Splitter on <code>/messages/message</code></td><td>Store XML payloads if you plan to Select them; newer versions may offer more output options, check SAP Help and trace</td></tr>
+        <tr><td>Delete</td><td><strong>Data Store Name</strong>, <strong>Visibility</strong>, <strong>Entry ID</strong></td><td>As above</td><td>Removes one entry</td><td><code>${header.OrderID}</code></td><td>Deleting a missing ID is not the same as Get: test whether it raises an error in your release before relying on it</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>XML · shape of a Select result (verify in your trace)</span></div><pre><code>&lt;messages&gt;
+  &lt;message id="4500000101"&gt;
+    &lt;Order&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;...&lt;/Order&gt;
+  &lt;/message&gt;
+  &lt;message id="4500000102"&gt;
+    &lt;Order&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;...&lt;/Order&gt;
+  &lt;/message&gt;
+&lt;/messages&gt;</code></pre></div>
+
+    <h3>3.4 Configuration reference: Data Store sender adapter</h3>
+    <p>Instead of a Timer plus Select, you can start an iFlow directly from a data store: connect the Sender pool to the Start event and choose <strong>Data Store</strong>. Each entry starts one message; after successful processing the entry is deleted, on failure it stays and is retried. Labels below may differ by release (check SAP Help "Configure the Data Store Sender Adapter").</p>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Processing</td><td><strong>Data Store Name</strong></td><td>Text</td><td>Store to poll</td><td><code>ABC_DS_ORDERS</code></td><td>Writer must use Global visibility (the poller is another iFlow)</td></tr>
+        <tr><td>Processing</td><td><strong>Visibility</strong></td><td>Global (Integration Flow where offered)</td><td>Scope of the store</td><td>Global</td><td>Must match the writer</td></tr>
+        <tr><td>Processing</td><td><strong>Poll Interval</strong></td><td>Seconds</td><td>How often the store is checked when it is empty</td><td><code>10</code></td><td>Lower values add database load for no gain</td></tr>
+        <tr><td>Processing</td><td><strong>Retry Interval</strong></td><td>Minutes</td><td>Wait before retrying a failed entry</td><td><code>1</code></td><td>Combine with exponential backoff for long outages</td></tr>
+        <tr><td>Processing</td><td><strong>Exponential Backoff</strong></td><td>Checkbox</td><td>Doubles the wait after each failed retry</td><td>Selected</td><td>Protects a struggling receiver</td></tr>
+        <tr><td>Processing</td><td><strong>Maximum Retry Interval</strong></td><td>Minutes</td><td>Cap for the backoff</td><td><code>60</code></td><td>Retries continue until the entry expires; there is no "max retries then dead letter" on its own: build it (Chapter 9)</td></tr>
+        <tr><td>Processing</td><td><strong>Lock Timeout</strong> (if shown)</td><td>Minutes</td><td>How long an entry stays locked by a run that crashed</td><td>Default</td><td>Too short a value can cause double processing of slow messages</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">Release differences</span>The Data Store sender adapter, Include Message Headers and some Select options were added in later releases than the original Data Store Operations. On Neo tenants and older Cloud Foundry tenants you may only have Timer + Select. If a field on this page is missing, check the step version (newer versions of a step appear when you add it fresh from the palette) and SAP Help.</div>
+
+    <h3>3.5 Configuration reference: Write Variables</h3>
+    <p>Palette: <span class="path">Persistence → Write Variables</span>. One step can write several variables; each row is one variable.</p>
+    <table>
+      <thead><tr><th>Tab</th><th>Field (column)</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Name</strong> (step)</td><td>Free text</td><td>Step label</td><td><code>Save Watermark</code></td><td></td></tr>
+        <tr><td>Processing</td><td><strong>Name</strong> (variable)</td><td>Text</td><td>Variable name</td><td><code>ABC_NW_LastOrderDate</code></td><td>Global names are tenant-wide: prefix with company and interface</td></tr>
+        <tr><td>Processing</td><td><strong>Type</strong> (source)</td><td>Constant, Expression, Header, Property, XPath (and more in some releases)</td><td>Where the value comes from</td><td>Property</td><td>Same idea as Content Modifier source types</td></tr>
+        <tr><td>Processing</td><td><strong>Data Type</strong></td><td>Java class, needed for XPath</td><td>Type of the XPath result</td><td><code>java.lang.String</code></td><td>Store timestamps as ISO strings; easy to read, compare and pass into a <code>$filter</code></td></tr>
+        <tr><td>Processing</td><td><strong>Value</strong></td><td>Depends on Type</td><td>Literal, expression, header/property name or XPath</td><td><code>NewLastOrderDate</code></td><td>For Type Property, enter the property <em>name</em>, not <code>${property...}</code></td></tr>
+        <tr><td>Processing</td><td><strong>Global Scope</strong></td><td>Checkbox</td><td>Selected: global variable. Not selected: local to this iFlow</td><td>Selected</td><td>Local and global variables with the same name are different variables</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Reading a variable</th><th>How</th></tr></thead>
+      <tbody>
+        <tr><td>Content Modifier</td><td>Exchange Property (or Message Header) row, Source Type <strong>Global Variable</strong> or <strong>Local Variable</strong>, Source Value = variable name, Data Type <code>java.lang.String</code></td></tr>
+        <tr><td>Afterwards</td><td><code>${property.LastOrderDate}</code> in any expression; <code>message.getProperty("LastOrderDate")</code> in Groovy; <code>xsl:param name="LastOrderDate"</code> in XSLT</td></tr>
+        <tr><td>Variable does not exist yet</td><td>The property is empty on the first run (verify in trace). Always code a default (Chapter 4 Part D)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.6 Monitor → Manage Stores</h3>
+    <p><span class="path">Integration Suite → Monitor → Integrations and APIs → Manage Stores</span> has tiles for <strong>Data Stores</strong>, <strong>Variables</strong>, <strong>Message Queues</strong> and <strong>Number Ranges</strong>.</p>
+    <table>
+      <thead><tr><th>Tile</th><th>What you see</th><th>What you can do</th></tr></thead>
+      <tbody>
+        <tr><td>Data Stores</td><td>One row per store: name, visibility, the iFlow for Integration Flow visibility, number of entries, overdue count (column names may differ by release)</td><td>Open a store to list entries (ID, status, message ID, creation time, due/overdue, retain-until); download an entry (payload, and headers if stored); delete entries or the whole store</td></tr>
+        <tr><td>Variables</td><td>Name, visibility (global or the owning iFlow), last update, retention date</td><td>Download the value, delete the variable (this is how you "reset" a delta job)</td></tr>
+        <tr><td>Message Queues</td><td>JMS queues (<a href="27-exception-handling-jms-retry.html">Topic 27</a>)</td><td>Not covered here</td></tr>
+        <tr><td>Number Ranges</td><td>Counter objects (<a href="09-content-modifier.html">Topic 9</a>)</td><td>Create and edit ranges</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.7 Limits and lifetimes (hedged)</h3>
+    <table>
+      <thead><tr><th>Item</th><th>What to plan with</th></tr></thead>
+      <tbody>
+        <tr><td>Entry expiration</td><td>Default 90 days, maximum documented by SAP (180 days at the time of writing)</td></tr>
+        <tr><td>Variable lifetime</td><td>Variables not updated for a long time are removed automatically (SAP documents a retention of about 400 days after the last update at the time of writing). A delta job that runs daily keeps its variable alive</td></tr>
+        <tr><td>Tenant database</td><td>Data stores, variables, MPL data and other persistence share a database with a plan-dependent quota. SAP Help and the tenant's monitoring show current usage and limits; do not plan with a number from a blog</td></tr>
+        <tr><td>Entry size</td><td>Keep entries small (KB to low MB). Large documents belong in an object store or SFTP, with only a reference in the data store</td></tr>
+        <tr><td>Select volume</td><td>One Select creates one body in memory: choose Number of Polled Messages so that N times the average entry size stays modest</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.8 Choosing the right persistence tool</h3>
+    <table>
+      <thead><tr><th>Need</th><th>Best fit</th><th>Why not the others</th></tr></thead>
+      <tbody>
+        <tr><td>Remember one value between runs (timestamp, last ID)</td><td>Write Variables + Content Modifier</td><td>A data store entry works but is heavier to read and maintain</td></tr>
+        <tr><td>Park a payload and find it again by business key</td><td>Data store (Write/Get)</td><td>JMS cannot fetch a specific message by key</td></tr>
+        <tr><td>Decouple sender and receiver at high volume with retries</td><td>JMS queue (<a href="27-exception-handling-jms-retry.html">Topic 27</a>)</td><td>Data store sender works for modest volume; JMS scales with parallel consumers and dead-letter handling</td></tr>
+        <tr><td>Keep a copy of the payload for audit inside the MPL</td><td>Persist step (<a href="25-persist-message-digest.html">Topic 25</a>)</td><td>Data stores are not tied to the MPL</td></tr>
+        <tr><td>Process each business document only once</td><td>Idempotent Process Call (<a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>)</td><td>Hand-made dedup with data stores needs more steps and race handling</td></tr>
+        <tr><td>Unique running numbers</td><td>Number range (<a href="09-content-modifier.html">Topic 9</a>)</td><td>A variable read-increment-write is not safe under parallel messages</td></tr>
+        <tr><td>Long retention, queries on content, reporting</td><td>External database via JDBC (<a href="34-jdbc-hana.html">Topic 34</a>) or object storage</td><td>Data store expiry is limited and has no query capability</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.9 How the steps behave on failure</h3>
+    <table>
+      <thead><tr><th>Situation</th><th>Typical result</th><th>Design consequence</th></tr></thead>
+      <tbody>
+        <tr><td>Write, then a later step fails, no Exception Subprocess</td><td>Message Failed; the Write is normally rolled back with the transaction</td><td>Do not assume the entry exists after a failed run; test in your release</td></tr>
+        <tr><td>Write, then a later step fails, Exception Subprocess ends normally</td><td>Behaviour depends on how the subprocess ends; the run may count as successful and commit</td><td>Decide explicitly in the subprocess whether stored data should survive</td></tr>
+        <tr><td>Get/Select with Delete On Completion, later failure</td><td>Entries not deleted</td><td>Safe re-read next time; make receivers tolerate replays</td></tr>
+        <tr><td>Write Variables, later failure</td><td>Often rolled back, but do not rely on it</td><td>Place Write Variables last</td></tr>
+        <tr><td>Data Store sender, processing fails</td><td>Entry kept, retried after the retry interval</td><td>Poison messages need a counter or manual deletion</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>Four small iFlows, each teaching one part. <strong>Part A</strong> writes orders into a global data store. <strong>Part B</strong> is an admin iFlow that Gets, Selects and Deletes entries on request. <strong>Part C</strong> forwards stored orders automatically with the Data Store sender adapter. <strong>Part D</strong> is a delta sync from Northwind with a global variable as watermark.</p>
+
+    <h3>Lab design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  P["Postman or curl"] -->|"POST /abc/ds/orders"| A["A: OrderBuffer, Write"]
+  A --> DS["ABC_DS_ORDERS, Global"]
+  P -->|"POST /abc/ds/admin"| B["B: OrderAdmin, Get Select Delete"]
+  B --> DS
+  DS -->|"poll"| C["C: OrderForward, Data Store sender"]
+  C --> DONE["ABC_DS_ORDERS_SENT"]
+  P -->|"POST /abc/delta/orders"| D["D: OrderDelta"]
+  D -->|"OData $filter"| NW["Northwind V2"]
+  D --> GV["Global variable ABC_NW_LastOrderDate"]
+</pre>
+      <div class="diagram-caption">Figure 24.3: The four lab iFlows. Part C writes to a second store instead of a real warehouse, so you can see the result without any external system.</div>
+    </div>
+
+    <h3>Input payloads</h3>
+    <div class="code"><div class="code-head"><span>XML · order-101.xml (make order-102.xml and order-103.xml by changing OrderID to 4500000102 and 4500000103)</span></div><pre><code>&lt;Order&gt;
+  &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+  &lt;Customer&gt;500000&lt;/Customer&gt;
+  &lt;Country&gt;IN&lt;/Country&gt;
+  &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+&lt;/Order&gt;</code></pre></div>
+
+    <h3>Part A: write orders to a global data store</h3>
+    <ol class="steps">
+      <li><strong>Create the iFlow</strong> <span class="path">Design → Integrations and APIs → ABC_Order_Integration → Edit → Add → Integration Flow</span>. Name <code>ABC_Partner_to_DS_OrderBuffer</code>. Open it, click <strong>Edit</strong>.</li>
+      <li><strong>HTTPS sender</strong> Connect Sender to Start with <strong>HTTPS</strong>. Address <code>/abc/ds/orders</code>, CSRF Protected cleared.</li>
+      <li><strong>Extract the key</strong> Add a Content Modifier <code>Read OrderID</code>. Exchange Property: Name <code>OrderID</code>, Source Type XPath, Source Value <code>/Order/OrderID</code>, Data Type <code>java.lang.String</code>. Add a Message Header row as well: Name <code>OrderID</code>, Source Type Property, Source Value <code>OrderID</code> (so the header travels with the stored entry).</li>
+      <li><strong>Add Data Store Write</strong> From the palette choose <span class="path">Persistence → Data Store Operations → Write</span> and drop it after the Content Modifier. Name <code>Store Order</code>.</li>
+      <li><strong>Configure Write</strong> Processing tab: <strong>Data Store Name</strong> <code>ABC_DS_ORDERS</code>; <strong>Visibility</strong> Global; <strong>Entry ID</strong> <code>${property.OrderID}</code>; <strong>Retention Threshold for Alerting (in d)</strong> <code>1</code>; <strong>Expiration Period (in d)</strong> <code>30</code>; <strong>Encrypt Stored Message</strong> selected; <strong>Overwrite Existing Message</strong> not selected; <strong>Include Message Headers</strong> selected (if your step version has it).
+        <div class="callout tip"><span class="c-title">What you should see</span>Six filled fields and no red markers. If <strong>Include Message Headers</strong> is missing, your step version is older; delete the step and drop a fresh one from the palette, or continue without it.</div></li>
+      <li><strong>Reply</strong> Add a Content Modifier <code>Build Reply</code>: header <code>Content-Type</code> = <code>application/xml</code>; body (Expression):
+        <div class="code"><div class="code-head"><span>Content Modifier body · Build Reply</span></div><pre><code>&lt;Stored&gt;
+  &lt;Store&gt;ABC_DS_ORDERS&lt;/Store&gt;
+  &lt;EntryID&gt;${property.OrderID}&lt;/EntryID&gt;
+  &lt;MessageID&gt;${header.SAP_MessageProcessingLogID}&lt;/MessageID&gt;
+&lt;/Stored&gt;</code></pre></div></li>
+      <li><strong>Save and deploy</strong> Save, Deploy, wait for Started in Manage Integration Content.</li>
+      <li><strong>Send three orders</strong>
+        <div class="code"><div class="code-head"><span>Bash · store three orders</span></div><pre><code>BUF='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/ds/orders'
+for n in 101 102 103; do
+  curl -s -X POST "$BUF" -H "Authorization: Bearer $TOKEN" \
+    -H "Content-Type: application/xml" --data-binary @order-$n.xml
+  echo
+done</code></pre></div>
+        <div class="code"><div class="code-head"><span>XML · expected reply (one per order)</span></div><pre><code>&lt;Stored&gt;
+  &lt;Store&gt;ABC_DS_ORDERS&lt;/Store&gt;
+  &lt;EntryID&gt;4500000101&lt;/EntryID&gt;
+  &lt;MessageID&gt;AGlXa1b2...&lt;/MessageID&gt;
+&lt;/Stored&gt;</code></pre></div></li>
+      <li><strong>Inspect the store</strong> Open <span class="path">Monitor → Integrations and APIs → Manage Stores → Data Stores</span>. Find <code>ABC_DS_ORDERS</code> (visibility Global) and open it.
+        <div class="callout tip"><span class="c-title">What you should see</span>Three entries with IDs 4500000101 to 4500000103. Select one and download it: the zip or file contains the order XML (and the headers, if you included them).</div></li>
+      <li><strong>Duplicate test</strong> Send <code>order-101.xml</code> again. Because overwrite is not allowed, the Write fails, the MPL is Failed and the caller gets an error. Keep this in mind: it is the basis of the dedup pattern in Chapter 5.</li>
+    </ol>
+
+    <h3>Part B: Get, Select and Delete on demand</h3>
+    <ol class="steps">
+      <li><strong>Create the admin iFlow</strong> Name <code>ABC_CPI_DS_OrderAdmin</code>, HTTPS sender Address <code>/abc/ds/admin</code>, CSRF Protected cleared.</li>
+      <li><strong>Allow the control headers</strong> Click an empty canvas area, open <strong>Runtime Configuration</strong> and set <strong>Allowed Header(s)</strong> to <code>Operation|OrderID</code>.</li>
+      <li><strong>Add a Router</strong> <span class="path">Routing → Router</span> after Start, name <code>Which Operation</code>. Create three routes (draw three connections to three new steps, see below) and one default.</li>
+      <li><strong>Route GET</strong> Condition Expression (Non-XML) <code>${header.Operation} = 'GET'</code>. Target: <span class="path">Data Store Operations → Get</span>, name <code>Get Order</code>: Data Store Name <code>ABC_DS_ORDERS</code>, Visibility Global, Entry ID <code>${header.OrderID}</code>, <strong>Delete On Completion</strong> not selected, <strong>Throw Exception on Missing Entry</strong> selected. Connect Get to an End event.</li>
+      <li><strong>Route SELECT</strong> Condition <code>${header.Operation} = 'SELECT'</code>. Target: <strong>Select</strong>, name <code>Select Orders</code>: Data Store Name <code>ABC_DS_ORDERS</code>, Visibility Global, <strong>Number of Polled Messages</strong> <code>10</code>, <strong>Delete On Completion</strong> not selected. Connect to End.</li>
+      <li><strong>Route DELETE</strong> Condition <code>${header.Operation} = 'DELETE'</code>. Target: <strong>Delete</strong>, name <code>Delete Order</code>: same store and visibility, Entry ID <code>${header.OrderID}</code>. Then a Content Modifier with body <code>&lt;Deleted id="${header.OrderID}"/&gt;</code>, then End.</li>
+      <li><strong>Default route</strong> Mark the fourth route as <strong>Default Route</strong>: Content Modifier with header <code>CamelHttpResponseCode</code> = <code>400</code> and body <code>&lt;Error&gt;Header Operation must be GET, SELECT or DELETE&lt;/Error&gt;</code>, then End.
+        <div class="callout tip"><span class="c-title">What you should see</span>A Router with four outgoing lines, three with conditions, one marked default, each ending in its own End event. All four End events are End Message events, so whatever body is current is returned to the caller.</div></li>
+      <li><strong>Deploy and Get one order</strong>
+        <div class="code"><div class="code-head"><span>Bash · Get</span></div><pre><code>ADMIN='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/ds/admin'
+curl -s -X POST "$ADMIN" -H "Authorization: Bearer $TOKEN" \
+  -H "Operation: GET" -H "OrderID: 4500000102"</code></pre></div>
+        <p>Expected: the stored <code>order-102.xml</code> payload.</p></li>
+      <li><strong>Select</strong>
+        <div class="code"><div class="code-head"><span>Bash · Select</span></div><pre><code>curl -s -X POST "$ADMIN" -H "Authorization: Bearer $TOKEN" -H "Operation: SELECT"</code></pre></div>
+        <p>Expected: a bulk document with three <code>message</code> elements (the shape shown in Chapter 3.3), in no guaranteed order.</p></li>
+      <li><strong>Missing entry</strong> Get <code>OrderID: 4500009999</code>. Expected: an error response and a Failed MPL, because Throw Exception on Missing Entry is selected. The MPL error names the missing entry (wording depends on release).</li>
+      <li><strong>Delete</strong> <code>-H "Operation: DELETE" -H "OrderID: 4500000103"</code>. Expected <code>&lt;Deleted id="4500000103"/&gt;</code>. Refresh the store in Manage Stores: two entries left.</li>
+    </ol>
+
+    <h3>Part C: automatic forwarding with the Data Store sender adapter</h3>
+    <ol class="steps">
+      <li><strong>Create the forwarder</strong> Name <code>ABC_DS_to_WH_OrderForward</code>. Delete the default HTTPS idea: connect the Sender pool to Start and choose adapter type <strong>Data Store</strong>.</li>
+      <li><strong>Configure the adapter</strong> Data Store Name <code>ABC_DS_ORDERS</code>, Visibility Global, Poll Interval <code>10</code> (s), Retry Interval <code>1</code> (min), Exponential Backoff selected, Maximum Retry Interval <code>10</code> (min) for the lab. Field names may differ by release.</li>
+      <li><strong>Simulate a flaky warehouse</strong> Add a Groovy Script <code>Simulate Warehouse</code> with the code below. Orders ending in 9 fail, which lets you watch the retry behaviour.
+        <div class="code"><div class="code-head"><span>Groovy · script/SimulateWarehouse.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    def body = message.getBody(String) ?: ""
+    def m = (body =~ /&lt;OrderID&gt;(\d+)&lt;\/OrderID&gt;/)
+    def id = m.find() ? m.group(1) : "UNKNOWN"
+    message.setProperty("OrderID", id)
+    if (id.endsWith("9")) {
+        // Pretend the warehouse API answered HTTP 503
+        throw new IllegalStateException("Warehouse unavailable for order " + id)
+    }
+    return message
+}</code></pre></div></li>
+      <li><strong>"Deliver" the order</strong> Add a Data Store Write <code>Mark Sent</code>: Data Store Name <code>ABC_DS_ORDERS_SENT</code>, Visibility Global, Entry ID <code>${property.OrderID}</code>, Expiration Period <code>7</code>, Overwrite selected. In a real project this is a Request Reply to the warehouse API.</li>
+      <li><strong>Deploy and watch</strong> Within about one poll interval, two MPLs appear in Monitor Message Processing for this iFlow (orders 101 and 102), status Completed. <code>ABC_DS_ORDERS</code> is now empty; <code>ABC_DS_ORDERS_SENT</code> has two entries.
+        <div class="callout tip"><span class="c-title">What you should see</span>The forwarder consumed the entries: nobody called it, the data store started it. That is the store-and-forward pattern.</div></li>
+      <li><strong>Watch a retry</strong> Copy <code>order-101.xml</code> to <code>order-109.xml</code> with OrderID <code>4500000109</code> and post it to Part A. The forwarder fails it, and keeps retrying with growing intervals: several Failed MPLs for the same order, and the entry stays in <code>ABC_DS_ORDERS</code> (its status in Manage Stores may show the retry or overdue state). Delete the entry in Manage Stores to stop the loop.</li>
+      <li><strong>Undeploy the forwarder</strong> when you finish, so it stops polling your trial tenant (<span class="path">Manage Integration Content → select → Undeploy</span>).</li>
+    </ol>
+
+    <h3>Part D: delta sync from Northwind with a global variable</h3>
+    <p>Goal: every run returns only Northwind orders newer than the last order seen in the previous run. The watermark is the highest <code>OrderDate</code> already processed, stored in global variable <code>ABC_NW_LastOrderDate</code>. Northwind is static (its data ends in May 1998), so the first run returns the last 11 orders and the second run returns none, which is exactly what a correct delta job does when nothing changed.</p>
+    <div class="code"><div class="code-head"><span>Bash · see what Northwind returns before you build anything</span></div><pre><code>curl -s -G "https://services.odata.org/V2/Northwind/Northwind.svc/Orders/\$count" \
+  --data-urlencode "\$filter=OrderDate gt datetime'1998-05-01T00:00:00'"
+# 11
+
+curl -s -G "https://services.odata.org/V2/Northwind/Northwind.svc/Orders/\$count" \
+  --data-urlencode "\$filter=OrderDate gt datetime'1998-05-06T00:00:00'"
+# 0</code></pre></div>
+    <ol class="steps">
+      <li><strong>Create the iFlow</strong> Name <code>ABC_Northwind_to_CPI_OrderDelta</code>, HTTPS sender Address <code>/abc/delta/orders</code> (a Timer start event would be used in production; HTTPS lets you trigger runs during the lab).</li>
+      <li><strong>Read the watermark</strong> Content Modifier <code>Read Watermark</code>, Exchange Property rows: (1) <code>LastOrderDate</code>, Source Type <strong>Global Variable</strong>, Source Value <code>ABC_NW_LastOrderDate</code>, Data Type <code>java.lang.String</code>; (2) <code>InitialLoadDate</code>, Constant, <code>1998-05-01T00:00:00</code>.</li>
+      <li><strong>Default for the first run</strong> Groovy Script <code>Prepare Delta</code>:
+        <div class="code"><div class="code-head"><span>Groovy · script/PrepareDelta.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    // LastOrderDate was filled by a Content Modifier from the global variable ABC_NW_LastOrderDate.
+    // On the very first run the variable does not exist yet, so fall back to an initial load date.
+    def last = message.getProperty("LastOrderDate")?.toString()?.trim()
+    if (!last) {
+        last = message.getProperty("InitialLoadDate")?.toString()?.trim() ?: "1998-05-01T00:00:00"
+        message.setProperty("IsInitialLoad", "true")
+    } else {
+        message.setProperty("IsInitialLoad", "false")
+    }
+    // OData V2 datetime literal accepts yyyy-MM-ddTHH:mm:ss, so cut milliseconds if present
+    if (last.length() &gt; 19) last = last.substring(0, 19)
+    message.setProperty("LastOrderDate", last)
+    return message
+}</code></pre></div></li>
+      <li><strong>Add Request Reply</strong> <span class="path">Call → External Call → Request Reply</span>, name <code>Query Northwind</code>. Add a <strong>Receiver</strong> pool named <code>Northwind</code> and connect Request Reply to it with adapter <strong>OData</strong>, version OData V2.</li>
+      <li><strong>OData connection</strong> Connection tab: <strong>Address</strong> <code>https://services.odata.org/V2/Northwind/Northwind.svc</code>, <strong>Proxy Type</strong> Internet, <strong>Authentication</strong> None.</li>
+      <li><strong>OData processing</strong> Processing tab: <strong>Operation Details</strong> Query (GET), <strong>Resource Path</strong> <code>Orders</code>, <strong>Query Options</strong>:
+        <div class="code"><div class="code-head"><span>OData query options · dynamic delta filter</span></div><pre><code>$select=OrderID,CustomerID,OrderDate&amp;$filter=OrderDate gt datetime'${property.LastOrderDate}'&amp;$orderby=OrderDate</code></pre></div>
+        You can also use the <strong>Select</strong> wizard to model the query and then edit the filter text. (<a href="15-request-reply-enrichers.html">Topic 15</a> explains every OData option.)</li>
+      <li><strong>Compute the new watermark</strong> Groovy Script <code>Compute Watermark</code> after Request Reply:
+        <div class="code"><div class="code-head"><span>Groovy · script/ComputeWatermark.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+// On the Groovy 4 script runtime also add: import groovy.xml.XmlSlurper
+
+def Message processData(Message message) {
+    def body = message.getBody(String)
+    def previous = message.getProperty("LastOrderDate") as String
+    def dates = []
+    if (body?.trim()) {
+        def xml = new XmlSlurper().parseText(body)
+        dates = xml.'**'.findAll { it.name() == 'OrderDate' }*.text().findAll { it }
+    }
+    if (dates.isEmpty()) {
+        // Nothing new: keep the old watermark so the next run asks the same question
+        message.setProperty("NewLastOrderDate", previous)
+        message.setProperty("DeltaCount", "0")
+    } else {
+        // ISO timestamps sort correctly as text, so max() gives the latest one
+        def latest = dates.collect { it.length() &gt;= 19 ? it.substring(0, 19) : it }.max()
+        message.setProperty("NewLastOrderDate", latest)
+        message.setProperty("DeltaCount", String.valueOf(dates.size()))
+    }
+    return message
+}</code></pre></div></li>
+      <li><strong>Save the watermark</strong> <span class="path">Persistence → Write Variables</span>, name <code>Save Watermark</code>. Add a row: Name <code>ABC_NW_LastOrderDate</code>, Type <code>Property</code>, Data Type <code>java.lang.String</code>, Value <code>NewLastOrderDate</code>, <strong>Global Scope</strong> selected.</li>
+      <li><strong>Keep the orders, build a summary reply</strong> The orders are in the body after the OData call; in a real job you would map and send them. For the lab, add a Content Modifier <code>Build Summary</code> with header <code>Content-Type</code> = <code>application/xml</code> and body:
+        <div class="code"><div class="code-head"><span>Content Modifier body · Build Summary</span></div><pre><code>&lt;DeltaRun&gt;
+  &lt;From&gt;${property.LastOrderDate}&lt;/From&gt;
+  &lt;NewWatermark&gt;${property.NewLastOrderDate}&lt;/NewWatermark&gt;
+  &lt;Count&gt;${property.DeltaCount}&lt;/Count&gt;
+  &lt;InitialLoad&gt;${property.IsInitialLoad}&lt;/InitialLoad&gt;
+&lt;/DeltaRun&gt;</code></pre></div></li>
+      <li><strong>Deploy and run once</strong>
+        <div class="code"><div class="code-head"><span>Bash · trigger a delta run</span></div><pre><code>DELTA='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/delta/orders'
+curl -s -X POST "$DELTA" -H "Authorization: Bearer $TOKEN"</code></pre></div>
+        <div class="code"><div class="code-head"><span>XML · expected first run</span></div><pre><code>&lt;DeltaRun&gt;
+  &lt;From&gt;1998-05-01T00:00:00&lt;/From&gt;
+  &lt;NewWatermark&gt;1998-05-06T00:00:00&lt;/NewWatermark&gt;
+  &lt;Count&gt;11&lt;/Count&gt;
+  &lt;InitialLoad&gt;true&lt;/InitialLoad&gt;
+&lt;/DeltaRun&gt;</code></pre></div></li>
+      <li><strong>Check the variable</strong> <span class="path">Monitor → Manage Stores → Variables</span>: <code>ABC_NW_LastOrderDate</code>, global. Download it: value <code>1998-05-06T00:00:00</code>.</li>
+      <li><strong>Run again</strong> Same curl. Expected: <code>From</code> 1998-05-06T00:00:00, <code>Count</code> 0, <code>InitialLoad</code> false, watermark unchanged.
+        <div class="callout tip"><span class="c-title">What you should see</span>Run 1 loads 11 orders (IDs 11067 to 11077), run 2 loads nothing. The trace of the OData step in run 2 shows the filter with the date from the variable.</div></li>
+      <li><strong>Reset and replay</strong> Delete the variable in Manage Stores and run again: it is an initial load once more (Count 11). This is how operations re-run a delta from scratch. To replay from a chosen date instead, change <code>InitialLoadDate</code> or write the variable with a one-off admin iFlow.</li>
+    </ol>
+    <h4>From lab to production: replace HTTPS with a Timer</h4>
+    <p>When the delta works, delete the HTTPS sender channel and replace the Start event with a <strong>Timer</strong> start event (<span class="path">Events → Timer</span>). The reply Content Modifier then has no caller; keep its values as custom header properties on the MPL or remove it.</p>
+    <table>
+      <thead><tr><th>Timer setting</th><th>Lab value</th><th>Production value</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Schedule type</td><td>Run Once (fires right after deployment)</td><td>Schedule to Recur, every 15 minutes</td><td>Run Once fires again on every redeploy: a redeploy is a delta run</td></tr>
+        <tr><td>Time window</td><td>n/a</td><td>Optional, for example only 06:00 to 22:00</td><td>Labels for daily, weekly and advanced (cron) scheduling differ by release</td></tr>
+        <tr><td>Time zone</td><td>n/a</td><td>Set explicitly (for example Asia/Kolkata)</td><td>The watermark itself should still be UTC or the source system's time zone, never the timer's</td></tr>
+        <tr><td>Overlap</td><td>n/a</td><td>Interval longer than the longest run</td><td>Overlapping runs read the same watermark (Chapter 9)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 Expressions used on this page</h3>
+    <table>
+      <thead><tr><th>Expression</th><th>Where</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>${property.OrderID}</code></td><td>Write Entry ID</td><td>Business key as entry ID: Get and Delete can find it again</td></tr>
+        <tr><td><code>${header.OrderID}</code></td><td>Get / Delete Entry ID in the admin iFlow</td><td>ID supplied by the caller (must be an allowed header)</td></tr>
+        <tr><td><code>${header.Operation} = 'GET'</code></td><td>Router condition</td><td>Non-XML condition with a string literal in single quotes</td></tr>
+        <tr><td><code>OrderDate gt datetime'${property.LastOrderDate}'</code></td><td>OData query option</td><td>OData V2 filter on an <code>Edm.DateTime</code> property with a dynamic value</td></tr>
+        <tr><td><code>LastChangeDateTime gt datetimeoffset'2026-12-01T06:00:00Z'</code></td><td>S/4HANA variant</td><td>OData V2 filter on an <code>Edm.DateTimeOffset</code> property</td></tr>
+        <tr><td><code>B-${date:now:yyyyMMdd-HHmmss}</code></td><td>Content Modifier</td><td>Run ID from the current time</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 Script walk-through</h3>
+    <table>
+      <thead><tr><th>Script / line</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td>PrepareDelta: <code>getProperty("LastOrderDate")?.toString()?.trim()</code></td><td>Safe navigation: works whether the variable was empty, null or set</td></tr>
+        <tr><td>PrepareDelta: fallback to <code>InitialLoadDate</code></td><td>Externalise this value (Topic 39) so each tenant can choose its own start date</td></tr>
+        <tr><td>PrepareDelta: <code>substring(0, 19)</code></td><td>The OData V2 <code>datetime'...'</code> literal expects <code>yyyy-MM-ddTHH:mm:ss</code>; milliseconds from earlier runs are cut</td></tr>
+        <tr><td>ComputeWatermark: <code>xml.'**'.findAll { it.name() == 'OrderDate' }</code></td><td>Depth-first search for every OrderDate element, independent of the exact root and entity names the adapter produced</td></tr>
+        <tr><td>ComputeWatermark: <code>.max()</code> on strings</td><td>ISO-8601 timestamps of the same format sort correctly as text</td></tr>
+        <tr><td>ComputeWatermark: empty result keeps <code>previous</code></td><td>Never move the watermark forward when nothing was read, never move it to "now" (you could skip records that arrive late with older timestamps)</td></tr>
+      </tbody>
+    </table>
+    <p>Both scripts were tested locally with Groovy 4 and a mocked Message class: initial run (no variable) gives <code>LastOrderDate=1998-05-01T00:00:00</code> and <code>IsInitialLoad=true</code>; a body with OrderDates 1998-05-05 and 1998-05-06 gives <code>NewLastOrderDate=1998-05-06T00:00:00</code>, <code>DeltaCount=2</code>; an empty body or <code>&lt;Orders/&gt;</code> keeps the previous watermark with <code>DeltaCount=0</code>.</p>
+
+    <h3>Variation 1: S/4HANA delta with LastChangeDateTime</h3>
+    <p>Against S/4HANA (<code>API_SALES_ORDER_SRV</code>, entity set <code>A_SalesOrder</code>), use the change timestamp rather than the order date, so changed orders are picked up too. Two refinements matter in production:</p>
+    <ul>
+      <li><strong>Capture the run start before the call</strong> and use "run start minus a safety overlap" as the next watermark when you cannot derive it from the data. Records committed in S/4HANA while your query runs would otherwise be skipped.</li>
+      <li><strong>Use <code>ge</code> with deduplication, or <code>gt</code> with an overlap.</strong> With <code>gt</code>, a record saved in the same second as the watermark but committed later is lost. With <code>ge</code>, the last record is read twice, so the receiver or a dedup step must tolerate it.</li>
+    </ul>
+    <div class="code"><div class="code-head"><span>OData query options · S/4HANA sales order delta</span></div><pre><code>$select=SalesOrder,SoldToParty,LastChangeDateTime,TotalNetAmount&amp;$filter=LastChangeDateTime ge datetimeoffset'${property.LastChangeDateTime}'&amp;$orderby=LastChangeDateTime</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · same query against the API sandbox or your S/4HANA (needs credentials or API key)</span></div><pre><code>curl -s -G "https://&lt;host&gt;/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder" \
+  -H "Accept: application/json" -H "APIKey: $API_KEY" \
+  --data-urlencode "\$filter=LastChangeDateTime ge datetimeoffset'2026-12-01T06:00:00Z'" \
+  --data-urlencode "\$select=SalesOrder,SoldToParty,LastChangeDateTime" \
+  --data-urlencode "\$top=50"</code></pre></div>
+    <p>For large deltas add paging (<code>$top</code>/<code>$skip</code> or the adapter's paging, Topic 15 and 32) and write the watermark only after the last page succeeded.</p>
+
+    <h3>Variation 2: local vs global variable</h3>
+    <table>
+      <thead><tr><th>Question</th><th>Local (Global Scope not selected)</th><th>Global (selected)</th></tr></thead>
+      <tbody>
+        <tr><td>Who can read it</td><td>Only the iFlow that wrote it</td><td>Every iFlow on the tenant</td></tr>
+        <tr><td>Name collisions</td><td>Only within the iFlow</td><td>Tenant-wide: use <code>ABC_&lt;Interface&gt;_&lt;Meaning&gt;</code></td></tr>
+        <tr><td>Copying the iFlow</td><td>The copy has its own separate variable</td><td>The copy shares (and can corrupt) the same variable</td></tr>
+        <tr><td>Typical use</td><td>Watermark of one delta job</td><td>Value shared by a reader and a writer iFlow, or by a monitoring iFlow</td></tr>
+        <tr><td>Recommendation</td><td>Default choice</td><td>Only when sharing is a requirement</td></tr>
+      </tbody>
+    </table>
+    <p>To switch the lab to a local variable: clear Global Scope in Save Watermark and change the Content Modifier source type to Local Variable. Run it: it is an initial load again, because the local variable is a different variable.</p>
+
+    <h3>Variation 3: deduplicating buffer</h3>
+    <p>Requirement: a distributor sometimes resends the same order. Store each order once, ignore repeats, and tell the caller. Design: Content Modifier saves the body in property <code>OriginalBody</code> and sets the body to the marker <code>NOT_FOUND</code> → Data Store Get (entry ID <code>${property.OrderID}</code>, Throw Exception on Missing Entry <em>not</em> selected) → Groovy CheckDuplicate → Router on <code>${property.IsDuplicate} = 'true'</code> → reply "duplicate" ; otherwise Content Modifier restores body <code>${property.OriginalBody}</code> → Data Store Write → forward.</p>
+    <div class="code"><div class="code-head"><span>Groovy · script/CheckDuplicate.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+def Message processData(Message message) {
+    // Before the Data Store Get, a Content Modifier set the body to the marker NOT_FOUND.
+    // If the Get found an entry, the body now holds the stored payload instead.
+    def body = message.getBody(String)?.trim()
+    def found = body &amp;&amp; body != "NOT_FOUND"
+    message.setProperty("IsDuplicate", found ? "true" : "false")
+    return message
+}</code></pre></div>
+    <p>The marker makes the check independent of what Get does with the body when an entry is missing (empty body or unchanged body; behaviour has differed between versions). Tested: body <code>NOT_FOUND</code> or empty gives <code>IsDuplicate=false</code>; a stored payload gives <code>true</code>. For "exactly once" processing with less code, compare with the <strong>Idempotent Process Call</strong> in <a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>, which keeps its own ID store.</p>
+    <div class="callout warn"><span class="c-title">Race condition</span>Two copies of the same order arriving in the same second can both pass the Get before either Write commits. The Write with <strong>Overwrite Existing Message</strong> not selected is then your safety net: the second Write fails. Handle that failure as "duplicate" in an Exception Subprocess instead of alerting.</div>
+
+    <h3>Variation 4: nightly batch with Timer + Select</h3>
+    <p>Write individual orders all day; at 22:00 a Timer-started iFlow Selects up to 500 entries with Delete On Completion, splits them with an Iterating Splitter on <code>/messages/message</code>, maps them, gathers them into one file and sends it via SFTP (<a href="29-mail-sftp-compression.html">Topic 29</a>). If the SFTP upload fails, the message fails and no entry is deleted: tomorrow's run picks them up again, so the file name must make duplicates detectable (for example include the run ID).</p>
+    <div class="code"><div class="code-head"><span>XPath · inside each split after Select</span></div><pre><code>/message/@id              entry ID (the OrderID)
+/message/Order/OrderID    payload field</code></pre></div>
+
+    <h3>Variation 5: the same patterns in open-source SQL (to understand them)</h3>
+    <p>If you know databases, these PostgreSQL statements show what the CPI steps do conceptually. Run them in a local PostgreSQL to experiment.</p>
+    <div class="code"><div class="code-head"><span>SQL · PostgreSQL equivalents</span></div><pre><code>-- Data store with expiry
+CREATE TABLE ds_orders (
+  entry_id   varchar(100) PRIMARY KEY,         -- Entry ID
+  payload    text NOT NULL,                    -- body
+  created_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL DEFAULT now() + interval '30 days'
+);
+-- Write without overwrite (fails on duplicate key, like the CPI step)
+INSERT INTO ds_orders (entry_id, payload) VALUES ('4500000101', '&lt;Order&gt;...&lt;/Order&gt;');
+-- Write with overwrite
+INSERT INTO ds_orders (entry_id, payload) VALUES ('4500000101', '&lt;Order&gt;v2&lt;/Order&gt;')
+  ON CONFLICT (entry_id) DO UPDATE SET payload = EXCLUDED.payload;
+-- Select 10 and lock them, like the Data Store sender picking entries
+SELECT entry_id, payload FROM ds_orders ORDER BY created_at LIMIT 10 FOR UPDATE SKIP LOCKED;
+-- Variable as a watermark
+CREATE TABLE variables (name varchar(100) PRIMARY KEY, value text, updated_at timestamptz DEFAULT now());
+INSERT INTO variables VALUES ('ABC_NW_LastOrderDate', '1998-05-06T00:00:00')
+  ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value, updated_at = now();</code></pre></div>
+
+    <h3>Variation 6: test the delta scripts locally with a mocked Message class</h3>
+    <p>You can run CPI scripts on your laptop with open-source Groovy by providing a tiny stand-in for the <code>Message</code> class. Folder layout: <code>com/sap/gateway/ip/core/customdev/util/Message.groovy</code>, <code>script/PrepareDelta.groovy</code>, <code>script/ComputeWatermark.groovy</code>, <code>RunDeltaScripts.groovy</code>. Groovy 4 locally needs <code>import groovy.xml.XmlSlurper</code> in ComputeWatermark (the comment in the script tells you where).</p>
+    <div class="code"><div class="code-head"><span>Groovy · com/sap/gateway/ip/core/customdev/util/Message.groovy (local mock only)</span></div><pre><code>package com.sap.gateway.ip.core.customdev.util
+
+// Minimal local stand-in for the CPI Message class (only what our scripts use)
+class Message {
+    private Object body
+    private Map&lt;String, Object&gt; hdrs  = [:]
+    private Map&lt;String, Object&gt; props = [:]
+
+    def getBody(Class type) { type == String ? body?.toString() : body }
+    void setBody(Object b)  { body = b }
+    Map&lt;String, Object&gt; getHeaders()    { hdrs }
+    void setHeader(String k, Object v)  { hdrs[k] = v }
+    Map&lt;String, Object&gt; getProperties() { props }
+    Object getProperty(String k)        { props[k] }
+    void setProperty(String k, Object v) { props[k] = v }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · RunDeltaScripts.groovy (assertions for run 1 and run 2)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+// Load a CPI script file and call its processData(message)
+def runScript(String file, Message msg) {
+    def shell = new GroovyShell(this.class.classLoader)
+    shell.parse(new File(file)).invokeMethod("processData", msg)
+    return msg
+}
+
+// Run 1: variable does not exist yet
+def m1 = new Message()
+runScript("script/PrepareDelta.groovy", m1)
+assert m1.getProperty("LastOrderDate") == "1998-05-01T00:00:00"
+assert m1.getProperty("IsInitialLoad") == "true"
+
+// OData result with two orders
+m1.setBody('''&lt;Orders&gt;
+  &lt;Order&gt;&lt;OrderID&gt;11070&lt;/OrderID&gt;&lt;OrderDate&gt;1998-05-05T00:00:00.000&lt;/OrderDate&gt;&lt;/Order&gt;
+  &lt;Order&gt;&lt;OrderID&gt;11077&lt;/OrderID&gt;&lt;OrderDate&gt;1998-05-06T00:00:00.000&lt;/OrderDate&gt;&lt;/Order&gt;
+&lt;/Orders&gt;''')
+runScript("script/ComputeWatermark.groovy", m1)
+assert m1.getProperty("NewLastOrderDate") == "1998-05-06T00:00:00"
+assert m1.getProperty("DeltaCount") == "2"
+
+// Run 2: variable holds the watermark, OData returns nothing
+def m2 = new Message()
+m2.setProperty("LastOrderDate", "1998-05-06T00:00:00")
+runScript("script/PrepareDelta.groovy", m2)
+m2.setBody("&lt;Orders/&gt;")
+runScript("script/ComputeWatermark.groovy", m2)
+assert m2.getProperty("NewLastOrderDate") == "1998-05-06T00:00:00"
+assert m2.getProperty("DeltaCount") == "0"
+
+println "All delta script tests passed"</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · run from the folder that contains RunDeltaScripts.groovy</span></div><pre><code>groovy -cp . RunDeltaScripts.groovy
+# All delta script tests passed</code></pre></div>
+    <p><code>-cp .</code> lets Groovy find the mock class from its package folder. If an assertion fails, Groovy prints the expression and the actual values, which is far faster than deploying and tracing.</p>
+
+    <h3>Variation 7: correlating an asynchronous response</h3>
+    <p>ABC sends a stock reservation request to the warehouse; the answer arrives minutes later on a different endpoint with the same <code>ReservationID</code>. The request iFlow writes the context; the response iFlow gets it back.</p>
+    <table>
+      <thead><tr><th>iFlow</th><th>Step</th><th>Settings</th></tr></thead>
+      <tbody>
+        <tr><td>Request</td><td>Content Modifier</td><td>Property <code>ReservationID</code> = <code>RES-${property.OrderID}</code>; header with the same value for the warehouse</td></tr>
+        <tr><td>Request</td><td>Data Store Write</td><td>Store <code>ABC_DS_RESERVATIONS</code>, Global, Entry ID <code>${property.ReservationID}</code>, Expiration 2 days, Retention Threshold 1 day, no overwrite</td></tr>
+        <tr><td>Request</td><td>Send (async) to warehouse</td><td>The original order is in the store; the warehouse only gets the reservation</td></tr>
+        <tr><td>Response</td><td>Content Modifier</td><td>Property <code>ReservationID</code> from the response XPath <code>/ReservationResult/ReservationID</code>; property <code>ResponseBody</code> = <code>${in.body}</code></td></tr>
+        <tr><td>Response</td><td>Data Store Get</td><td>Same store and visibility, Entry ID <code>${property.ReservationID}</code>, Delete On Completion selected, Throw Exception on Missing Entry selected (an unknown reservation is a real error)</td></tr>
+        <tr><td>Response</td><td>Content Modifier</td><td>Body <code>&lt;Reservation&gt;${in.body}${property.ResponseBody}&lt;/Reservation&gt;</code>, then mapping and update to S/4HANA</td></tr>
+      </tbody>
+    </table>
+    <p>Entries that never get a response become overdue after one day and expire after two: a watchdog Select (no delete) lists them for follow-up with the warehouse.</p>
+
+    <h3>Variation 8: Select, split and process each entry</h3>
+    <p>Extend the admin iFlow with a <code>FORWARD_ALL</code> operation that reads up to 10 entries and processes each one separately. This is the Timer + Select pattern that pre-dates the Data Store sender adapter and is still common on older tenants.</p>
+    <ol class="steps">
+      <li><strong>New route</strong> Router condition <code>${header.Operation} = 'FORWARD_ALL'</code>.</li>
+      <li><strong>Select</strong> Store <code>ABC_DS_ORDERS</code>, Global, Number of Polled Messages <code>10</code>, Delete On Completion <em>selected</em>.</li>
+      <li><strong>Iterating Splitter</strong> XPath Expression <code>/messages/message</code>, Streaming selected, Stop On Exception selected (one failure keeps all entries for the next run).</li>
+      <li><strong>Content Modifier</strong> Property <code>EntryID</code>, XPath <code>/message/@id</code>, Data Type <code>java.lang.String</code>.</li>
+      <li><strong>Filter</strong> (<a href="11-router-filter.html">Topic 11</a>) with XPath <code>/message/Order</code> and value type Node, so the body becomes the original order again.</li>
+      <li><strong>Data Store Write</strong> into <code>ABC_DS_ORDERS_SENT</code> with Entry ID <code>${property.EntryID}</code>, overwrite selected (stand-in for the real receiver).</li>
+      <li><strong>Gather</strong> Combine at XPath <code>//Order</code> into <code>/Forwarded</code>, so the caller sees what was forwarded.</li>
+    </ol>
+    <table>
+      <thead><tr><th>Test</th><th>Expected</th></tr></thead>
+      <tbody>
+        <tr><td>3 entries in ABC_DS_ORDERS, call FORWARD_ALL</td><td><code>Forwarded</code> with 3 orders; ABC_DS_ORDERS empty; ABC_DS_ORDERS_SENT has 3 entries</td></tr>
+        <tr><td>12 entries</td><td>First call forwards 10, second call forwards 2</td></tr>
+        <tr><td>Receiver step fails for one entry</td><td>Message Failed, no entry deleted, all 10 retried next call (receiver must tolerate the repeats)</td></tr>
+        <tr><td>Store empty</td><td>Empty bulk body: check what your release returns and guard the splitter with a Router if needed</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Data Store sender vs Timer + Select</span>The sender adapter processes entries one by one with automatic retry per entry, so one poison entry does not block the others. Timer + Select is all-or-nothing per batch but lets you build one combined output (a nightly file). Choose by the output you need.</div>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <ul>
+      <li>Distributors post orders 24/7. The warehouse partner's REST API (same partner as the SFTP server <code>sftp.abc-warehouse.example.com</code>) is offline 01:00 to 03:00 daily and occasionally for hours.</li>
+      <li>Distributors must get an immediate acknowledgement, regardless of the warehouse.</li>
+      <li>No order may be lost or sent twice to the warehouse.</li>
+      <li>Support must see waiting orders and be alerted when an order has waited more than 4 hours.</li>
+      <li>A reporting job loads changed S/4HANA sales orders every 15 minutes into the analytics platform (delta only).</li>
+    </ul>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant D as Distributor
+  participant B as Buffer iFlow
+  participant S as Data Store ABC_DS_ORDERS
+  participant F as Forwarder iFlow
+  participant W as Warehouse API
+  D->>B: POST order 4500000104
+  B->>S: Write, entry ID 4500000104, no overwrite
+  B-->>D: 202 Accepted with MessageID
+  F->>S: Poll, lock entry
+  F->>W: POST order
+  W-->>F: 503 during backup window
+  F->>S: Entry kept, retry with backoff
+  F->>W: POST order after 03:00
+  W-->>F: 201 Created
+  F->>S: Entry deleted on success
+</pre>
+      <div class="diagram-caption">Figure 24.4: Store-and-forward with the Data Store sender adapter. The distributor never waits for the warehouse.</div>
+    </div>
+
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Data store vs JMS queue</td><td>Data store for this volume (hundreds per day); JMS for high volume (<a href="27-exception-handling-jms-retry.html">Topic 27</a>)</td><td>Data store entries are visible and downloadable by business key in Manage Stores, which support asked for</td></tr>
+        <tr><td>Entry ID</td><td>OrderID</td><td>Support searches by order number; no-overwrite gives duplicate protection</td></tr>
+        <tr><td>Visibility</td><td>Global</td><td>Buffer and forwarder are separate iFlows</td></tr>
+        <tr><td>Retention Threshold for Alerting</td><td>1 day (smallest unit); a monitoring iFlow checks for entries older than 4 hours</td><td>The threshold is in days, the requirement is in hours</td></tr>
+        <tr><td>Expiration</td><td>30 days</td><td>Long enough for any outage, short enough to keep the database small</td></tr>
+        <tr><td>Retry</td><td>Retry interval 1 min, exponential backoff, maximum 30 min</td><td>Fast recovery after the backup window, gentle on a struggling API</td></tr>
+        <tr><td>Headers</td><td>Include message headers, but delete <code>Authorization</code> and other transport headers before the Write</td><td>Forwarder needs the distributor ID; secrets must not be persisted</td></tr>
+        <tr><td>Delta job watermark</td><td>Local variable <code>LastChangeDateTime</code>, <code>ge</code> filter, receiver upserts by SalesOrder</td><td>Only one iFlow uses it; <code>ge</code> plus idempotent receiver means no gaps</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build summary</h3>
+    <ol class="steps">
+      <li><strong>Buffer</strong> Part A plus: Content Modifier deletes <code>Authorization</code>, sets <code>DistributorID</code>; reply with <code>CamelHttpResponseCode</code> 202.</li>
+      <li><strong>Duplicate handling</strong> Exception Subprocess in the buffer: if the Write fails because the entry exists, reply 200 "already received" instead of an error (check the exception text in trace to build the condition).</li>
+      <li><strong>Forwarder</strong> Part C with a real Request Reply (HTTP receiver, OAuth credential) instead of the simulation.</li>
+      <li><strong>Watchdog</strong> Timer every 30 minutes: Select (Number of Polled Messages 100, no delete) on <code>ABC_DS_ORDERS</code>, Groovy compares each entry's order timestamp with now, mail to <code>integration-support@abc-manufacturing.example.com</code> via <code>ABC_GMAIL_SMTP</code> if any waits more than 4 hours. (Or use the OData API for data stores described in <a href="25-persist-message-digest.html">Topic 25</a>.)</li>
+      <li><strong>Delta job</strong> Part D pattern with the S/4HANA variation, Timer every 15 minutes, through Cloud Connector location <code>ABC_PUNE</code>.</li>
+    </ol>
+
+    <h3>Test data in, result out</h3>
+    <table>
+      <thead><tr><th>Input</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td>Order 4500000104 at 01:30 (warehouse down)</td><td>202 to distributor; entry waits; delivered shortly after 03:00; entry gone</td></tr>
+        <tr><td>Same order posted twice</td><td>Second call 200 "already received"; one delivery to the warehouse</td></tr>
+        <tr><td>Warehouse down 6 hours</td><td>Watchdog mail after 4 hours listing waiting orders; all delivered after recovery</td></tr>
+        <tr><td>Delta run with 3 changed sales orders</td><td>3 records to analytics; watermark moves to the highest LastChangeDateTime</td></tr>
+        <tr><td>Delta run with S/4HANA unreachable</td><td>MPL Failed; watermark unchanged; next run fetches the same window</td></tr>
+      </tbody>
+    </table>
+
+    <h3>How it is monitored in production</h3>
+    <ul>
+      <li><strong>Manage Stores → Data Stores → ABC_DS_ORDERS</strong>: should be empty or nearly empty outside the backup window. Overdue entries = investigate.</li>
+      <li><strong>Monitor Message Processing</strong> for the forwarder: repeated Failed MPLs for one order show retries; the error text says why.</li>
+      <li><strong>Manage Stores → Variables</strong>: the delta watermark's "updated" time shows the last successful run. If it has not moved for an hour, the job is failing or not scheduled.</li>
+      <li><strong>Runbook</strong>: to re-run a delta from a date, write the variable via a small admin iFlow (never edit by hand in production without a ticket); to drop a poisoned order, download it from the data store first, then delete it.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>How to test</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Method</td><td>POST for all lab endpoints</td></tr>
+        <tr><td>URL pattern</td><td><code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/ds/orders</code>, <code>/http/abc/ds/admin</code>, <code>/http/abc/delta/orders</code></td></tr>
+        <tr><td>Headers</td><td><code>Authorization: Bearer &lt;token&gt;</code>; <code>Content-Type: application/xml</code> for Part A; <code>Operation</code> and <code>OrderID</code> for Part B</td></tr>
+        <tr><td>Auth</td><td>OAuth2 client credentials (Topic 7)</td></tr>
+        <tr><td>Body</td><td>Order XML for Part A; empty for Parts B and D</td></tr>
+        <tr><td>Postman/Bruno</td><td>One collection with four requests; a collection variable <code>orderId</code> used in the header so Get and Delete are one click</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · end-to-end smoke test (Parts A and B)</span></div><pre><code>for n in 101 102; do
+  curl -s -o /dev/null -w "write $n: %{http_code}\n" -X POST "$BUF" \
+    -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" --data-binary @order-$n.xml
+done
+curl -s -o /dev/null -w "duplicate 101: %{http_code}\n" -X POST "$BUF" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/xml" --data-binary @order-101.xml
+curl -s -X POST "$ADMIN" -H "Authorization: Bearer $TOKEN" -H "Operation: SELECT"; echo
+curl -s -o /dev/null -w "get missing: %{http_code}\n" -X POST "$ADMIN" \
+  -H "Authorization: Bearer $TOKEN" -H "Operation: GET" -H "OrderID: 4500009999"
+curl -s -o /dev/null -w "bad op: %{http_code}\n" -X POST "$ADMIN" \
+  -H "Authorization: Bearer $TOKEN" -H "Operation: PURGE"</code></pre></div>
+
+    <h3>What to check in Monitor</h3>
+    <ul>
+      <li><strong>MPL step list</strong>: Write, Get, Select and Delete appear as steps; with Trace you see the body before and after Get/Select.</li>
+      <li><strong>Manage Stores → Data Stores</strong>: entry count changes after each operation; Delete On Completion entries disappear only after a successful run.</li>
+      <li><strong>Manage Stores → Variables</strong>: the watermark value and its last-update time after each delta run.</li>
+      <li><strong>Data Store sender</strong>: MPLs appear without any caller; their sender is the data store. Failed MPLs repeat for the same entry during retries.</li>
+    </ul>
+
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>T1 Write</td><td>order-101.xml to Part A</td><td>200, <code>&lt;EntryID&gt;4500000101&lt;/EntryID&gt;</code></td><td>Entry visible in Manage Stores</td></tr>
+        <tr><td>T2 Duplicate write</td><td>order-101.xml again</td><td>Error response, MPL Failed</td><td>Still one entry; MPL error mentions the existing entry</td></tr>
+        <tr><td>T3 Get</td><td>Operation GET, OrderID 4500000102</td><td>Stored payload</td><td>Response equals order-102.xml</td></tr>
+        <tr><td>T4 Get missing</td><td>OrderID 4500009999</td><td>Error, MPL Failed</td><td>Throw Exception on Missing Entry is selected</td></tr>
+        <tr><td>T5 Select</td><td>Operation SELECT</td><td><code>messages</code> document with all current entries (max 10)</td><td>Count the <code>message</code> elements</td></tr>
+        <tr><td>T6 Delete</td><td>Operation DELETE, OrderID 4500000103</td><td><code>&lt;Deleted id="4500000103"/&gt;</code></td><td>Entry gone in Manage Stores</td></tr>
+        <tr><td>T7 Unknown operation</td><td>Operation PURGE</td><td>400 with error text</td><td>Default route in trace</td></tr>
+        <tr><td>T8 Forwarding</td><td>Deploy Part C</td><td>Entries move from ABC_DS_ORDERS to ABC_DS_ORDERS_SENT</td><td>Both stores in Manage Stores; Completed MPLs</td></tr>
+        <tr><td>T9 Retry</td><td>Order 4500000109</td><td>Repeated Failed MPLs, entry stays</td><td>Monitor; delete entry to stop</td></tr>
+        <tr><td>T10 Delta initial</td><td>Part D, no variable</td><td>Count 11, InitialLoad true</td><td>Variable created with 1998-05-06T00:00:00</td></tr>
+        <tr><td>T11 Delta repeat</td><td>Part D again</td><td>Count 0, watermark unchanged</td><td>Trace shows filter with 1998-05-06T00:00:00</td></tr>
+        <tr><td>T12 Delta failure</td><td>Change the OData address to a wrong path, run</td><td>MPL Failed, variable unchanged</td><td>Write Variables never executed; restore the address</td></tr>
+      </tbody>
+    </table>
+    <h3>What to look at in trace</h3>
+    <table>
+      <thead><tr><th>Step</th><th>Check in trace</th><th>Good sign</th></tr></thead>
+      <tbody>
+        <tr><td>Read Watermark (CM)</td><td>Properties tab</td><td><code>LastOrderDate</code> empty on run 1, filled on run 2</td></tr>
+        <tr><td>Prepare Delta (Groovy)</td><td>Properties tab</td><td><code>IsInitialLoad</code> true or false as expected</td></tr>
+        <tr><td>Query Northwind (Request Reply)</td><td>Body after the step</td><td>Body holds Order elements; on run 2 it holds none</td></tr>
+        <tr><td>Compute Watermark</td><td>Properties tab</td><td><code>NewLastOrderDate</code> equals the highest OrderDate in the body</td></tr>
+        <tr><td>Get / Select</td><td>Body before and after</td><td>Body replaced by the stored payload or the bulk document</td></tr>
+        <tr><td>Write</td><td>Headers before the step</td><td>No <code>Authorization</code> header when Include Message Headers is on</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h3>Problem 1: Get finds nothing although the entry is visible in Manage Stores</h3>
+    <table><thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Missing entry error on Get; entry clearly exists</td><td>MPL error; Manage Stores</td><td>Visibility differs (Write Global, Get Integration Flow, or the reverse), store name differs in case or spelling, or the entry ID has extra spaces</td><td>Compare store name, visibility and ID character by character; Manage Stores shows the visibility and the owning iFlow</td><td>Externalise the store name and use one naming convention</td></tr></tbody></table>
+
+    <h3>Problem 2: Select returns only one entry</h3>
+    <table><thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Bulk body has one <code>message</code> element</td><td>Trace</td><td>Number of Polled Messages left at the default 1</td><td>Set it to the batch size you want</td><td>Review checklist item for every Select</td></tr></tbody></table>
+
+    <h3>Problem 3: the same entries are processed again every night</h3>
+    <table><thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Duplicate files at the receiver; entries never disappear</td><td>Receiver; Manage Stores</td><td>Delete On Completion not selected, or the message fails at the end (for example the final SFTP step), so the delete is never committed</td><td>Select Delete On Completion; fix the failing step; make the receiver tolerate a replay</td><td>Test the failure path: entries must remain only when the run failed</td></tr></tbody></table>
+
+    <h3>Problem 4: the delta job loads everything again</h3>
+    <table><thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Every run is an initial load</td><td>Reply/trace: InitialLoad true</td><td>Read and write scopes differ (reading Global Variable, writing local), names differ, or the variable expired after long inactivity</td><td>Align scope and name; check Manage Stores → Variables after a run</td><td>One constant for the variable name in both places; monitor the variable's update time</td></tr></tbody></table>
+
+    <h3>Problem 5: delta job silently skips records</h3>
+    <table><thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Business finds orders missing in the target, no errors anywhere</td><td>Reconciliation reports</td><td>Watermark set to "now" instead of the data, <code>gt</code> with same-second records, time zone mismatch between watermark and source field, or watermark written before the send succeeded</td><td>Derive the watermark from data (or run start minus overlap), use <code>ge</code> plus idempotent receiver, normalise to UTC, write the variable last</td><td>Weekly reconciliation count source vs target</td></tr></tbody></table>
+
+    <h3>Problem 6: a poisoned entry is retried forever</h3>
+    <table><thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Hundreds of Failed MPLs for one order</td><td>Monitor</td><td>The Data Store sender retries until expiry; the payload itself is invalid, so it never succeeds</td><td>Download the entry, delete it, fix and resend</td><td>Validate before the Write (<a href="23-xml-validator.html">Topic 23</a>); in the forwarder, count attempts (for example in a header stored with the entry) and move entries to a "dead" store after N tries</td></tr></tbody></table>
+
+    <h3>Problem 7: Write fails for a re-sent order</h3>
+    <table><thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td>Error on Write for an entry ID that already exists</td><td>MPL error</td><td>Overwrite Existing Message not selected (intended for dedup, or a mistake)</td><td>Decide: duplicate = reply "already received" (Exception Subprocess), or update = select overwrite</td><td>Document the intended semantics in the step name ("Store Order once")</td></tr></tbody></table>
+
+    <h3>Problem 8: headers missing after Get or in the Data Store sender flow</h3>
+    <table><thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+    <tbody><tr><td><code>${header.OrderID}</code> is empty in the reading iFlow</td><td>Trace of the reading iFlow</td><td>Include Message Headers was not selected on Write (or the step version does not offer it); headers are not stored by default</td><td>Select Include Message Headers, or put the needed values into the payload, or extract them again with XPath after Get</td><td>Do not depend on headers for data you must keep; the payload is the contract</td></tr></tbody></table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  S["Persistence problem"] --> Q1{"Data store or variable?"}
+  Q1 -->|"data store"| Q2{"Entry visible in Manage Stores?"}
+  Q2 -->|"no"| W["Check that Write ran and the run did not fail"]
+  Q2 -->|"yes"| Q3{"Same name and visibility in reader?"}
+  Q3 -->|"no"| F1["Align name, visibility and entry ID"]
+  Q3 -->|"yes"| Q4{"Processed repeatedly?"}
+  Q4 -->|"yes"| F2["Delete On Completion and failure at the last step"]
+  Q4 -->|"no"| F3["Check Number of Polled Messages and sender adapter retry"]
+  Q1 -->|"variable"| Q5{"Value updated after the run?"}
+  Q5 -->|"no"| F4["Run failed before Write Variables, or scope differs"]
+  Q5 -->|"yes"| F5["Check filter logic: gt vs ge, time zone, watermark source"]
+</pre>
+      <div class="diagram-caption">Figure 24.5: Troubleshooting decision tree for data stores and variables.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>Data stores are not a database.</strong> No queries by content, no indexes on fields, no joins. Access is by store and ID (Get/Delete) or "give me N" (Select). If you need queries, use a real database via JDBC (<a href="34-jdbc-hana.html">Topic 34</a>).</li>
+      <li><strong>Data stores are not an archive.</strong> Expiration has a maximum. Legal retention belongs in an archive or object store.</li>
+      <li><strong>Data store vs JMS.</strong> JMS queues (Topic 27) are built for high-throughput asynchronous decoupling with retries and parallel consumers; data stores are better for "find by business key", inspection and small volumes. Many mature landscapes use JMS for the flow and data stores for parking and lookups.</li>
+      <li><strong>Write the watermark last.</strong> The Write Variables step must be after every step that can fail. If a later step fails after the variable was written, you have skipped data permanently. Because persistence is transactional with the message in many cases, the variable write may be rolled back on failure, but do not design on that alone: order the steps correctly.</li>
+      <li><strong>Concurrency.</strong> Two runs of a delta job overlapping (manual trigger plus Timer, or a slow run) read the same watermark and both load the same window. Make the receiver idempotent or prevent overlap (schedule spacing, a lock entry in a data store).</li>
+      <li><strong>Transport and tenants.</strong> Variables and data store entries are runtime data: they are <em>not</em> transported with the package. A delta job deployed to production starts as an initial load. Plan the initial watermark (externalised parameter) per tenant.</li>
+      <li><strong>Copying iFlows.</strong> A copied iFlow with a global variable or global store shares state with the original. Rename both before testing a copy.</li>
+      <li><strong>Sensitive data.</strong> Keep Encrypt Stored Message selected; delete credentials and tokens from headers before Include Message Headers; remember that anyone with Manage Stores access can download entries.</li>
+      <li><strong>Naming.</strong> <code>ABC_DS_&lt;OBJECT&gt;_&lt;PURPOSE&gt;</code> for stores, <code>ABC_&lt;Source&gt;_&lt;Object&gt;_LastRun</code> for variables. Operations must recognise the owner from the name.</li>
+    </ul>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Use business keys as entry IDs</td><td>Let CPI generate IDs for data you need to find again</td></tr>
+        <tr><td>Use local variables unless sharing is required</td><td>Make every variable global "just in case"</td></tr>
+        <tr><td>Derive the watermark from the data, write it last</td><td>Set the watermark to "now" at the start of the run</td></tr>
+        <tr><td>Set Number of Polled Messages consciously</td><td>Leave the default 1 or select thousands of large entries at once</td></tr>
+        <tr><td>Keep entries small, store references for large files</td><td>Park 50 MB payloads in a data store</td></tr>
+        <tr><td>Monitor overdue entries and variable update times</td><td>Discover a stuck buffer from an angry customer</td></tr>
+        <tr><td>Delete sensitive headers before writing</td><td>Persist Authorization headers with Include Message Headers</td></tr>
+        <tr><td>Document reset and replay procedures</td><td>Edit variables by hand in production without a ticket</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story: the watermark that ran ahead</span>A delta job set its last-run variable to the current time at the <em>start</em> of each run. One night the target system was down: the run failed after the variable was already written (the step was placed before the send and the run's failure did not undo it in that design). The next run started from the new time and three hours of changed orders never reached the data warehouse. Found two weeks later by finance. Fix: watermark from the data, Write Variables as the last step, weekly reconciliation.</div>
+    <div class="callout warn"><span class="c-title">War story: Select default of one</span>A nightly batch collected orders with Select and sent them as one file. Volumes grew; the file always contained exactly one order, and the store kept growing. Number of Polled Messages had been left at 1, and the tests had only ever used one order. Fix: explicit value, a test with 25 entries, and a monitor on the store's entry count.</div>
+    <div class="callout warn"><span class="c-title">War story: the copied iFlow</span>A developer copied a production-like delta iFlow in the QA tenant "to test something" and ran it. Both iFlows used the same global variable; the copy moved the watermark, and the original skipped a day of data in QA, invalidating a week of user acceptance testing. Fix: local variables by default, and a review rule that global names must contain the owning interface.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. Name the four Data Store Operations and what each does.</summary><div class="answer"><p>Write stores the body (optionally headers) under an entry ID; Get reads one entry by ID into the body; Select reads up to N entries into one bulk body; Delete removes one entry by ID.</p></div></details>
+    <details class="qa"><summary>Q2. Difference between Global and Integration Flow visibility?</summary><div class="answer"><p>Global stores can be used by any iFlow on the tenant; Integration Flow stores are private to the iFlow that writes them. Reader and writer must use the same name and visibility.</p></div></details>
+    <details class="qa"><summary>Q3. How do you read a variable in an iFlow?</summary><div class="answer"><p>With a Content Modifier row, Source Type Local Variable or Global Variable, into a header or property; then <code>${property.Name}</code>. Write it with the Write Variables step.</p></div></details>
+    <details class="qa"><summary>Q4. What does Delete On Completion do?</summary><div class="answer"><p>On Get or Select, removes the read entries once the message has been processed successfully. If the message fails, the entries remain.</p></div></details>
+    <details class="qa"><summary>Q5. Where do you see data store entries and variables?</summary><div class="answer"><p>Monitor → Integrations and APIs → Manage Stores → Data Stores / Variables: list, download, delete.</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. Load only S/4HANA sales orders changed since the last run. Design?</summary><div class="answer"><p>Timer → Content Modifier reads the watermark variable into a property (default for first run) → OData Request Reply with <code>$filter=LastChangeDateTime ge datetimeoffset'${property.X}'</code> and paging → process and send → compute the new watermark from the data → Write Variables last. Receiver upserts by key so the overlap is harmless.</p></div></details>
+    <details class="qa"><summary>Q7. The receiver is down for hours each night. Senders need immediate acknowledgement. Design?</summary><div class="answer"><p>Store-and-forward: buffer iFlow writes each message to a global data store (business key as ID, no overwrite) and replies 202; a forwarder with the Data Store sender adapter delivers with retry and exponential backoff; entries are deleted only on success. JMS is the alternative for high volume.</p></div></details>
+    <details class="qa"><summary>Q8. Prevent duplicate orders from a partner who resends. Options?</summary><div class="answer"><p>Data store keyed by OrderID: Get without exception on missing (marker body) → if found reply "duplicate"; else Write without overwrite (which also catches races). Or the Idempotent Process Call (Topic 26). Or rely on an idempotent receiver.</p></div></details>
+    <details class="qa"><summary>Q9. You need to correlate an async response with the original request. How?</summary><div class="answer"><p>On send, Write the request (or the needed context) with the correlation ID as entry ID. When the response arrives in another iFlow, Get by the same ID with Delete On Completion, merge, and continue. Set a sensible expiration for responses that never arrive, plus an overdue monitor.</p></div></details>
+    <details class="qa"><summary>Q10. Operations wants to re-run last week's delta. What do you tell them?</summary><div class="answer"><p>Set the watermark variable to the desired start (via an admin iFlow or by deleting the variable and using an externalised initial date), confirm the receiver tolerates replays, run, and verify the watermark afterwards. Document it in the runbook.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. Get fails with missing entry but the entry exists. Why?</summary><div class="answer"><p>Visibility or name mismatch, or a different entry ID (whitespace, case, a header not allowed so the ID is empty). Compare all three exactly.</p></div></details>
+    <details class="qa"><summary>Q12. The nightly Select batch sends the same orders every night. Why?</summary><div class="answer"><p>Delete On Completion not selected, or the run fails at the end so the deletion is rolled back. Check the MPL status of the nightly run and the step settings.</p></div></details>
+    <details class="qa"><summary>Q13. The delta job's variable vanished after a long freeze period. Why?</summary><div class="answer"><p>Variables that are not updated are removed after the retention period SAP documents. A job that does not run for that long loses its watermark. Store the initial date as an externalised parameter and monitor the variable.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. Data store, JMS queue or external database: how do you choose?</summary><div class="answer"><p>Data store: small volumes, lookup by business key, inspection in Manage Stores, short retention. JMS: high-volume async decoupling, retries, parallel consumers, dead-letter handling. External database: long retention, queries on content, reporting, very large volumes. Consider tenant database quota and operations skills.</p></div></details>
+    <details class="qa"><summary>Q15. How do you make a delta interface safe against gaps and duplicates?</summary><div class="answer"><p>Watermark from data, written last; <code>ge</code> or an overlap window; UTC normalisation; idempotent receiver (upsert by key); no overlapping runs; reconciliation counts; documented reset procedure; initial watermark per tenant because runtime data is not transported.</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw ABC's order buffer with a watchdog and a replay tool.</summary><div class="answer"><p>Buffer iFlow (HTTPS, validate, strip sensitive headers, Write to ABC_DS_ORDERS Global with OrderID, reply 202, Exception Subprocess for duplicates) → forwarder (Data Store sender, Request Reply to warehouse with OAuth, retry with backoff, attempt counter moving poison entries to ABC_DS_ORDERS_DEAD) → watchdog (Timer, Select without delete, mail if older than 4 hours) → replay admin iFlow (Get from DEAD by ID, Write back to ABC_DS_ORDERS after fix). Monitoring: Manage Stores entry counts, Failed MPLs, alert on DEAD store not empty.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">W-G-S-D + V</div>
+      <p><strong>Memory trick:</strong> "<strong>W</strong>e <strong>G</strong>et <strong>S</strong>tuff <strong>D</strong>one, <strong>V</strong>ery reliably": Write, Get, Select, Delete for data stores, Variables for single values.</p>
+      <p><strong>One-line trick:</strong> "Data store = luggage locker with a token and a deadline; variable = whiteboard with one number."</p>
+      <p><strong>Real-life analogy:</strong> left-luggage office (entry ID token, collect within N days, anyone with the token at that office can collect) and the gate whiteboard ("last truck at 14:05", overwritten each shift).</p>
+      <div class="flow-line"><span>Read watermark</span><i>→</i><span>Default if empty</span><i>→</i><span>Query delta</span><i>→</i><span>Process</span><i>→</i><span>Write watermark last</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Artifact / setting</th><th>Remember</th></tr></thead>
+      <tbody>
+        <tr><td>Write</td><td>Name, Visibility, Entry ID, Retention Threshold for Alerting, Expiration Period, Encrypt, Overwrite, Include Message Headers</td></tr>
+        <tr><td>Get</td><td>Entry ID mandatory, Delete On Completion, Throw Exception on Missing Entry</td></tr>
+        <tr><td>Select</td><td>Number of Polled Messages (default 1), Delete On Completion, bulk <code>messages/message</code></td></tr>
+        <tr><td>Delete</td><td>Store, visibility, entry ID</td></tr>
+        <tr><td>Data Store sender</td><td>Poll, retry, backoff; deletes on success; retries until expiry</td></tr>
+        <tr><td>Write Variables</td><td>Name, Type, Value, Global Scope</td></tr>
+        <tr><td>Read variable</td><td>Content Modifier Local/Global Variable → <code>${property.X}</code></td></tr>
+        <tr><td>Manage Stores</td><td>Data Stores, Variables, Message Queues, Number Ranges</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Data Stores &amp; Variables: 3-minute revision</span><span>Topic 24</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Tenant-side persistence: data stores hold payload entries by ID with expiry; variables hold single values, local or global</td></tr>
+          <tr><td>Why it exists</td><td>Exchanges are stateless; delta loads, buffering, dedup and correlation need memory between messages</td></tr>
+          <tr><td>Key settings</td><td>Store name + visibility + entry ID; expiration; overwrite; Delete On Completion; Number of Polled Messages; Global Scope</td></tr>
+          <tr><td>Expressions/code to remember</td><td><code>${property.OrderID}</code> as entry ID; <code>$filter=LastChangeDateTime ge datetimeoffset'${property.X}'</code>; Content Modifier source Global Variable</td></tr>
+          <tr><td>Typical errors</td><td>Visibility mismatch, Select default 1, entries reprocessed, watermark written too early, scope mismatch</td></tr>
+          <tr><td>Performance tip</td><td>Small entries, bounded Select, references instead of large files, JMS for high volume</td></tr>
+          <tr><td>Security tip</td><td>Keep encryption on; strip sensitive headers before Include Message Headers; restrict Manage Stores access</td></tr>
+          <tr><td>Interview one-liner</td><td>"Data stores for parking by key, JMS for flowing at volume, variables for watermarks, databases for queries and archives."</td></tr>
+          <tr><td>Memory trick</td><td>W-G-S-D + V; locker and whiteboard</td></tr>
+          <tr><td>Senior tip</td><td>Runtime data is not transported: plan initial watermarks, reset procedures and monitoring per tenant</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. Why must the Part A Write use Global visibility?</summary><div class="answer"><p>Because the admin and forwarder iFlows are different iFlows; an Integration Flow store is private to its writer.</p></div></details>
+    <details class="qa"><summary>2. Why does the second delta run return 0 records?</summary><div class="answer"><p>The variable holds 1998-05-06T00:00:00, the latest OrderDate, and the filter uses <code>gt</code>; Northwind has no later orders.</p></div></details>
+    <details class="qa"><summary>3. What happens to a Select with Delete On Completion if the message fails at the last step?</summary><div class="answer"><p>No entry is deleted; the next run reads them again.</p></div></details>
+    <details class="qa"><summary>4. How do you reset the delta job to an initial load?</summary><div class="answer"><p>Delete the variable in Manage Stores → Variables (or overwrite it via an admin iFlow); the default from PrepareDelta is used next time.</p></div></details>
+    <details class="qa"><summary>5. Why does the dedup pattern set the body to NOT_FOUND before the Get?</summary><div class="answer"><p>So the script can tell "entry found" from "not found" regardless of how Get treats the body for a missing entry in that release.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Mini-project: resilient order buffer with dead-letter store</span>
+      <p><strong>Goal:</strong> extend Parts A and C into a buffer that never loses an order and never retries a poison order forever.</p>
+      <p><strong>Input file:</strong> order-101.xml to order-103.xml plus order-109.xml (always fails) and one order with an invalid country (validate with <code>ABC_Orders.xsd</code> from Topic 23).</p>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>Buffer validates against the XSD; invalid orders are rejected with 400 and never stored.</li>
+        <li>Buffer replies 200 "already received" for duplicates instead of failing.</li>
+        <li>Forwarder counts attempts per order (header <code>AttemptCount</code> stored with the entry, or a separate store) and after 3 failures writes the order to <code>ABC_DS_ORDERS_DEAD</code> and completes.</li>
+        <li>Admin iFlow supports a <code>REPLAY</code> operation that moves an entry from DEAD back to <code>ABC_DS_ORDERS</code>.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> 101 to 103 delivered once; 109 in DEAD after 3 attempts; invalid order rejected; duplicate answered 200; REPLAY moves 109 back; Manage Stores shows the expected entries at every step.</p>
+      <p><strong>Stretch goal:</strong> a watchdog that mails a list of entries older than 4 hours.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer"><p>Buffer: HTTPS → XML Validator (Topic 23, Exception Subprocess 400) → CM OrderID, delete Authorization, set <code>AttemptCount</code> = 0 header → Write (Global, no overwrite, include headers) → reply; Exception Subprocess distinguishes the duplicate-entry failure (check exception text in trace) and returns 200. Forwarder: Data Store sender → Groovy increments <code>AttemptCount</code> → Local Integration Process with Request Reply and its own Exception Subprocess: on error, if AttemptCount below 3, Write the order back to ABC_DS_ORDERS with overwrite and updated header then end normally (the original entry is deleted on success, the re-written one is retried), else Write to ABC_DS_ORDERS_DEAD. Admin REPLAY: Get from DEAD with Delete On Completion → reset AttemptCount → Write to ABC_DS_ORDERS. Note: test carefully that the re-write and the delete of the original entry behave as expected in your release, because both touch the same entry ID.</p></div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

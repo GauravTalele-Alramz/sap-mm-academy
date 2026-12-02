@@ -1,0 +1,1586 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Advanced Groovy: Payloads, Number Ranges &amp; Secure Store · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="22-groovy-advanced.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 22 · Phase 2 · Production Readiness</div>
+    <h1>Advanced Groovy: Payloads, Number Ranges &amp; Secure Store</h1>
+    <p>Solve real integration problems in Groovy: parse XML (with namespaces) and JSON, build XML and JSON, calculate money exactly with BigDecimal, stream large payloads, use number ranges, read credentials and secure parameters from the secure store, look up value mappings, fail cleanly into the exception subprocess, and prove it all with open-source unit tests.</p>
+    <div class="hero-chips"><span>XmlSlurper</span><span>StreamingMarkupBuilder</span><span>JsonSlurper / JsonOutput</span><span>BigDecimal + RoundingMode</span><span>getBody(Reader)</span><span>Number Range</span><span>SecureStoreService</span><span>Spock</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p><a href="21-groovy-basics.html">Topic 21</a> taught you the Message API and how to read and set headers. This topic is about the work that justifies scripts in real projects: <strong>reading and writing whole payloads</strong>, <strong>calculating amounts that finance will check to the cent</strong>, <strong>handling payloads too big to load comfortably</strong>, and <strong>using tenant services</strong> (secure store, number ranges, value mappings) from code.</p>
+    <p>Why does it matter? Graphical mapping and XSLT are excellent for structure, but some requirements are naturally code: "price every order line with the tax rate of the ship-to country and round like S/4HANA does", "turn this XML into exactly this JSON shape for the web shop", "sign a request with a secret that only the tenant knows". A senior consultant knows the Groovy patterns for these, and also knows their traps: memory use, floating point, credential leaks, and untestable scripts.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Think of a bank teller. Reading the payload is reading the customer's form (XmlSlurper, JsonSlurper). Writing a payload is filling in the bank's own form (MarkupBuilder, JsonOutput). BigDecimal is the teller's counting machine that never loses a paisa, unlike a quick mental estimate (double). The number range is the ticket roll for receipt numbers. The secure store is the safe: the teller can take out the key to open a door, but never shows it to anyone or writes it on a receipt.</div>
+
+    <h3>Where it sits</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["HTTPS sender: Orders XML"] --> B["Content Modifier: PricingDocNo from Number Range"]
+  B --> C["Groovy: CalculateTotals"]
+  C --> D["Groovy: BuildPricingJson"]
+  D --> E["Reply JSON"]
+  C -. "throws" .-> X["Exception Subprocess: error reply"]
+  F["Secure Store: ABC_HTTPBIN_USER"] -. "getUserCredential" .-> G["Groovy: CallWithCredential"]
+  H["Value Mapping ABC_VM_Material"] -. "getMappedValue" .-> C
+</pre>
+      <div class="diagram-caption">Figure: The lab iFlows of this topic and the tenant services the scripts use.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>XmlSlurper</td><td>Groovy XML parser returning a lazily evaluated tree (<code>GPathResult</code>) you navigate with dots: <code>root.Order[0].OrderID.text()</code>.</td></tr>
+        <tr><td>GPath</td><td>Groovy's path expressions over parsed XML or objects, similar in spirit to XPath.</td></tr>
+        <tr><td>Namespace-aware</td><td>The parser knows which namespace URI an element belongs to. XmlSlurper is namespace-aware by default.</td></tr>
+        <tr><td>MarkupBuilder</td><td>Writes XML to a Writer with a nested-closure syntax, indented.</td></tr>
+        <tr><td>StreamingMarkupBuilder</td><td>Builds XML lazily, supports namespace declarations and the XML declaration; result rendered with <code>toString()</code>.</td></tr>
+        <tr><td>XmlUtil</td><td><code>groovy.xml.XmlUtil</code>: <code>serialize()</code> pretty-prints XML, <code>escapeXml()</code> escapes text.</td></tr>
+        <tr><td>JsonSlurper</td><td>Parses JSON into Maps, Lists, Strings, Integers, BigDecimals, Booleans, nulls.</td></tr>
+        <tr><td>JsonOutput / JsonBuilder</td><td>Create JSON text from maps and lists (<code>toJson</code>, <code>prettyPrint</code>) or with a builder DSL.</td></tr>
+        <tr><td>BigDecimal</td><td>Java's exact decimal number type. Groovy decimal literals like <code>0.18</code> are BigDecimal.</td></tr>
+        <tr><td>Scale</td><td>Number of digits after the decimal point of a BigDecimal (<code>33873.47</code> has scale 2).</td></tr>
+        <tr><td>RoundingMode</td><td>Rule for dropping digits: HALF_UP (commercial), HALF_EVEN (bankers), DOWN, UP and others.</td></tr>
+        <tr><td>Streaming</td><td>Processing data piece by piece from a Reader or InputStream without loading it all into memory.</td></tr>
+        <tr><td>StAX</td><td>Streaming API for XML (<code>javax.xml.stream</code>), part of the JDK: a pull parser that reads one event at a time.</td></tr>
+        <tr><td>Number range</td><td>Tenant object that hands out the next number in a sequence (Monitor → Manage Stores → Number Ranges, <a href="09-content-modifier.html">Topic 9</a>).</td></tr>
+        <tr><td>Secure store</td><td>Encrypted tenant storage for security material: User Credentials, Secure Parameters, OAuth credentials and more (<a href="30-security-essentials.html">Topic 30</a>).</td></tr>
+        <tr><td>User Credentials</td><td>Security material holding a user name and password, deployed under a name such as <code>ABC_S4_USER</code>.</td></tr>
+        <tr><td>Secure Parameter</td><td>Security material holding a single secret value, for example an API key.</td></tr>
+        <tr><td><code>ITApiFactory</code></td><td>CPI class (<code>com.sap.it.api.ITApiFactory</code>) that gives scripts access to tenant services such as <code>SecureStoreService</code> and <code>ValueMappingApi</code>.</td></tr>
+        <tr><td>Value mapping</td><td>Artifact that maps values between agencies and identifiers, for example S4 Material FG100 to WMS Article 9100 (<a href="17-mapping-functions-value-mapping.html">Topic 17</a>).</td></tr>
+        <tr><td>Exception subprocess</td><td>Part of an integration process that runs when a step throws (<a href="14-process-call-local-process.html">Topic 14</a>, <a href="27-exception-handling-jms-retry.html">Topic 27</a>).</td></tr>
+        <tr><td><code>CamelExceptionCaught</code></td><td>Exchange property holding the exception inside the exception subprocess. <code>${exception.message}</code> reads its text in Simple.</td></tr>
+        <tr><td>Spock</td><td>Open-source testing framework for Groovy and Java with readable given/when/then blocks and data tables.</td></tr>
+        <tr><td>JUnit 5</td><td>The standard open-source Java test platform; Spock 2 runs on it.</td></tr>
+        <tr><td>Gradle</td><td>Open-source build tool that downloads Groovy and Spock and runs tests with one command.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC's web shop needs a pricing service: it sends orders from India, Germany and New Zealand and expects a JSON answer with net, tax and gross amounts per order and a pricing document number (<code>PRC-000001</code>, <code>PRC-000002</code>, ...). Finance has agreed the rounding rule with the S/4HANA team: tax is calculated per line and rounded half up to two decimals, order totals are the sum of the rounded lines. In a second iFlow, the team proves that scripts can read a credential from the secure store and call an external API with it.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">Pricing iFlow</div><div class="v">ABC_S4_to_CPI_OrderPricing</div></div>
+      <div class="data-card"><div class="k">Address</div><div class="v">/abc/order/pricing/v1</div></div>
+      <div class="data-card"><div class="k">Number range</div><div class="v">ABC_NR_PRICING</div></div>
+      <div class="data-card"><div class="k">Credential iFlow</div><div class="v">ABC_CPI_to_HTTPBIN_CredentialCheck</div></div>
+      <div class="data-card"><div class="k">User Credentials</div><div class="v">ABC_HTTPBIN_USER</div></div>
+      <div class="data-card"><div class="k">Scripts</div><div class="v">CalculateTotals, BuildPricingJson, CallWithCredential</div></div>
+    </div>
+    <div class="callout warn"><span class="c-title">Tax rates in this topic</span>The rates used (IN 18 percent, DE 19 percent, NZ 15 percent, US 0 percent) are simplified training values. Real tax depends on product, region, exemptions and dates and is determined in the ERP system. In projects, CPI normally transports tax amounts calculated by S/4HANA rather than calculating them itself.</div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Tenant for the iFlows, number range and security material</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite with Cloud Integration (Topic 5)</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Same labs on a project account</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Security material access may be restricted to administrators</td></tr>
+        <tr><td>Apache Groovy</td><td>Run every script locally</td><td><a href="https://groovy-lang.org/download.html" target="_blank" rel="noopener">groovy-lang.org/download</a></td><td>Open source</td><td>Itself open source</td><td>Same major version as your CPI runtime (Topic 21)</td></tr>
+        <tr><td>JDK</td><td>Runtime for Groovy, Gradle and tests</td><td><a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td><td>Open source</td><td><a href="https://adoptium.net" target="_blank" rel="noopener">Eclipse Temurin</a></td><td>LTS 17 or 21</td></tr>
+        <tr><td>Gradle</td><td>Download Spock and run the unit tests with <code>gradle test</code></td><td><a href="https://gradle.org/install/" target="_blank" rel="noopener">gradle.org/install</a></td><td>Open source</td><td><a href="https://maven.apache.org" target="_blank" rel="noopener">Apache Maven</a> with the GMavenPlus plugin</td><td><code>sdk install gradle</code> with SDKMAN</td></tr>
+        <tr><td>Spock Framework</td><td>Readable, data-driven unit tests for CPI scripts</td><td><a href="https://spockframework.org" target="_blank" rel="noopener">spockframework.org</a></td><td>Open source</td><td><a href="https://junit.org/junit5/" target="_blank" rel="noopener">JUnit 5</a> (also open source)</td><td>Pulled by Gradle; no manual install</td></tr>
+        <tr><td>Code editor</td><td>Groovy editing and debugging</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>IntelliJ IDEA has the best Groovy and Spock support (Topic 21)</td></tr>
+        <tr><td>httpbin (public test API)</td><td>Target for the credential lab: checks basic authentication</td><td><a href="https://httpbin.org" target="_blank" rel="noopener">httpbin.org</a></td><td>Free public service</td><td><a href="https://wiremock.org" target="_blank" rel="noopener">WireMock</a> locally for your laptop tests</td><td>Public services can be slow or down; never send real credentials</td></tr>
+        <tr><td>Postman</td><td>Call the iFlows</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a></td><td>Reuse the Topic 7 environment</td></tr>
+        <tr><td>curl and jq</td><td>Every call on this page</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a>, <a href="https://jqlang.github.io/jq/" target="_blank" rel="noopener">jq</a></td><td>Open source</td><td>Themselves open source</td><td><code>curl.exe</code> on Windows</td></tr>
+        <tr><td>Git</td><td>Version scripts and tests</td><td><a href="https://git-scm.com" target="_blank" rel="noopener">git-scm.com</a></td><td>Open source</td><td>Itself open source</td><td>Commit tests next to scripts</td></tr>
+        <tr><td>SAP Help Portal</td><td>Script API reference (ITApiFactory, services)</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Script API" and "Access Security Material"</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Build and deploy iFlows</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>As in Topic 7</td></tr>
+        <tr><td>Create the number range</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Manage Stores in Monitor</td></tr>
+        <tr><td>Create and deploy User Credentials and Secure Parameters</td><td>Usually <code>PI_Administrator</code></td><td>In projects only administrators maintain production secrets; developers get the alias name</td></tr>
+        <tr><td>Call the endpoints</td><td>Service key with <code>ESBMessaging.send</code></td><td><code>abc-iflow-client</code> from Topic 7</td></tr>
+      </tbody>
+    </table>
+    <p>All labs work in the BTP trial. The tenant needs outbound internet access to <code>httpbin.org</code>, which Cloud Integration has by default for public HTTPS targets.</p>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="21-groovy-basics.html">Topic 21</a>: Message API, crash course, local harness with the mock <code>Message</code>.</li>
+      <li><a href="03-data-formats-xml-json-csv.html">Topic 3</a>: XML, namespaces, JSON.</li>
+      <li><a href="09-content-modifier.html">Topic 9</a>: number ranges with the Content Modifier.</li>
+      <li><a href="14-process-call-local-process.html">Topic 14</a>: exception subprocess basics.</li>
+      <li>Helpful: <a href="17-mapping-functions-value-mapping.html">Topic 17</a> (value mapping), <a href="30-security-essentials.html">Topic 30</a> (security material).</li>
+    </ul>
+
+    <h3>4. Sample files you will use</h3>
+    <ul>
+      <li><code>orders-pricing.xml</code>: three orders (IN, DE, NZ) in Chapter 4.</li>
+      <li><code>CalculateTotals.groovy</code>, <code>BuildPricingJson.groovy</code>, <code>BuildErrorReply.groovy</code>, <code>CallWithCredential.groovy</code> (Chapter 4).</li>
+      <li><code>webshop.json</code>, <code>NamespaceDemo.groovy</code>, <code>MarkupDemo.groovy</code>, <code>StreamCount.groovy</code>, <code>JsonToXml.groovy</code>, <code>DoubleDemo.groovy</code> (Chapters 3 and 5).</li>
+      <li>Gradle project with <code>build.gradle</code> and <code>CalculateTotalsSpec.groovy</code> (Chapter 5).</li>
+    </ul>
+
+    <h3>5. Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Need</th></tr></thead>
+      <tbody>
+        <tr><td>Topic 21 lab works</td><td><code>ABC_Partner_to_CPI_OrderEnrich</code> returns 200</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Your tenant's Groovy version</td><td><code>GroovyVersion</code> in the Topic 21 MPL</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Rights to create security material</td><td><span class="path">Monitor → Integrations and APIs → Security Material</span> shows a Create button</td><td><span class="badge mandatory">Mandatory</span> (Part C)</td></tr>
+        <tr><td>Groovy and JDK locally</td><td><code>groovy --version</code></td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Gradle locally</td><td><code>gradle --version</code></td><td><span class="badge optional">Optional</span> (unit tests)</td></tr>
+        <tr><td>Value mapping <code>ABC_VM_Material</code> deployed</td><td>Topic 17 lab</td><td><span class="badge optional">Optional</span> (Variation 6)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 Payload handling under the hood</h3>
+    <p>The body of a CPI message is often a stream (bytes arriving from the adapter), cached by the runtime so that several steps can read it. Each way of reading it has a memory price:</p>
+    <table>
+      <thead><tr><th>Approach</th><th>How</th><th>Memory for a 50 MB XML (rough idea)</th><th>Use when</th></tr></thead>
+      <tbody>
+        <tr><td>Text</td><td><code>message.getBody(String)</code></td><td>At least the text size again as Java characters, often more</td><td>Payloads up to a few MB</td></tr>
+        <tr><td>XmlSlurper tree</td><td><code>new XmlSlurper().parse(reader)</code></td><td>Several times the payload size (node objects)</td><td>Navigation and small to medium payloads</td></tr>
+        <tr><td>DOM (XmlParser, DocumentBuilder)</td><td><code>new XmlParser().parseText(...)</code></td><td>Similar or more; mutable tree</td><td>You need to change the tree in place</td></tr>
+        <tr><td>StAX pull parsing</td><td><code>XMLInputFactory.createXMLStreamReader(reader)</code></td><td>Small and constant</td><td>Counting, summing, extracting a few values from huge payloads</td></tr>
+        <tr><td>Line by line</td><td><code>message.getBody(Reader).eachLine { ... }</code></td><td>One line at a time</td><td>CSV and flat files</td></tr>
+        <tr><td>Splitter step</td><td>General or Iterating Splitter with streaming (<a href="12-splitters.html">Topic 12</a>)</td><td>One chunk at a time</td><td>Processing each record separately</td></tr>
+      </tbody>
+    </table>
+    <p>The worker that runs your iFlow has a limited heap shared with all other messages processed in parallel. A script that makes three copies of a 100 MB payload can cause out-of-memory errors for unrelated iFlows on the same worker. Exact memory limits depend on your service plan and runtime; check SAP Help and your tenant's sizing.</p>
+
+    <h3>3.2 Groovy XML and JSON classes</h3>
+    <table>
+      <thead><tr><th>Class</th><th>Import on Groovy 4</th><th>On Groovy 2.4 runtime</th><th>Purpose</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>XmlSlurper</code></td><td><code>groovy.xml.XmlSlurper</code></td><td><code>groovy.util.XmlSlurper</code>, found without import</td><td>Read XML</td><td><code>text()</code> of a missing element is an empty string</td></tr>
+        <tr><td><code>XmlParser</code></td><td><code>groovy.xml.XmlParser</code></td><td><code>groovy.util.XmlParser</code>, found without import</td><td>Read and modify XML as nodes</td><td>Heavier than XmlSlurper</td></tr>
+        <tr><td><code>MarkupBuilder</code></td><td><code>groovy.xml.MarkupBuilder</code></td><td>Same</td><td>Write XML</td><td>Element names that clash with Groovy methods need quotes or <code>delegate</code></td></tr>
+        <tr><td><code>StreamingMarkupBuilder</code></td><td><code>groovy.xml.StreamingMarkupBuilder</code></td><td>Same</td><td>Write XML with namespaces</td><td>Single quotes for attributes unless <code>useDoubleQuotes = true</code>; output on one line</td></tr>
+        <tr><td><code>XmlUtil</code></td><td><code>groovy.xml.XmlUtil</code></td><td>Same</td><td>Serialize and escape</td><td><code>serialize()</code> adds an XML declaration</td></tr>
+        <tr><td><code>JsonSlurper</code></td><td><code>groovy.json.JsonSlurper</code></td><td>Same</td><td>Read JSON</td><td>Decimals become BigDecimal, integers Integer or Long</td></tr>
+        <tr><td><code>JsonOutput</code></td><td><code>groovy.json.JsonOutput</code></td><td>Same</td><td><code>toJson</code>, <code>prettyPrint</code></td><td>BigDecimal is written as a JSON number</td></tr>
+        <tr><td><code>JsonBuilder</code></td><td><code>groovy.json.JsonBuilder</code></td><td>Same</td><td>JSON with a DSL</td><td>Nested closures can confuse names; maps are clearer for data-driven output</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 BigDecimal and rounding: why not double</h3>
+    <p><code>double</code> stores numbers in binary. Most decimal fractions (0.1, 0.85, 12.35) cannot be stored exactly, so small errors appear and accumulate. Money needs exact decimals and an explicit rounding rule. Run this locally:</p>
+    <div class="code"><div class="code-head"><span>Groovy · DoubleDemo.groovy (run locally)</span></div><pre><code>import java.math.RoundingMode
+
+println 0.1d + 0.2d                          // 0.30000000000000004  (double)
+println 0.1 + 0.2                            // 0.3                  (BigDecimal literal)
+println new BigDecimal('1249.99') * 3        // 3749.97 exact
+
+// Never build a BigDecimal from a double
+println new BigDecimal(0.1d)                 // 0.1000000000000000055511151231257827...
+println new BigDecimal('0.1')                // 0.1
+println BigDecimal.valueOf(0.1d)             // 0.1 (uses the shortest decimal text)
+
+// Rounding modes on 674.9946 and 0.645
+def a = new BigDecimal('674.9946')
+def b = new BigDecimal('0.645')
+println a.setScale(2, RoundingMode.HALF_UP)     // 674.99
+println b.setScale(2, RoundingMode.HALF_UP)     // 0.65
+println b.setScale(2, RoundingMode.HALF_EVEN)   // 0.64 (bankers rounding)
+println b.setScale(2, RoundingMode.DOWN)        // 0.64
+println b.setScale(2, RoundingMode.UP)          // 0.65
+
+// Division needs a scale, or it may throw for endless decimals
+println new BigDecimal('100').divide(new BigDecimal('3'), 2, RoundingMode.HALF_UP)   // 33.33
+try {
+    new BigDecimal('100').divide(new BigDecimal('3'))
+} catch (ArithmeticException e) {
+    println e.message                        // Non-terminating decimal expansion; no exact representable decimal result.
+}
+println 100 / 3                              // Groovy operator: 33.3333333333 (scale 10)
+
+// Comparison: Groovy == uses compareTo for BigDecimal, Java equals also checks the scale
+println new BigDecimal('2.0') == new BigDecimal('2.00')            // true
+println new BigDecimal('2.0').equals(new BigDecimal('2.00'))      // false</code></pre></div>
+    <table>
+      <thead><tr><th>RoundingMode</th><th>0.645 to 2 decimals</th><th>-0.645 to 2 decimals</th><th>Typical use</th></tr></thead>
+      <tbody>
+        <tr><td><code>HALF_UP</code></td><td>0.65</td><td>-0.65</td><td>Commercial rounding; most invoices and the lab</td></tr>
+        <tr><td><code>HALF_EVEN</code></td><td>0.64</td><td>-0.64</td><td>Bankers rounding; avoids bias in large sums</td></tr>
+        <tr><td><code>HALF_DOWN</code></td><td>0.64</td><td>-0.64</td><td>Rare</td></tr>
+        <tr><td><code>UP</code></td><td>0.65</td><td>-0.65</td><td>Always away from zero (fees)</td></tr>
+        <tr><td><code>DOWN</code></td><td>0.64</td><td>-0.64</td><td>Truncate (discount caps)</td></tr>
+        <tr><td><code>CEILING</code> / <code>FLOOR</code></td><td>0.65 / 0.64</td><td>-0.64 / -0.65</td><td>Towards plus or minus infinity</td></tr>
+      </tbody>
+    </table>
+    <div class="callout tip"><span class="c-title">Five money rules</span>(1) Create BigDecimal from text: <code>new BigDecimal('12.35')</code>, never <code>new BigDecimal(12.35d)</code>. (2) Always <code>setScale(2, RoundingMode.X)</code> at the agreed points (per line or per document). (3) Give <code>divide()</code> a scale and rounding mode. (4) Output with <code>toPlainString()</code>. (5) Never add amounts of different currencies; group by currency first. Currencies with zero decimals (for example JPY) or three decimals exist: <code>java.util.Currency.getInstance('JPY').getDefaultFractionDigits()</code> returns the usual number of decimals.</div>
+
+    <h3>3.4 Number range settings</h3>
+    <p>Path: <span class="path">Monitor → Integrations and APIs → Manage Stores → Number Ranges → Add</span> (labels may differ slightly by release).</p>
+    <table>
+      <thead><tr><th>Area</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Number range</td><td><strong>Name</strong></td><td>Letters, digits, underscore</td><td>Identifier used in Content Modifier or API</td><td><code>ABC_NR_PRICING</code></td><td>Case-sensitive; must exist in every tenant after transport (number ranges are not part of the package)</td></tr>
+        <tr><td>Number range</td><td><strong>Description</strong></td><td>Free text</td><td>Documentation</td><td><code>Pricing document numbers for the web shop</code></td><td>Write the owner and consumer iFlows here</td></tr>
+        <tr><td>Number range</td><td><strong>Minimum Value</strong></td><td>Integer</td><td>First number</td><td><code>1</code></td><td>Use different ranges per tenant (DEV 900000+) to avoid confusion in partner tests</td></tr>
+        <tr><td>Number range</td><td><strong>Maximum Value</strong></td><td>Integer</td><td>Last number</td><td><code>999999</code></td><td>What happens at the end depends on Rotate</td></tr>
+        <tr><td>Number range</td><td><strong>Rotate</strong></td><td>Selected / cleared</td><td>Start again at minimum after the maximum</td><td>Selected</td><td>Without rotate, reads fail once the range is exhausted</td></tr>
+        <tr><td>Number range</td><td><strong>Field Length</strong></td><td>Integer (0 means no padding)</td><td>Pads with leading zeros</td><td><code>6</code> gives <code>000001</code></td><td>Keep the field length at least as long as the number of digits of the maximum value</td></tr>
+        <tr><td>Number range</td><td>Current Value</td><td>Shown by the tenant</td><td>Last number handed out</td><td><code>000041</code></td><td>Can be adjusted by administrators to resync with a partner where the release allows it; numbers used by failed messages are not returned (gaps are normal)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 Security material: User Credentials and Secure Parameter</h3>
+    <p>Path: <span class="path">Monitor → Integrations and APIs → Manage Security → Security Material → Create</span>. Choose <strong>User Credentials</strong> or <strong>Secure Parameter</strong> (the create menu lists other types such as OAuth2 credentials; labels may differ by release).</p>
+    <table>
+      <thead><tr><th>Type</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>User Credentials</td><td><strong>Name</strong></td><td>Letters, digits, underscore, hyphen</td><td>Alias used by adapters (Credential Name) and scripts</td><td><code>ABC_HTTPBIN_USER</code></td><td>Same name in every tenant; values differ per tenant</td></tr>
+        <tr><td>User Credentials</td><td><strong>Description</strong></td><td>Free text</td><td>Documentation</td><td><code>httpbin basic auth test user</code></td><td>Never put the password here</td></tr>
+        <tr><td>User Credentials</td><td><strong>Type</strong></td><td>Values such as User Credentials (default) and system-specific variants (label and list may differ by release)</td><td>Selects how adapters use it</td><td>User Credentials</td><td>Scripts read user and password regardless</td></tr>
+        <tr><td>User Credentials</td><td><strong>User</strong></td><td>Text</td><td>User name</td><td><code>abcuser</code></td><td>Trailing spaces break logins and are invisible</td></tr>
+        <tr><td>User Credentials</td><td><strong>Password</strong> / <strong>Repeat Password</strong></td><td>Text</td><td>Secret, stored encrypted</td><td><code>Abc-Pass-2026</code></td><td>Cannot be read back in the UI; rotate via Edit and Deploy</td></tr>
+        <tr><td>Secure Parameter</td><td><strong>Name</strong></td><td>As above</td><td>Alias of a single secret</td><td><code>ABC_PARTNER_APIKEY</code></td><td>Adapters that accept a secure parameter reference it by name</td></tr>
+        <tr><td>Secure Parameter</td><td><strong>Secure Parameter</strong> / <strong>Repeat Secure Parameter</strong></td><td>Text</td><td>The secret value</td><td>An API key</td><td>Script access in Chapter 5, Variation 5</td></tr>
+        <tr><td>Both</td><td>Deploy</td><td>Action</td><td>Makes the material available at runtime</td><td>Deploy after create and after every change</td><td>Status Deployed is required; a created but undeployed alias is "not found" for scripts</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.6 Script APIs for tenant services</h3>
+    <table>
+      <thead><tr><th>Service</th><th>Imports</th><th>Access</th><th>Main method</th><th>Confidence and notes</th></tr></thead>
+      <tbody>
+        <tr><td>Secure store</td><td><code>com.sap.it.api.ITApiFactory</code>, <code>com.sap.it.api.securestore.SecureStoreService</code>, <code>com.sap.it.api.securestore.UserCredential</code></td><td><code>ITApiFactory.getService(SecureStoreService.class, null)</code></td><td><code>getUserCredential(alias)</code> returning <code>getUsername()</code> and <code>getPassword()</code> (char array)</td><td>Documented Script API. Older examples use <code>ITApiFactory.getApi(...)</code>, which is deprecated in newer releases</td></tr>
+        <tr><td>Value mapping</td><td><code>com.sap.it.api.ITApiFactory</code>, <code>com.sap.it.api.mapping.ValueMappingApi</code></td><td><code>ITApiFactory.getApi(ValueMappingApi.class, null)</code></td><td><code>getMappedValue(srcAgency, srcIdentifier, srcValue, tgtAgency, tgtIdentifier)</code></td><td>Documented Script API; the value mapping must be deployed</td></tr>
+        <tr><td>Number range</td><td>See Variation 4</td><td>Via <code>ITApiFactory</code></td><td>Next value of a named range</td><td>Class and method names vary in community examples; verify in the Script API reference of your release. The documented no-code way is the Content Modifier source type Number Range</td></tr>
+        <tr><td>Message log</td><td>none (injected)</td><td><code>messageLogFactory.getMessageLog(message)</code></td><td><code>setStringProperty</code>, <code>addAttachmentAsString</code>, <code>addCustomHeaderProperty</code></td><td>Topic 21</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">Release differences</span>The Script API is delivered as a JAR you can download for local compilation (search SAP Help or the SAP development tools page for "Script API"; availability and naming may differ). New services are added over time and older access methods get deprecated. On Neo (legacy) tenants the same API existed; on Cloud Foundry, credentials are maintained per subaccount tenant and are never transported with packages.</div>
+
+    <h3>3.7 How an exception reaches the exception subprocess</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Groovy throws IllegalArgumentException"] --> B["Camel marks exchange failed"]
+  B --> C{"Exception Subprocess in this process?"}
+  C -- "Yes" --> D["Error Start event"]
+  D --> E["Property CamelExceptionCaught holds the exception"]
+  E --> F["Groovy BuildErrorReply reads message and type"]
+  F --> G["End Message: reply to caller with status code"]
+  C -- "No" --> H["MPL Failed, HTTP 500 to caller"]
+</pre>
+      <div class="diagram-caption">Figure: A script decides what went wrong; the exception subprocess decides what the caller sees.</div>
+    </div>
+    <p>Throwing is the correct way to stop a message from a script. Choose the exception type on purpose: <code>IllegalArgumentException</code> for bad input data (the caller must fix it, map to HTTP 400), <code>IllegalStateException</code> for configuration or system problems (missing credential, unreachable API, map to HTTP 500 or 502). CPI may wrap your exception in another exception class, so the error-reply script walks the cause chain.</p>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>Three labs in one chapter: (1) compute order totals with tax per country and a number range document number, (2) build a JSON reply from the XML, with a clean error reply, (3) fetch a credential from the secure store and call an API.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  P["Web shop"] -->|"POST abc order pricing v1"| S["Start"]
+  subgraph IP["Integration Process"]
+    S --> C1["CM: Get Pricing No"]
+    C1 --> G1["Groovy: Calculate Totals"]
+    G1 --> G2["Groovy: Build Pricing JSON"]
+    G2 --> E["End"]
+  end
+  subgraph ESP["Exception Subprocess"]
+    ES["Error Start"] --> G3["Groovy: Build Error Reply"]
+    G3 --> EM["End Message"]
+  end
+</pre>
+      <div class="diagram-caption">Figure: Lab iFlow ABC_S4_to_CPI_OrderPricing with its exception subprocess.</div>
+    </div>
+
+    <h3>Input payload</h3>
+    <div class="code"><div class="code-head"><span>XML · orders-pricing.xml</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Currency&gt;INR&lt;/Currency&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Price&gt;15000.00&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Quantity&gt;3&lt;/Quantity&gt;&lt;Price&gt;1249.99&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;10&lt;/Quantity&gt;&lt;Price&gt;12.35&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000102&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;DE&lt;/Country&gt;
+    &lt;Currency&gt;EUR&lt;/Currency&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;1&lt;/Quantity&gt;&lt;Price&gt;189.90&lt;/Price&gt;&lt;/Item&gt;
+    &lt;Item&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;4&lt;/Quantity&gt;&lt;Price&gt;0.85&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000103&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;NZ&lt;/Country&gt;
+    &lt;Currency&gt;NZD&lt;/Currency&gt;
+    &lt;Item&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Quantity&gt;7&lt;/Quantity&gt;&lt;Price&gt;20.15&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <p>Expected results, calculated by hand with the agreed rule (net per line, tax per line rounded half up):</p>
+    <table>
+      <thead><tr><th>Order</th><th>Lines (net, tax)</th><th>Net</th><th>Tax</th><th>Gross</th></tr></thead>
+      <tbody>
+        <tr><td>4500000101 IN 18% INR</td><td>30000.00 / 5400.00; 3749.97 / 674.99 (674.9946); 123.50 / 22.23</td><td>33873.47</td><td>6097.22</td><td>39970.69</td></tr>
+        <tr><td>4500000102 DE 19% EUR</td><td>189.90 / 36.08 (36.081); 3.40 / 0.65 (0.646)</td><td>193.30</td><td>36.73</td><td>230.03</td></tr>
+        <tr><td>4500000103 NZ 15% NZD</td><td>141.05 / 21.16 (21.1575)</td><td>141.05</td><td>21.16</td><td>162.21</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Part A: Number range</h3>
+    <ol class="steps">
+      <li><strong>Open number ranges</strong> <span class="path">Integration Suite → Monitor → Integrations and APIs → Manage Stores → Number Ranges</span>.</li>
+      <li><strong>Add</strong> Click <strong>Add</strong>. <strong>Name</strong>: <code>ABC_NR_PRICING</code>. <strong>Description</strong>: <code>Pricing document numbers for ABC_S4_to_CPI_OrderPricing</code>. <strong>Minimum Value</strong>: <code>1</code>. <strong>Maximum Value</strong>: <code>999999</code>. <strong>Rotate</strong>: selected. <strong>Field Length</strong>: <code>6</code>. Click <strong>Save</strong>.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>A new row <code>ABC_NR_PRICING</code> in the list. The current value is the minimum or empty until first use.</div>
+
+    <h3>Part B: Pricing iFlow</h3>
+    <ol class="steps" start="3">
+      <li><strong>Create the iFlow</strong> <span class="path">Design → Integrations and APIs → ABC_Order_Integration → Edit → Artifacts → Add → Integration Flow</span>. <strong>Name</strong>: <code>ABC_S4_to_CPI_OrderPricing</code>. <strong>Description</strong>: <code>Topic 22 lab: tax totals, JSON reply, error reply</code>. Add, open, <strong>Edit</strong>.</li>
+      <li><strong>Check the Groovy runtime</strong> Click empty canvas and look at the iFlow's runtime configuration for the Groovy version setting if your release has one (label may differ by release). Note which version the iFlow uses; the scripts below are written for Groovy 4 and contain a comment where 2.4 differs.</li>
+      <li><strong>Sender</strong> Connect Sender to Start with <strong>HTTPS</strong>. <strong>Address</strong>: <code>/abc/order/pricing/v1</code>. <strong>CSRF Protected</strong>: cleared.</li>
+      <li><strong>Content Modifier for the number</strong> Add a Content Modifier after Start, name <code>Get Pricing No</code>. <strong>Exchange Property</strong> tab: Create <code>PricingDocNo</code>, Source Type <strong>Number Range</strong>, Source Value <code>ABC_NR_PRICING</code>.</li>
+      <li><strong>Groovy step 1</strong> Add a Groovy Script after it, name <code>Calculate Totals</code>, click <strong>Create</strong>, paste <code>CalculateTotals.groovy</code>, OK. In Resources rename the file to <code>CalculateTotals.groovy</code> and check the step's Script File.</li>
+      <li><strong>Groovy step 2</strong> Add a Groovy Script after <code>Calculate Totals</code>, name <code>Build Pricing JSON</code>, Create, paste <code>BuildPricingJson.groovy</code>, OK, rename the resource.</li>
+      <li><strong>Connect to End</strong> Start, Get Pricing No, Calculate Totals, Build Pricing JSON, End. Save.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Groovy · CalculateTotals.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.xml.XmlSlurper              // Groovy 4 runtime; delete this line on the 2.4 runtime
+import groovy.xml.StreamingMarkupBuilder
+import groovy.xml.XmlUtil
+import java.math.RoundingMode
+
+/*
+ * CalculateTotals: prices every order of an Orders XML.
+ * Rule agreed with finance: net per line rounded to 2 decimals, tax per line
+ * rounded HALF_UP to 2 decimals, order totals = sum of the rounded lines.
+ * Reads property PricingDocNo (from a Number Range); writes PricedOrders XML.
+ */
+def Message processData(Message message) {
+    // Illustrative training rates only. Real tax comes from the ERP tax determination.
+    Map&lt;String, BigDecimal&gt; taxRates = [IN: 0.18, DE: 0.19, NZ: 0.15, US: 0.00]
+
+    def root = new XmlSlurper().parseText(message.getBody(String))
+    if (root.Order.size() == 0) {
+        throw new IllegalArgumentException('Pricing failed: no Order element in the payload')
+    }
+    String docNo = (message.getProperty('PricingDocNo') ?: '000000').toString()
+
+    def priced = []
+    root.Order.each { o -&gt;
+        String id      = o.OrderID.text().trim()
+        String country = o.Country.text().trim().toUpperCase()
+        BigDecimal rate = taxRates[country]
+        if (rate == null) {
+            throw new IllegalArgumentException("Order ${id}: no tax rate for country '${country}'")
+        }
+        def lines = o.Item.collect { i -&gt;
+            BigDecimal qty   = new BigDecimal(i.Quantity.text().trim())
+            BigDecimal price = new BigDecimal(i.Price.text().trim())
+            if (qty.signum() &lt;= 0) {
+                throw new IllegalArgumentException("Order ${id}: quantity must be positive for ${i.Material.text()}")
+            }
+            BigDecimal net = (qty * price).setScale(2, RoundingMode.HALF_UP)
+            BigDecimal tax = (net * rate).setScale(2, RoundingMode.HALF_UP)
+            [material: i.Material.text().trim(), quantity: qty, price: price, net: net, tax: tax]
+        }
+        BigDecimal net = lines.sum(BigDecimal.ZERO) { it.net }
+        BigDecimal tax = lines.sum(BigDecimal.ZERO) { it.tax }
+        priced &lt;&lt; [id: id, customer: o.Customer.text().trim(), country: country,
+                   currency: o.Currency.text().trim(), rate: rate, lines: lines,
+                   net: net, tax: tax, gross: net + tax]
+    }
+
+    def builder = new StreamingMarkupBuilder()
+    builder.encoding = 'UTF-8'
+    def doc = builder.bind {
+        PricedOrders(documentNo: "PRC-${docNo}") {
+            priced.each { p -&gt;
+                Order {
+                    OrderID(p.id)
+                    Customer(p.customer)
+                    Country(p.country)
+                    Currency(p.currency)
+                    TaxRate(p.rate.toPlainString())
+                    Items {
+                        p.lines.each { l -&gt;
+                            Item {
+                                Material(l.material)
+                                Quantity(l.quantity.toPlainString())
+                                NetAmount(l.net.toPlainString())
+                                TaxAmount(l.tax.toPlainString())
+                            }
+                        }
+                    }
+                    NetAmount(p.net.toPlainString())
+                    TaxAmount(p.tax.toPlainString())
+                    GrossAmount(p.gross.toPlainString())
+                }
+            }
+        }
+    }
+    message.setBody(XmlUtil.serialize(doc.toString()))
+    message.setProperty('PricedOrderCount', priced.size())
+    return message
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · BuildPricingJson.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.xml.XmlSlurper              // Groovy 4 runtime; delete this line on the 2.4 runtime
+import groovy.json.JsonOutput
+
+/*
+ * BuildPricingJson: converts PricedOrders XML into the JSON the web shop expects.
+ * Amounts stay strings (exact decimals, as SAP OData V2 does); quantity becomes a JSON number.
+ */
+def Message processData(Message message) {
+    def root = new XmlSlurper().parseText(message.getBody(String))
+    def out = [
+        documentNo: root.@documentNo.text(),
+        orderCount: root.Order.size(),
+        orders    : root.Order.collect { o -&gt;
+            [
+                orderId    : o.OrderID.text(),
+                customer   : o.Customer.text(),
+                country    : o.Country.text(),
+                currency   : o.Currency.text(),
+                netAmount  : o.NetAmount.text(),
+                taxAmount  : o.TaxAmount.text(),
+                grossAmount: o.GrossAmount.text(),
+                items      : o.Items.Item.collect { i -&gt;
+                    [material: i.Material.text(), quantity: i.Quantity.text() as Integer, netAmount: i.NetAmount.text()]
+                }
+            ]
+        }
+    ]
+    message.setBody(JsonOutput.prettyPrint(JsonOutput.toJson(out)))
+    message.setHeader('Content-Type', 'application/json')
+    return message
+}</code></pre></div>
+
+    <ol class="steps" start="10">
+      <li><strong>Add the exception subprocess</strong> From the palette choose <span class="path">Process → Exception Subprocess</span> and drop it inside the Integration Process (below the main flow). It contains an Error Start and an End event.</li>
+      <li><strong>Error reply script</strong> Inside the subprocess add a Groovy Script between Error Start and the end event, name <code>Build Error Reply</code>, Create, paste <code>BuildErrorReply.groovy</code>, rename the resource.</li>
+      <li><strong>Return the reply</strong> Make sure the subprocess ends with an <strong>End Message</strong> event (replace the default end event if needed), so the error body and status code are returned to the caller instead of a generic failure. Save.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Groovy · BuildErrorReply.groovy (inside the Exception Subprocess)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonOutput
+
+/*
+ * BuildErrorReply: runs inside the Exception Subprocess.
+ * Turns the caught exception into a JSON error reply and an HTTP status code.
+ */
+def Message processData(Message message) {
+    Throwable ex = message.getProperty('CamelExceptionCaught') as Throwable
+
+    // CPI may wrap the script's exception: look at the whole cause chain
+    Throwable root = ex
+    boolean dataError = false
+    while (root != null) {
+        if (root instanceof IllegalArgumentException) {
+            dataError = true
+            break
+        }
+        if (root.getCause() == null || root.getCause() == root) break
+        root = root.getCause()
+    }
+    String text = root?.getMessage() ?: ex?.getMessage() ?: 'Unknown error'
+
+    message.setHeader('CamelHttpResponseCode', dataError ? 400 : 500)
+    message.setHeader('Content-Type', 'application/json')
+    message.setBody(JsonOutput.prettyPrint(JsonOutput.toJson([
+        status   : 'ERROR',
+        category : dataError ? 'DATA' : 'TECHNICAL',
+        message  : text,
+        messageId: message.getProperty('SAP_MessageProcessingLogID') ?: ''
+    ])))
+
+    def log = messageLogFactory.getMessageLog(message)
+    log?.setStringProperty('ErrorCategory', dataError ? 'DATA' : 'TECHNICAL')
+    return message
+}</code></pre></div>
+    <div class="callout info"><span class="c-title">Status of a handled error</span>When the exception subprocess ends with an End Message, the caller receives your body and status code, and the MPL status reflects that the error was handled (the exact status shown, for example Completed or Failed, depends on the end event and release; Topic 27 compares the options). Use an Error End event instead if you want the message to stay Failed for alerting.</div>
+
+    <ol class="steps" start="13">
+      <li><strong>Simulate</strong> Use simulation from Start to End with <code>orders-pricing.xml</code> as body and property <code>PricingDocNo</code> = <code>000001</code> (simulation does not read the number range in every release, so set it manually if needed). Inspect the body after <code>Calculate Totals</code> and after <code>Build Pricing JSON</code>.</li>
+      <li><strong>Deploy</strong> Click <strong>Deploy</strong>, wait for <strong>Started</strong> in Manage Integration Content, copy the endpoint <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/pricing/v1</code>.</li>
+      <li><strong>Call it</strong> Use the curl command below.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · call the pricing iFlow</span></div><pre><code>source abc-dev.env      # TOKEN_URL, CLIENT_ID, CLIENT_SECRET from Topic 7
+export ENDPOINT='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/pricing/v1'
+
+TOKEN=$(curl -s -X POST "$TOKEN_URL" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)
+
+curl -i -X POST "$ENDPOINT" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" \
+  --data-binary @orders-pricing.xml</code></pre></div>
+    <p>Intermediate body after <code>Calculate Totals</code> (as produced by <code>XmlUtil.serialize</code>; the XML declaration and the root start tag appear on the same line):</p>
+    <div class="code"><div class="code-head"><span>XML · body after Calculate Totals</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;&lt;PricedOrders documentNo="PRC-000001"&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Currency&gt;INR&lt;/Currency&gt;
+    &lt;TaxRate&gt;0.18&lt;/TaxRate&gt;
+    &lt;Items&gt;
+      &lt;Item&gt;
+        &lt;Material&gt;FG100&lt;/Material&gt;
+        &lt;Quantity&gt;2&lt;/Quantity&gt;
+        &lt;NetAmount&gt;30000.00&lt;/NetAmount&gt;
+        &lt;TaxAmount&gt;5400.00&lt;/TaxAmount&gt;
+      &lt;/Item&gt;
+      &lt;Item&gt;
+        &lt;Material&gt;RAW001&lt;/Material&gt;
+        &lt;Quantity&gt;3&lt;/Quantity&gt;
+        &lt;NetAmount&gt;3749.97&lt;/NetAmount&gt;
+        &lt;TaxAmount&gt;674.99&lt;/TaxAmount&gt;
+      &lt;/Item&gt;
+      &lt;Item&gt;
+        &lt;Material&gt;PACK01&lt;/Material&gt;
+        &lt;Quantity&gt;10&lt;/Quantity&gt;
+        &lt;NetAmount&gt;123.50&lt;/NetAmount&gt;
+        &lt;TaxAmount&gt;22.23&lt;/TaxAmount&gt;
+      &lt;/Item&gt;
+    &lt;/Items&gt;
+    &lt;NetAmount&gt;33873.47&lt;/NetAmount&gt;
+    &lt;TaxAmount&gt;6097.22&lt;/TaxAmount&gt;
+    &lt;GrossAmount&gt;39970.69&lt;/GrossAmount&gt;
+  &lt;/Order&gt;
+  &lt;!-- Orders 4500000102 (DE: net 193.30, tax 36.73, gross 230.03) and
+       4500000103 (NZ: net 141.05, tax 21.16, gross 162.21) follow with the same structure --&gt;
+&lt;/PricedOrders&gt;</code></pre></div>
+    <p>Final reply:</p>
+    <div class="code"><div class="code-head"><span>JSON · expected reply, first order in full (documentNo increases with every call)</span></div><pre><code>{
+    "documentNo": "PRC-000001",
+    "orderCount": 3,
+    "orders": [
+        {
+            "orderId": "4500000101",
+            "customer": "500000",
+            "country": "IN",
+            "currency": "INR",
+            "netAmount": "33873.47",
+            "taxAmount": "6097.22",
+            "grossAmount": "39970.69",
+            "items": [
+                {
+                    "material": "FG100",
+                    "quantity": 2,
+                    "netAmount": "30000.00"
+                },
+                {
+                    "material": "RAW001",
+                    "quantity": 3,
+                    "netAmount": "3749.97"
+                },
+                {
+                    "material": "PACK01",
+                    "quantity": 10,
+                    "netAmount": "123.50"
+                }
+            ]
+        },
+        { "orderId": "4500000102", ... "grossAmount": "230.03", ... },
+        { "orderId": "4500000103", ... "grossAmount": "162.21", ... }
+    ]
+}</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>HTTP 200, <code>Content-Type: application/json</code>, the totals in the table above, and in Manage Stores the current value of <code>ABC_NR_PRICING</code> increased by one. Call again: <code>PRC-000002</code>.</div>
+
+    <ol class="steps" start="16">
+      <li><strong>Negative test</strong> Change <code>&lt;Country&gt;DE&lt;/Country&gt;</code> to <code>FR</code> and call again. Expect HTTP 400 and the JSON below.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>JSON · error reply for country FR</span></div><pre><code>{
+    "status": "ERROR",
+    "category": "DATA",
+    "message": "Order 4500000102: no tax rate for country 'FR'",
+    "messageId": "AGc...(your MPL ID)"
+}</code></pre></div>
+
+    <h3>Part C: User Credentials in the secure store</h3>
+    <ol class="steps" start="17">
+      <li><strong>Open Security Material</strong> <span class="path">Monitor → Integrations and APIs → Manage Security → Security Material</span>.</li>
+      <li><strong>Create</strong> Click <span class="path">Create → User Credentials</span>. <strong>Name</strong>: <code>ABC_HTTPBIN_USER</code>. <strong>Description</strong>: <code>Training: httpbin basic auth</code>. <strong>Type</strong>: User Credentials. <strong>User</strong>: <code>abcuser</code>. <strong>Password</strong> and <strong>Repeat Password</strong>: <code>Abc-Pass-2026</code>.</li>
+      <li><strong>Deploy</strong> Click <strong>Deploy</strong>. The row shows status Deployed.</li>
+    </ol>
+    <div class="callout danger"><span class="c-title">Training values only</span><code>abcuser</code> / <code>Abc-Pass-2026</code> are dummy values for a public test service. Never put real passwords into a public test API, a payload, a property, a header or a log.</div>
+
+    <h3>Part D: Credential iFlow</h3>
+    <ol class="steps" start="20">
+      <li><strong>Create the iFlow</strong> In the same package add <code>ABC_CPI_to_HTTPBIN_CredentialCheck</code>, Edit.</li>
+      <li><strong>Sender</strong> HTTPS, <strong>Address</strong>: <code>/abc/cred/check/v1</code>, CSRF cleared.</li>
+      <li><strong>Content Modifier</strong> Name <code>Set Target</code>. Properties: <code>CredentialName</code> / Constant / <code>ABC_HTTPBIN_USER</code>; <code>TargetBaseUrl</code> / Constant / <code>https://httpbin.org</code>. (In projects make both externalized parameters.)</li>
+      <li><strong>Groovy step</strong> Name <code>Call With Credential</code>, Create, paste <code>CallWithCredential.groovy</code>, rename the resource. Save, Deploy.</li>
+      <li><strong>Call it</strong> <code>curl -i -X POST "$CRED_ENDPOINT" -H "Authorization: Bearer $TOKEN" -d ""</code> where <code>CRED_ENDPOINT</code> is the copied endpoint ending in <code>/http/abc/cred/check/v1</code>.</li>
+      <li><strong>Break it on purpose</strong> Change the property <code>CredentialName</code> to <code>ABC_DOES_NOT_EXIST</code>, redeploy, call: the MPL fails in <code>Call With Credential</code> (the secure store reports the missing alias, or your <code>IllegalStateException</code> text appears, depending on whether the API returns null or throws).</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Groovy · CallWithCredential.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import com.sap.it.api.ITApiFactory
+import com.sap.it.api.securestore.SecureStoreService
+import com.sap.it.api.securestore.UserCredential
+
+/*
+ * CallWithCredential: reads a User Credentials artifact from the secure store
+ * and calls an HTTP API with basic authentication.
+ * Reads property CredentialName (default ABC_HTTPBIN_USER) and TargetBaseUrl.
+ * Never logs the password.
+ */
+def Message processData(Message message) {
+    String alias   = (message.getProperty('CredentialName') ?: 'ABC_HTTPBIN_USER').toString()
+    String baseUrl = (message.getProperty('TargetBaseUrl') ?: 'https://httpbin.org').toString()
+
+    // 1. Secure store lookup
+    def secureStore = ITApiFactory.getService(SecureStoreService.class, null)
+    UserCredential credential = secureStore.getUserCredential(alias)
+    if (credential == null) {
+        throw new IllegalStateException("Credential ${alias} not found: create it in Monitor, Security Material")
+    }
+    String user = credential.getUsername()
+    String pwd  = new String(credential.getPassword())   // getPassword() returns char[]
+
+    // 2. Build the request. httpbin's test endpoint expects user and password in the path;
+    //    real APIs never do this, they only use the Authorization header.
+    String url = "${baseUrl}/basic-auth/${URLEncoder.encode(user, 'UTF-8')}/${URLEncoder.encode(pwd, 'UTF-8')}"
+    HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection()
+    conn.setRequestMethod('GET')
+    conn.setConnectTimeout(10000)                      // 10 s to connect
+    conn.setReadTimeout(20000)                         // 20 s to read
+    String basic = "${user}:${pwd}".toString().getBytes('UTF-8').encodeBase64().toString()
+    conn.setRequestProperty('Authorization', "Basic ${basic}".toString())
+    conn.setRequestProperty('Accept', 'application/json')
+
+    // 3. Read the response (error stream for 4xx and 5xx)
+    int status = conn.getResponseCode()
+    InputStream stream = status &lt; 400 ? conn.getInputStream() : conn.getErrorStream()
+    String responseText = stream == null ? '' : stream.getText('UTF-8')
+    conn.disconnect()
+
+    message.setProperty('ApiStatus', status)
+    if (status &gt;= 400) {
+        throw new IllegalStateException("API call for ${user} failed with HTTP ${status}")
+    }
+    message.setBody(responseText)
+    message.setHeader('Content-Type', 'application/json')
+    return message
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · reply from httpbin (fields may vary slightly)</span></div><pre><code>{
+  "authenticated": true,
+  "user": "abcuser"
+}</code></pre></div>
+    <div class="callout tip"><span class="c-title">The no-code alternative is usually better</span>For plain basic authentication, use a Request Reply step with an HTTP receiver adapter: Authentication <strong>Basic</strong>, Credential Name <code>ABC_HTTPBIN_USER</code>. The adapter reads the secure store, handles proxies, Cloud Connector, timeouts and monitoring for you. Use the script approach only when you must compute something from the secret: an HMAC signature, a custom token request, a hashed password field in a payload.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 CalculateTotals.groovy explained</h3>
+    <table>
+      <thead><tr><th>Line(s)</th><th>What it does</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td><code>Map&lt;String, BigDecimal&gt; taxRates = [IN: 0.18, ...]</code> inside <code>processData</code></td><td>Lookup table</td><td>Variables declared with <code>def</code> or a type at script level are local to the script body and <strong>not visible inside methods</strong>; declare them inside the method (or use a method that returns them)</td></tr>
+        <tr><td><code>root.Order.size() == 0</code></td><td>Mandatory check</td><td>GPath returns an empty result, not null, when nothing matches</td></tr>
+        <tr><td><code>message.getProperty('PricingDocNo') ?: '000000'</code></td><td>Number from the Content Modifier</td><td>Default makes local tests and simulation work</td></tr>
+        <tr><td><code>taxRates[country]</code> then <code>rate == null</code></td><td>Unknown country check</td><td>Failing loudly beats silently using 0 percent</td></tr>
+        <tr><td><code>o.Item.collect { i -&gt; ... [material: ..., net: ..., tax: ...] }</code></td><td>One map per line</td><td>Separates calculation from output, easy to test</td></tr>
+        <tr><td><code>(qty * price).setScale(2, RoundingMode.HALF_UP)</code></td><td>Net per line</td><td>Prices with more decimals (unit prices like 0.8525) are rounded at the agreed point</td></tr>
+        <tr><td><code>(net * rate).setScale(2, RoundingMode.HALF_UP)</code></td><td>Tax per line</td><td>The agreed rule; per-document rounding can differ by 0.01</td></tr>
+        <tr><td><code>lines.sum(BigDecimal.ZERO) { it.net }</code></td><td>Order totals</td><td>Start value avoids null for orders without items</td></tr>
+        <tr><td><code>new StreamingMarkupBuilder().bind { ... }</code></td><td>Builds the output XML</td><td>Element names are written as method calls; values are escaped automatically</td></tr>
+        <tr><td><code>XmlUtil.serialize(doc.toString())</code></td><td>Pretty output with declaration</td><td>Optional; <code>doc.toString()</code> alone is valid one-line XML</td></tr>
+        <tr><td><code>message.setProperty('PricedOrderCount', ...)</code></td><td>Result for monitoring or routing</td><td>Later steps do not need to parse again</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 BuildPricingJson.groovy explained</h3>
+    <table>
+      <thead><tr><th>Line(s)</th><th>What it does</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td><code>root.@documentNo.text()</code></td><td>Reads an attribute</td><td><code>@</code> selects attributes in GPath</td></tr>
+        <tr><td><code>root.Order.collect { o -&gt; [...] }</code></td><td>One map per order</td><td>Maps keep insertion order, so the JSON field order is predictable</td></tr>
+        <tr><td><code>i.Quantity.text() as Integer</code></td><td>Quantity as JSON number</td><td>The web shop contract wants a number here</td></tr>
+        <tr><td>Amounts as <code>text()</code></td><td>Amounts as JSON strings</td><td>Exact decimals survive every JSON parser; SAP OData V2 also sends decimals as strings</td></tr>
+        <tr><td><code>JsonOutput.prettyPrint(JsonOutput.toJson(out))</code></td><td>JSON text</td><td>Drop <code>prettyPrint</code> in production to save bytes</td></tr>
+        <tr><td><code>setHeader('Content-Type', 'application/json')</code></td><td>Reply content type</td><td>The HTTPS sender returns it to the caller</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Variation 1: XML with namespaces</h3>
+    <p>Most SAP and partner XML uses namespaces. XmlSlurper offers a lenient way (match by local name) and a strict way (declare prefixes).</p>
+    <div class="code"><div class="code-head"><span>Groovy · NamespaceDemo.groovy</span></div><pre><code>import groovy.xml.XmlSlurper              // Groovy 4; delete on the 2.4 runtime
+
+String xml = '''&lt;ns0:Orders xmlns:ns0="http://abc-manufacturing.example.com/orders"
+                            xmlns:p="http://abc-manufacturing.example.com/partner"&gt;
+  &lt;ns0:Order status="OPEN"&gt;
+    &lt;ns0:OrderID&gt;4500000105&lt;/ns0:OrderID&gt;
+    &lt;p:PartnerRef&gt;WEB-7781&lt;/p:PartnerRef&gt;
+  &lt;/ns0:Order&gt;
+&lt;/ns0:Orders&gt;'''
+
+def root = new XmlSlurper().parseText(xml)          // namespace aware by default
+
+// 1. Lenient: unprefixed names match the local name in any namespace
+println root.Order[0].OrderID.text()                 // 4500000105
+println root.Order[0].@status.text()                 // OPEN (attribute)
+
+// 2. Strict: declare prefixes (they need not match the prefixes used in the document)
+root.declareNamespace(abc: 'http://abc-manufacturing.example.com/orders',
+                      prt: 'http://abc-manufacturing.example.com/partner')
+println root.'abc:Order'[0].'abc:OrderID'.text()    // 4500000105
+println root.'abc:Order'[0].'prt:PartnerRef'.text() // WEB-7781
+println root.'abc:Order'[0].'abc:PartnerRef'.text() // empty line: wrong namespace
+
+// 3. Search anywhere in the tree
+println root.'**'.findAll { it.name() == 'OrderID' }*.text()   // [4500000105]</code></pre></div>
+    <p>Output: <code>4500000105</code>, <code>OPEN</code>, <code>4500000105</code>, <code>WEB-7781</code>, an empty line, <code>[4500000105]</code>. Use the strict form when two namespaces contain elements with the same name (for example an SAP <code>Status</code> and a partner <code>Status</code>).</p>
+
+    <h3>Variation 2: building XML with MarkupBuilder and with namespaces</h3>
+    <div class="code"><div class="code-head"><span>Groovy · MarkupDemo.groovy</span></div><pre><code>import groovy.xml.MarkupBuilder
+import groovy.xml.StreamingMarkupBuilder
+
+// MarkupBuilder: writes to a Writer, pretty printed, good for small documents
+def sw = new StringWriter()
+def mb = new MarkupBuilder(sw)
+mb.doubleQuotes = true
+mb.Ack(version: '1') {
+    OrderID('4500000101')
+    Status('RECEIVED')
+    Note('Steel &amp; Carton &lt;urgent&gt;')          // special characters are escaped for you
+}
+println sw.toString()
+
+// StreamingMarkupBuilder: builds lazily, supports namespaces and the XML declaration
+def smb = new StreamingMarkupBuilder()
+smb.encoding = 'UTF-8'
+smb.useDoubleQuotes = true
+def doc = smb.bind {
+    mkp.xmlDeclaration()
+    mkp.declareNamespace(ns0: 'http://abc-manufacturing.example.com/orders')
+    'ns0:Ack' {
+        'ns0:OrderID'('4500000101')
+        'ns0:Status'('RECEIVED')
+    }
+}
+println doc.toString()</code></pre></div>
+    <div class="code"><div class="code-head"><span>Text · output</span></div><pre><code>&lt;Ack version="1"&gt;
+  &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+  &lt;Status&gt;RECEIVED&lt;/Status&gt;
+  &lt;Note&gt;Steel &amp;amp; Carton &amp;lt;urgent&amp;gt;&lt;/Note&gt;
+&lt;/Ack&gt;
+&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;ns0:Ack xmlns:ns0="http://abc-manufacturing.example.com/orders"&gt;&lt;ns0:OrderID&gt;4500000101&lt;/ns0:OrderID&gt;&lt;ns0:Status&gt;RECEIVED&lt;/ns0:Status&gt;&lt;/ns0:Ack&gt;</code></pre></div>
+    <p>Note how <code>&amp;</code> and <code>&lt;</code> were escaped automatically. Building XML by string concatenation (<code>"&lt;Note&gt;" + text + "&lt;/Note&gt;"</code>) breaks as soon as a customer name contains an ampersand.</p>
+
+    <h3>Variation 3: JSON in, XML out (and JsonBuilder)</h3>
+    <div class="code"><div class="code-head"><span>JSON · webshop.json</span></div><pre><code>{
+  "orders": [
+    {
+      "orderId": "4500000106",
+      "customer": "500000",
+      "country": "US",
+      "items": [
+        { "material": "FG100", "quantity": 1, "price": 2100 },
+        { "material": "PACK01", "quantity": 20, "price": 0.9 }
+      ]
+    }
+  ]
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · JsonToXml.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.json.JsonSlurper
+import groovy.xml.MarkupBuilder
+
+/*
+ * JsonToXml: web shop JSON orders into the ABC Orders XML format.
+ */
+def Message processData(Message message) {
+    def json = new JsonSlurper().parse(message.getBody(Reader))
+    def sw = new StringWriter()
+    def xml = new MarkupBuilder(sw)
+    xml.doubleQuotes = true
+    xml.Orders {
+        json.orders.each { o -&gt;
+            Order {
+                OrderID(o.orderId)
+                Customer(o.customer)
+                Country(o.country)
+                o.items.each { i -&gt;
+                    Item {
+                        Material(i.material)
+                        Quantity(i.quantity)
+                        Price((i.price as BigDecimal).setScale(2).toPlainString())
+                    }
+                }
+            }
+        }
+    }
+    message.setBody(sw.toString())
+    message.setHeader('Content-Type', 'application/xml')
+    return message
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · output</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000106&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;US&lt;/Country&gt;
+    &lt;Item&gt;
+      &lt;Material&gt;FG100&lt;/Material&gt;
+      &lt;Quantity&gt;1&lt;/Quantity&gt;
+      &lt;Price&gt;2100.00&lt;/Price&gt;
+    &lt;/Item&gt;
+    &lt;Item&gt;
+      &lt;Material&gt;PACK01&lt;/Material&gt;
+      &lt;Quantity&gt;20&lt;/Quantity&gt;
+      &lt;Price&gt;0.90&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <p><code>(i.price as BigDecimal).setScale(2)</code> turns <code>2100</code> into <code>2100.00</code> and <code>0.9</code> into <code>0.90</code>. <code>setScale(2)</code> without a rounding mode throws an <code>ArithmeticException</code> if digits would be lost (for example 0.905), which is a useful safety net for prices.</p>
+    <div class="code"><div class="code-head"><span>Groovy · JsonBuilderDemo.groovy</span></div><pre><code>import groovy.json.JsonBuilder
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
+// JsonBuilder: a DSL, handy when the structure is written by hand
+def jb = new JsonBuilder()
+jb {
+    documentNo 'PRC-000001'
+    status 'PRICED'
+    orders([[orderId: '4500000101', grossAmount: '39970.69'],
+            [orderId: '4500000102', grossAmount: '230.03']])
+}
+println jb.toPrettyString()
+
+// JsonOutput: turn any map or list into JSON (BigDecimal becomes a JSON number)
+println JsonOutput.toJson([orderId: '4500000101', total: new BigDecimal('39970.69'), tags: ['IN', 'GST']])
+
+// JsonSlurper: decimals become BigDecimal, integers Integer, null stays null
+def parsed = new JsonSlurper().parseText('{"price": 12.35, "qty": 10, "ok": true, "note": null}')
+println parsed.price.getClass().name + ' ' + parsed.qty.getClass().name + ' ' + parsed.ok + ' ' + parsed.note</code></pre></div>
+    <div class="code"><div class="code-head"><span>Text · output</span></div><pre><code>{
+    "documentNo": "PRC-000001",
+    "status": "PRICED",
+    "orders": [
+        {
+            "orderId": "4500000101",
+            "grossAmount": "39970.69"
+        },
+        {
+            "orderId": "4500000102",
+            "grossAmount": "230.03"
+        }
+    ]
+}
+{"orderId":"4500000101","total":39970.69,"tags":["IN","GST"]}
+java.math.BigDecimal java.lang.Integer true null</code></pre></div>
+
+    <h3>Variation 4: streaming a large payload</h3>
+    <p>For a 200 MB order file you want counts and a control total, not a tree. StAX reads one event at a time from <code>getBody(Reader)</code>.</p>
+    <div class="code"><div class="code-head"><span>Groovy · StreamCount.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import javax.xml.stream.XMLInputFactory
+import javax.xml.stream.XMLStreamConstants
+
+/*
+ * StreamCount: counts orders, items and total quantity without building a tree.
+ * Memory use stays small even for very large payloads.
+ */
+def Message processData(Message message) {
+    Reader reader = message.getBody(Reader)
+    def factory = XMLInputFactory.newInstance()
+    factory.setProperty(XMLInputFactory.SUPPORT_DTD, false)                       // no DTDs
+    factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false)   // no external entities
+    def xr = factory.createXMLStreamReader(reader)
+    int orders = 0
+    int items = 0
+    BigDecimal totalQty = BigDecimal.ZERO
+    try {
+        while (xr.hasNext()) {
+            if (xr.next() == XMLStreamConstants.START_ELEMENT) {
+                switch (xr.getLocalName()) {
+                    case 'Order':    orders++; break
+                    case 'Item':     items++; break
+                    case 'Quantity': totalQty += new BigDecimal(xr.getElementText().trim()); break
+                }
+            }
+        }
+    } finally {
+        xr.close()
+    }
+    message.setProperty('OrderCount', orders)
+    message.setProperty('ItemCount', items)
+    message.setProperty('TotalQuantity', totalQty.toPlainString())
+    return message
+}</code></pre></div>
+    <p>With <code>orders-pricing.xml</code> the properties are <code>OrderCount = 3</code>, <code>ItemCount = 6</code>, <code>TotalQuantity = 27</code>. Points to remember:</p>
+    <ul>
+      <li><code>getBody(Reader)</code> and <code>getBody(InputStream)</code> avoid creating a full String copy. Whether the body can be read again by a later step depends on the runtime's stream caching; if your script consumes the stream and later steps need the body, test it, or set the body again.</li>
+      <li>Disable DTDs and external entities on every XML parser you create (XXE protection).</li>
+      <li>For CSV use <code>message.getBody(Reader).eachLine { line, number -&gt; ... }</code>.</li>
+      <li>If you must transform every record of a huge file, prefer a streaming splitter (<a href="12-splitters.html">Topic 12</a>) and process each record in a small script.</li>
+    </ul>
+
+    <h3>Variation 5: Secure Parameter (API key) from the secure store</h3>
+    <div class="code"><div class="code-head"><span>Groovy · ReadApiKey.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import com.sap.it.api.ITApiFactory
+import com.sap.it.api.securestore.SecureStoreService
+
+def Message processData(Message message) {
+    def secureStore = ITApiFactory.getService(SecureStoreService.class, null)
+    // Community examples read a deployed Secure Parameter through getUserCredential:
+    // the secret is returned by getPassword(). Check the Script API reference of your
+    // release for a dedicated secure parameter method before relying on this.
+    def param = secureStore.getUserCredential('ABC_PARTNER_APIKEY')
+    if (param == null) {
+        throw new IllegalStateException('Secure parameter ABC_PARTNER_APIKEY is not deployed')
+    }
+    String apiKey = new String(param.getPassword())
+    message.setHeader('X-API-Key', apiKey)   // header only because the receiver needs it; delete it afterwards
+    return message
+}</code></pre></div>
+    <p>A header is visible in trace. If the HTTP receiver can reference the secure parameter itself (some adapters and authentication types can), prefer that. Otherwise set the header immediately before the receiver and delete it right after the call.</p>
+
+    <h3>Variation 6: Value Mapping API</h3>
+    <div class="code"><div class="code-head"><span>Groovy · MapMaterial.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import com.sap.it.api.ITApiFactory
+import com.sap.it.api.mapping.ValueMappingApi
+
+def Message processData(Message message) {
+    def vm = ITApiFactory.getApi(ValueMappingApi.class, null)
+    String material = message.getHeader('Material', String) ?: ''
+    // agency S4 / identifier Material  to  agency WMS / identifier Article (value mapping ABC_VM_Material)
+    String article = vm.getMappedValue('S4', 'Material', material, 'WMS', 'Article')
+    if (article == null) {
+        throw new IllegalArgumentException("No WMS article for material ${material} in ABC_VM_Material")
+    }
+    message.setProperty('WmsArticle', article)
+    return message
+}</code></pre></div>
+    <p>The agencies and identifiers must match the value mapping exactly (case-sensitive). <code>getMappedValue</code> returns null when there is no entry, so decide explicitly what happens then. In a graphical mapping, the standard value mapping function is usually the better place (<a href="17-mapping-functions-value-mapping.html">Topic 17</a>).</p>
+
+    <h3>Variation 7: Number range from a script</h3>
+    <p>The documented, safe way is the Content Modifier with source type Number Range (Part B), then <code>message.getProperty('PricingDocNo')</code> in the script. If you need a number inside a loop in a script, a Number Range Configuration service has been shown in community examples; treat the exact names below as something to <strong>verify in your release's Script API reference</strong> before use:</p>
+    <div class="code"><div class="code-head"><span>Groovy · NextNumber.groovy (verify API names on your tenant)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import com.sap.it.api.ITApiFactory
+import com.sap.it.api.nrc.NumberRangeConfigurationService   // verify package and class name
+
+def Message processData(Message message) {
+    def nrService = ITApiFactory.getService(NumberRangeConfigurationService.class, null)
+    String next = nrService.getNextValuefromNumberRange('ABC_NR_PRICING', null)   // verify method name
+    message.setProperty('PricingDocNo', next)
+    return message
+}</code></pre></div>
+    <p>If deployment fails with "unable to resolve class", the API is not available under these names on your runtime: fall back to the Content Modifier.</p>
+
+    <h3>Variation 8: unit tests with Spock and Gradle (open source)</h3>
+    <p>Put the CPI scripts in <code>scripts/</code>, the mock <code>Message</code> from Topic 21 in the test sources, and the tests next to it. Gradle downloads Groovy, Spock and JUnit for you.</p>
+    <div class="code"><div class="code-head"><span>Text · project layout</span></div><pre><code>abc-cpi-scripts/
+  build.gradle
+  scripts/
+    CalculateTotals.groovy            (exact copy of the CPI script)
+    BuildPricingJson.groovy
+  src/test/groovy/
+    CalculateTotalsSpec.groovy
+    com/sap/gateway/ip/core/customdev/util/Message.groovy   (mock from Topic 21)
+  src/test/resources/
+    orders-pricing.xml</code></pre></div>
+    <div class="code"><div class="code-head"><span>Gradle · build.gradle</span></div><pre><code>plugins {
+    id 'groovy'
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // Match the major Groovy version of your CPI runtime
+    testImplementation 'org.apache.groovy:groovy:4.0.21'
+    testImplementation 'org.apache.groovy:groovy-xml:4.0.21'
+    testImplementation 'org.apache.groovy:groovy-json:4.0.21'
+    testImplementation 'org.spockframework:spock-core:2.3-groovy-4.0'
+}
+
+test {
+    useJUnitPlatform()
+    testLogging { events 'passed', 'failed' }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · src/test/groovy/CalculateTotalsSpec.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import groovy.xml.XmlSlurper
+import spock.lang.Specification
+import spock.lang.Unroll
+
+class CalculateTotalsSpec extends Specification {
+
+    Script script
+
+    def setup() {
+        // Load the CPI script exactly as it is deployed
+        def shell = new GroovyShell(this.class.classLoader, new Binding())
+        script = shell.parse(new File('scripts/CalculateTotals.groovy'))
+    }
+
+    private Message run(String xml, String docNo = '000001') {
+        def message = new Message()
+        message.setBody(xml)
+        message.setProperty('PricingDocNo', docNo)
+        script.invokeMethod('processData', message)
+        return message
+    }
+
+    private static String order(String country, String qty, String price) {
+        """&lt;Orders&gt;&lt;Order&gt;&lt;OrderID&gt;4500000199&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;
+           &lt;Country&gt;${country}&lt;/Country&gt;&lt;Currency&gt;XXX&lt;/Currency&gt;
+           &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;${qty}&lt;/Quantity&gt;&lt;Price&gt;${price}&lt;/Price&gt;&lt;/Item&gt;
+           &lt;/Order&gt;&lt;/Orders&gt;"""
+    }
+
+    def "sample file gives the agreed totals"() {
+        when:
+        def out = new XmlSlurper().parseText(run(new File('src/test/resources/orders-pricing.xml').text).getBody(String))
+
+        then:
+        out.@documentNo.text() == 'PRC-000001'
+        out.Order.size() == 3
+        out.Order[0].GrossAmount.text() == '39970.69'
+        out.Order[1].GrossAmount.text() == '230.03'
+        out.Order[2].TaxAmount.text() == '21.16'
+    }
+
+    @Unroll
+    def "tax for #country on #qty x #price is #tax"() {
+        when:
+        def out = new XmlSlurper().parseText(run(order(country, qty, price)).getBody(String))
+
+        then:
+        out.Order[0].TaxAmount.text() == tax
+        out.Order[0].GrossAmount.text() == gross
+
+        where:
+        country | qty | price     || tax       | gross
+        'IN'    | '3' | '1249.99' || '674.99'  | '4424.96'
+        'DE'    | '4' | '0.85'    || '0.65'    | '4.05'
+        'NZ'    | '7' | '20.15'   || '21.16'   | '162.21'
+        'US'    | '1' | '2100.00' || '0.00'    | '2100.00'
+    }
+
+    def "unknown country is rejected with a clear message"() {
+        when:
+        run(order('FR', '1', '10.00'))
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message == "Order 4500000199: no tax rate for country 'FR'"
+    }
+
+    def "negative quantity is rejected"() {
+        when:
+        run(order('IN', '-1', '10.00'))
+
+        then:
+        thrown(IllegalArgumentException)
+    }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · run the tests</span></div><pre><code>cd abc-cpi-scripts
+gradle test
+# Expected: all tests passed (1 sample-file test, 4 rows of the data table, 2 rejection tests)
+# HTML report: build/reports/tests/test/index.html</code></pre></div>
+    <table>
+      <thead><tr><th>Spock element</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>class ... extends Specification</code></td><td>A test class</td></tr>
+        <tr><td><code>def setup()</code></td><td>Runs before every test: loads the script with <code>GroovyShell</code></td></tr>
+        <tr><td><code>def "sample file gives the agreed totals"()</code></td><td>A test method with a readable name</td></tr>
+        <tr><td><code>when:</code> / <code>then:</code></td><td>Action and expectations; every line in <code>then:</code> is an assertion</td></tr>
+        <tr><td><code>where:</code> table with <code>||</code></td><td>Data-driven test: one run per row, inputs left of <code>||</code>, expected values right</td></tr>
+        <tr><td><code>@Unroll</code> with <code>#country</code></td><td>Each row appears as its own named test in the report</td></tr>
+        <tr><td><code>thrown(IllegalArgumentException)</code></td><td>Expects the exception and returns it for further checks</td></tr>
+      </tbody>
+    </table>
+    <p>The same check with plain JUnit 5 (add <code>testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'</code>):</p>
+    <div class="code"><div class="code-head"><span>Groovy · src/test/groovy/CalculateTotalsTest.groovy (JUnit 5)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import org.junit.jupiter.api.Test
+import static org.junit.jupiter.api.Assertions.assertEquals
+import static org.junit.jupiter.api.Assertions.assertThrows
+
+class CalculateTotalsTest {
+    private Script load() {
+        new GroovyShell(this.class.classLoader, new Binding()).parse(new File('scripts/CalculateTotals.groovy'))
+    }
+
+    @Test
+    void unknownCountryIsRejected() {
+        def message = new Message()
+        message.setBody('&lt;Orders&gt;&lt;Order&gt;&lt;OrderID&gt;1&lt;/OrderID&gt;&lt;Country&gt;FR&lt;/Country&gt;&lt;/Order&gt;&lt;/Orders&gt;')
+        def e = assertThrows(IllegalArgumentException) { load().invokeMethod('processData', message) }
+        assertEquals("Order 1: no tax rate for country 'FR'", e.message)
+    }
+}</code></pre></div>
+    <p>To test scripts that call <code>ITApiFactory</code>, add small stand-in classes with the same package names to your test sources and register a fake service, as in this local runner for <code>CallWithCredential.groovy</code>:</p>
+    <div class="code"><div class="code-head"><span>Groovy · src/test/groovy/com/sap/it/api/ITApiFactory.groovy (stand-in)</span></div><pre><code>package com.sap.it.api
+
+/*
+ * Local stand-in for CPI's ITApiFactory. Tests register fake services here.
+ * Only for laptops: the real class is provided by the CPI runtime.
+ */
+class ITApiFactory {
+    static Map&lt;Class, Object&gt; registry = [:]
+
+    static Object getService(Class type, Object context) {
+        return registry.get(type)
+    }
+
+    static Object getApi(Class type, Object context) {
+        return registry.get(type)
+    }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · .../securestore/SecureStoreService.groovy (stand-in)</span></div><pre><code>package com.sap.it.api.securestore
+
+/* Local stand-in: only the method the scripts use. */
+interface SecureStoreService {
+    UserCredential getUserCredential(String alias)
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · .../securestore/UserCredential.groovy (stand-in)</span></div><pre><code>package com.sap.it.api.securestore
+
+/* Local stand-in: user name and password (char[] as in CPI). */
+class UserCredential {
+    private String username
+    private char[] password
+
+    UserCredential(String username, String password) {
+        this.username = username
+        this.password = password.toCharArray()
+    }
+
+    String getUsername() { return username }
+    char[] getPassword() { return password }
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · runCredential.groovy (local runner)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import com.sap.it.api.ITApiFactory
+import com.sap.it.api.securestore.SecureStoreService
+import com.sap.it.api.securestore.UserCredential
+
+// Fake secure store with one credential, same name as on the tenant
+ITApiFactory.registry[SecureStoreService] = [
+    getUserCredential: { String alias -&gt;
+        alias == 'ABC_HTTPBIN_USER' ? new UserCredential('abcuser', 'Abc-Pass-2026') : null
+    }
+] as SecureStoreService
+
+def message = new Message()
+def shell = new GroovyShell(this.class.classLoader, new Binding(messageLogFactory: new MockMessageLogFactory()))
+def script = shell.parse(new File('../CallWithCredential.groovy'))
+script.invokeMethod('processData', message)
+println "HTTP ${message.getProperty('ApiStatus')}"
+println message.getBody(String)</code></pre></div>
+    <p>The map-to-interface coercion (<code>[getUserCredential: {...}] as SecureStoreService</code>) creates a fake service in one line. For the HTTP part, point <code>TargetBaseUrl</code> to a local <a href="https://wiremock.org" target="_blank" rel="noopener">WireMock</a> instance in tests so they run without internet.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>ABC sells to XYZ Retail Ltd. (customer <code>500000</code>) through a partner marketplace. When S/4HANA <code>S4D</code> creates a sales order, CPI must send it to the marketplace's REST API as JSON with totals per order, sign the request with an HMAC-SHA256 signature computed from the body and a shared secret (the marketplace's rule), and give each transmission a running number <code>MKT-00000001</code> that the marketplace uses for reconciliation. Orders above INR 5,00,000 gross must be flagged for manual approval. The secret must never appear in logs, trace exports or tickets.</p>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant S4 as S4D via Cloud Connector
+  participant CPI as CPI ABC_S4_to_MKT_SalesOrder
+  participant SS as Secure Store
+  participant MKT as Marketplace REST API
+  S4->>CPI: Sales order XML
+  CPI->>CPI: Content Modifier TransmissionNo from number range ABC_NR_MKT
+  CPI->>CPI: Groovy CalculateTotals and approval flag
+  CPI->>CPI: Groovy BuildMarketplaceJson
+  CPI->>SS: getUserCredential ABC_MKT_SECRET
+  SS-->>CPI: secret as char array
+  CPI->>CPI: Groovy SignRequest sets X-Signature header
+  CPI->>MKT: HTTP POST JSON with signature
+  MKT-->>CPI: 201 Created
+  CPI->>CPI: Content Modifier deletes X-Signature
+</pre>
+      <div class="diagram-caption">Figure: Scripts calculate, build and sign; the HTTP receiver adapter sends. The secret is used in memory only.</div>
+    </div>
+
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Totals</td><td>Groovy with BigDecimal, rule per line HALF_UP</td><td>Same rule as S/4HANA pricing; tested with Spock including the 0.645 edge case</td></tr>
+        <tr><td>JSON</td><td>Groovy (maps plus JsonOutput)</td><td>Exact field names, amounts as strings, arrays even for one item (the standard converter would need extra settings for that)</td></tr>
+        <tr><td>Running number</td><td>Content Modifier Number Range <code>ABC_NR_MKT</code>, field length 8</td><td>Documented, no API risk; gaps on failures accepted by the marketplace</td></tr>
+        <tr><td>Signature</td><td>Groovy with <code>javax.crypto.Mac</code> and the secret from <code>SecureStoreService</code></td><td>No adapter can compute this partner-specific signature</td></tr>
+        <tr><td>Sending</td><td>HTTP receiver adapter, not <code>HttpURLConnection</code></td><td>Timeouts, retries, monitoring and connectivity handled by the platform</td></tr>
+        <tr><td>Errors</td><td>Data errors (unknown country, bad quantity) as <code>IllegalArgumentException</code>, alert to <code>integration-support@abc-manufacturing.example.com</code></td><td>Support sees "Order 4500000107: no tax rate for country 'FR'" instead of a stack trace</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build summary: the signing script</h3>
+    <div class="code"><div class="code-head"><span>Groovy · SignRequest.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import com.sap.it.api.ITApiFactory
+import com.sap.it.api.securestore.SecureStoreService
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+def Message processData(Message message) {
+    def secureStore = ITApiFactory.getService(SecureStoreService.class, null)
+    def credential = secureStore.getUserCredential('ABC_MKT_SECRET')
+    if (credential == null) {
+        throw new IllegalStateException('Credential ABC_MKT_SECRET is not deployed')
+    }
+    byte[] key  = new String(credential.getPassword()).getBytes('UTF-8')
+    byte[] body = message.getBody(String).getBytes('UTF-8')
+
+    Mac mac = Mac.getInstance('HmacSHA256')
+    mac.init(new SecretKeySpec(key, 'HmacSHA256'))
+    String signature = mac.doFinal(body).encodeHex().toString()
+
+    message.setHeader('X-Signature', signature)            // the signature, never the secret
+    message.setHeader('X-Transmission-No', 'MKT-' + message.getProperty('TransmissionNo'))
+    return message
+}</code></pre></div>
+
+    <h3>Test data in, result out</h3>
+    <table>
+      <thead><tr><th>Input</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td>Order 4500000101 (IN, gross 39970.69)</td><td>JSON sent with <code>approvalRequired: false</code>, <code>X-Transmission-No: MKT-00000042</code>, 201 from marketplace</td></tr>
+        <tr><td>Order 4500000108 (IN, 20 x FG100 at 15000.00, gross 354000.00)</td><td>Below the 5,00,000 threshold: no approval flag</td></tr>
+        <tr><td>Order 4500000109 (IN, 30 x FG100, gross 531000.00)</td><td><code>approvalRequired: true</code></td></tr>
+        <tr><td>Order 4500000110 (country FR)</td><td>No call to the marketplace; MPL Failed with the clear text; alert mail</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Monitoring in production</h3>
+    <ul>
+      <li>Custom header properties: <code>OrderID</code>, <code>TransmissionNo</code>, <code>GrossAmount</code> (written by the shared logging script from Topic 21).</li>
+      <li>No payload attachments in PROD; signature header deleted after the call so it does not show in later trace steps.</li>
+      <li>Weekly reconciliation: the marketplace's list of transmission numbers is compared with the number range's current value; gaps are explained by Failed MPLs.</li>
+      <li>Secret rotation: the administrator edits <code>ABC_MKT_SECRET</code> in Security Material and deploys it; no iFlow change, no transport.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>Testing pyramid for scripts</h3>
+    <ol>
+      <li><strong>Unit tests</strong> (Spock/JUnit, seconds): every calculation rule, every rejection, rounding edge cases (0.645, 0.005, large quantities), empty and missing elements.</li>
+      <li><strong>Simulation</strong> (minutes): the scripts in the real CPI runtime libraries with the sample payload.</li>
+      <li><strong>Deployed tests</strong> (minutes): number range, secure store, exception subprocess, HTTP status codes, MPL.</li>
+    </ol>
+
+    <h3>Request details</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Pricing iFlow</th><th>Credential iFlow</th></tr></thead>
+      <tbody>
+        <tr><td>Method</td><td>POST</td><td>POST (empty body)</td></tr>
+        <tr><td>URL pattern</td><td><code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/pricing/v1</code></td><td><code>.../http/abc/cred/check/v1</code></td></tr>
+        <tr><td>Headers</td><td><code>Authorization: Bearer &lt;token&gt;</code>, <code>Content-Type: application/xml</code></td><td><code>Authorization: Bearer &lt;token&gt;</code></td></tr>
+        <tr><td>Body</td><td><code>orders-pricing.xml</code> or a variant</td><td>none</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>#</th><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Happy path, three countries</td><td><code>orders-pricing.xml</code></td><td>200; gross 39970.69 / 230.03 / 162.21; documentNo PRC-nnnnnn</td><td>Reply JSON; Manage Stores current value +1</td></tr>
+        <tr><td>2</td><td>Second call</td><td>Same file</td><td>documentNo increased by one</td><td>Reply JSON</td></tr>
+        <tr><td>3</td><td>Unknown country</td><td>DE changed to FR</td><td>400; category DATA; message names order and country</td><td>Reply JSON; MPL; ErrorCategory property</td></tr>
+        <tr><td>4</td><td>Negative quantity</td><td><code>&lt;Quantity&gt;-1&lt;/Quantity&gt;</code></td><td>400; "quantity must be positive"</td><td>Reply JSON</td></tr>
+        <tr><td>5</td><td>Invalid number</td><td><code>&lt;Price&gt;12,35&lt;/Price&gt;</code></td><td>500; category TECHNICAL (NumberFormatException)</td><td>Reply JSON; decide whether this should be DATA and extend the script</td></tr>
+        <tr><td>6</td><td>Empty Orders</td><td><code>&lt;Orders/&gt;</code></td><td>400; "no Order element"</td><td>Reply JSON</td></tr>
+        <tr><td>7</td><td>Credential call</td><td>Credential iFlow</td><td>200; <code>"authenticated": true</code></td><td>Reply JSON; MPL Completed</td></tr>
+        <tr><td>8</td><td>Wrong password in Security Material</td><td>Change password, deploy, call</td><td>500 from CPI; MPL text "API call for abcuser failed with HTTP 401"</td><td>MPL error details</td></tr>
+        <tr><td>9</td><td>Credential not deployed</td><td><code>CredentialName</code> = <code>ABC_DOES_NOT_EXIST</code></td><td>500; MPL error mentions the alias</td><td>MPL error details</td></tr>
+        <tr><td>10</td><td>Large payload</td><td>5,000 orders generated by a script</td><td>Completes; check processing time and no memory errors</td><td>MPL duration; compare with the StAX variant</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · tests 3 and 6</span></div><pre><code># 3: unknown country
+sed 's#&lt;Country&gt;DE&lt;/Country&gt;#&lt;Country&gt;FR&lt;/Country&gt;#' orders-pricing.xml &gt; orders-fr.xml
+curl -s -w "\nHTTP %{http_code}\n" -X POST "$ENDPOINT" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" --data-binary @orders-fr.xml
+
+# 6: no orders
+curl -s -w "\nHTTP %{http_code}\n" -X POST "$ENDPOINT" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" --data-binary "&lt;Orders/&gt;"</code></pre></div>
+    <div class="code"><div class="code-head"><span>Groovy · GenerateBigFile.groovy (local, creates orders-5000.xml for test 10)</span></div><pre><code>def countries = ['IN', 'DE', 'NZ']
+new File('orders-5000.xml').withWriter('UTF-8') { w -&gt;
+    w &lt;&lt; '&lt;Orders&gt;\n'
+    (1..5000).each { n -&gt;
+        String c = countries[n % 3]
+        w &lt;&lt; "  &lt;Order&gt;&lt;OrderID&gt;${4600000000 + n}&lt;/OrderID&gt;&lt;Customer&gt;500000&lt;/Customer&gt;" +
+             "&lt;Country&gt;${c}&lt;/Country&gt;&lt;Currency&gt;INR&lt;/Currency&gt;" +
+             "&lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;${n % 7 + 1}&lt;/Quantity&gt;&lt;Price&gt;15000.00&lt;/Price&gt;&lt;/Item&gt;" +
+             "&lt;/Order&gt;\n"
+    }
+    w &lt;&lt; '&lt;/Orders&gt;\n'
+}
+println 'orders-5000.xml written'</code></pre></div>
+
+    <h3>What to check in Monitor</h3>
+    <ul>
+      <li><strong>MPL status and step</strong>: which Groovy step failed, and the exception text.</li>
+      <li><strong>Properties</strong> written by the scripts (<code>ErrorCategory</code>, <code>PricedOrderCount</code>).</li>
+      <li><strong>Manage Stores → Number Ranges</strong>: current value of <code>ABC_NR_PRICING</code>.</li>
+      <li><strong>Security Material</strong>: status Deployed for <code>ABC_HTTPBIN_USER</code>; the last modified date tells you when someone changed it.</li>
+      <li><strong>Trace</strong>: confirm that no password appears in any header or property after <code>Call With Credential</code>.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h4>Problem 1: Script-level variable not visible</h4>
+    <table>
+      <thead><tr><th>Symptom / error text</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td><code>No such property: taxRates for class: Script1</code> (class name varies)</td><td>MPL error details at runtime</td><td>A variable declared with <code>def</code> or a type at the top of the script is local to the script body and invisible in <code>processData</code></td><td>Move it into the method, or remove <code>def</code> (binding variable), or use <code>@groovy.transform.Field</code></td><td>Unit tests call <code>processData</code>, so they catch it</td></tr></tbody>
+    </table>
+
+    <h4>Problem 2: Empty values from namespaced XML</h4>
+    <table>
+      <thead><tr><th>Symptom / error text</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>No error, but totals are 0 or an exception "no Order element" although the payload has orders</td><td>Reply, trace</td><td>Prefixed GPath with an undeclared or wrong namespace URI, or the element path does not match (root element is the parsed result already)</td><td>Use local names or <code>declareNamespace</code> with the exact URI; remember <code>root</code> is the document element, so <code>root.Order</code>, not <code>root.Orders.Order</code></td><td>Test with a real partner sample, not a hand-made one without namespaces</td></tr></tbody>
+    </table>
+
+    <h4>Problem 3: Off by 0.01</h4>
+    <table>
+      <thead><tr><th>Symptom / error text</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Receiver rejects totals or finance reports differences of 0.01</td><td>Receiver error, reconciliation</td><td>double arithmetic, <code>new BigDecimal(double)</code>, or a different rounding point (document level vs line level) or mode</td><td>BigDecimal from text, explicit <code>setScale</code> at the agreed point and mode</td><td>Write the rounding rule into the spec; Spock data table with edge cases</td></tr></tbody>
+    </table>
+
+    <h4>Problem 4: Division throws</h4>
+    <table>
+      <thead><tr><th>Symptom / error text</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td><code>Non-terminating decimal expansion; no exact representable decimal result.</code></td><td>MPL error details</td><td><code>BigDecimal.divide()</code> without scale on a result like 100/3</td><td><code>a.divide(b, 2, RoundingMode.HALF_UP)</code></td><td>Code review rule: no divide without scale</td></tr></tbody>
+    </table>
+
+    <h4>Problem 5: Credential problems</h4>
+    <table>
+      <thead><tr><th>Symptom / error text</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Alias not found, or the target returns HTTP 401</td><td>MPL error details; your exception text</td><td>Security material not created or not deployed in this tenant, name typo (case), wrong password after rotation, or trailing space in user</td><td><span class="path">Monitor → Security Material</span>: check name, status Deployed, re-enter password, deploy</td><td>Alias names in externalized parameters; a post-transport checklist per tenant</td></tr></tbody>
+    </table>
+
+    <h4>Problem 6: Out of memory or very slow messages</h4>
+    <table>
+      <thead><tr><th>Symptom / error text</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Messages fail with memory-related errors, or other iFlows slow down while large files are processed</td><td>MPL, tenant health, operations alerts</td><td>Several full copies and trees of a large payload (<code>getBody(String)</code> plus XmlSlurper plus builder output, repeated in several scripts)</td><td>StAX or line reading, streaming splitter, one parse per message with results in properties</td><td>Performance test with the largest real file before go-live</td></tr></tbody>
+    </table>
+
+    <h4>Problem 7: API class not found at deployment</h4>
+    <table>
+      <thead><tr><th>Symptom / error text</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td><code>unable to resolve class ...</code></td><td>Deployment status Error</td><td>Wrong package of an SAP API class (copied from an old blog), or Groovy 2.4 vs 4 import differences for XML classes</td><td>Check the Script API reference of your release; adjust imports</td><td>Compile locally against the Script API JAR or stand-ins with the documented names</td></tr></tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Advanced script problem"] --> B{"Deployment error?"}
+  B -- "Yes" --> C["Check imports, Groovy version, API class names"]
+  B -- "No" --> D{"Wrong numbers?"}
+  D -- "Yes" --> E["Check BigDecimal from text, scale, rounding point"]
+  D -- "No" --> F{"Empty values?"}
+  F -- "Yes" --> G["Check namespaces and GPath root"]
+  F -- "No" --> H{"Credential or 401?"}
+  H -- "Yes" --> I["Check alias, Deployed status, password"]
+  H -- "No" --> J{"Slow or memory errors?"}
+  J -- "Yes" --> K["Stream, split, parse once"]
+  J -- "No" --> L["Run unit test with the failing payload"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshooting path for payload, calculation and secure store scripts.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <h3>What tutorials skip</h3>
+    <ul>
+      <li><strong>CPI should not be your tax engine.</strong> Calculations in CPI are fine for controls, conversions and partner-specific formats. Legal tax determination belongs in the ERP. If you must calculate, document the rule and get finance sign-off.</li>
+      <li><strong>Rounding point beats rounding mode.</strong> Rounding per line and summing gives a different total than summing and rounding once. Both are "correct"; only one matches the other system.</li>
+      <li><strong>Currencies.</strong> Never sum across currencies; know the decimals of each currency; exchange rates come from the ERP, not from a script.</li>
+      <li><strong>Secrets live only in local variables.</strong> Do not put a password into a property "for later": properties appear in trace and can be dumped by helper scripts. Read the credential right where you need it.</li>
+      <li><strong>Prefer adapters for HTTP.</strong> <code>HttpURLConnection</code> in a script bypasses connectivity features (Cloud Connector proxy for on-premise targets, adapter-level retry and monitoring). Use it only for internet targets and only when no adapter can do the job.</li>
+      <li><strong>Number ranges and transports.</strong> Number ranges and security material are tenant objects; they are not transported with the package. A deployment checklist per tenant avoids "number range not found" on go-live day.</li>
+      <li><strong>Gaps in number ranges are normal.</strong> A number read by a message that later fails is not returned. If a partner requires gapless numbering, CPI number ranges are the wrong tool: let the ERP number the documents.</li>
+      <li><strong>XXE.</strong> Disable DTDs on parsers you create, especially for payloads from external partners.</li>
+      <li><strong>Test the script, not a copy.</strong> Load the exact CPI script file in tests with <code>GroovyShell</code>; copying logic into the test drifts within weeks.</li>
+    </ul>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td><code>new BigDecimal(text)</code> and explicit <code>setScale</code></td><td><code>toDouble()</code>, <code>new BigDecimal(double)</code>, <code>divide()</code> without scale</td></tr>
+        <tr><td>Build XML and JSON with builders or maps</td><td>Concatenate strings into XML or JSON</td></tr>
+        <tr><td>Stream big payloads with StAX or a splitter</td><td>Call <code>getBody(String)</code> in five scripts on a 100 MB file</td></tr>
+        <tr><td>Read credentials with <code>SecureStoreService</code> at the point of use</td><td>Hard-code passwords or store them in properties or externalized parameters</td></tr>
+        <tr><td>Use adapter Credential Name for standard authentication</td><td>Re-implement basic authentication in a script without need</td></tr>
+        <tr><td>Throw typed exceptions with business keys and map them in the exception subprocess</td><td>Return HTTP 200 with an error text in the body</td></tr>
+        <tr><td>Unit test every rule with Spock data tables</td><td>Test only the happy path in the tenant</td></tr>
+        <tr><td>Verify SAP API class names in the Script API reference of your release</td><td>Copy imports from a 2016 blog post</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story: the 0.01 that blocked invoices</span>A project computed invoice tax in CPI by summing net amounts first and applying the rate once. S/4HANA calculated per line. On invoices with many small lines the totals differed by one or two cents, and the customer's e-invoicing portal rejected them as inconsistent. The fix was one line (round per line), but it took two weeks to find because nobody had written down the rounding rule. Since then, the rule is part of every interface specification and has its own Spock data table.</div>
+    <div class="callout warn"><span class="c-title">War story: the password in the trace</span>A developer stored a partner password in an exchange property to reuse it in two scripts. During a production incident, trace was switched on and the trace export was attached to a support ticket, password included. The credential had to be rotated at the partner on a Friday night. Rule since then: secrets only in local variables, never in headers or properties, and a dump helper that masks known names.</div>
+    <div class="callout warn"><span class="c-title">War story: the 300 MB stock file</span>A nightly stock file grew from 20 MB to 300 MB after a new warehouse went live. The iFlow parsed it with XmlSlurper in two scripts and started failing with memory errors, which also slowed every other iFlow on the tenant at night. Rewriting the control-total script with StAX and moving per-record logic behind a streaming splitter fixed it. Lesson: ask for the largest realistic payload size during design, not after go-live.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. How do you parse XML in a CPI Groovy script, and what changes on the Groovy 4 runtime?</summary><div class="answer"><p><code>def root = new XmlSlurper().parseText(message.getBody(String))</code>, then navigate with GPath (<code>root.Order[0].OrderID.text()</code>). On Groovy 4 you must <code>import groovy.xml.XmlSlurper</code>; on 2.4 it is found automatically in <code>groovy.util</code>.</p></div></details>
+    <details class="qa"><summary>Q2. Why must amounts use BigDecimal instead of double?</summary><div class="answer"><p>double is binary floating point and cannot represent most decimal fractions exactly (0.1 + 0.2 = 0.30000000000000004). BigDecimal stores exact decimals and lets you define scale and rounding mode explicitly.</p></div></details>
+    <details class="qa"><summary>Q3. How do you create JSON from a Groovy map?</summary><div class="answer"><p><code>groovy.json.JsonOutput.toJson(map)</code>, optionally <code>JsonOutput.prettyPrint(...)</code>; or <code>new JsonBuilder(map).toString()</code>.</p></div></details>
+    <details class="qa"><summary>Q4. Which imports and calls read a User Credentials artifact?</summary><div class="answer"><p><code>com.sap.it.api.ITApiFactory</code>, <code>com.sap.it.api.securestore.SecureStoreService</code>, <code>com.sap.it.api.securestore.UserCredential</code>; <code>def ss = ITApiFactory.getService(SecureStoreService.class, null); def c = ss.getUserCredential('ABC_S4_USER'); c.getUsername(); new String(c.getPassword())</code>.</p></div></details>
+    <details class="qa"><summary>Q5. How does a script stop a message so the exception subprocess handles it?</summary><div class="answer"><p>By throwing an exception (for example <code>throw new IllegalArgumentException('Order 4500000101: ...')</code>). In the exception subprocess the exception is available as property <code>CamelExceptionCaught</code> and <code>${exception.message}</code>.</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. A partner needs an HMAC signature of the body with a shared secret. Design it.</summary><div class="answer"><p>Store the secret as User Credentials or Secure Parameter; Groovy step right before the receiver reads it with <code>SecureStoreService</code>, computes <code>Mac.getInstance('HmacSHA256')</code> over the exact bytes that will be sent, sets only the signature header; HTTP receiver sends; a Content Modifier deletes the header afterwards. No secret in properties or logs. Unit test with a known test vector.</p></div></details>
+    <details class="qa"><summary>Q7. Your totals differ from S/4HANA by 0.01 on some orders. How do you investigate?</summary><div class="answer"><p>Compare the rounding point (line vs document), rounding mode (HALF_UP vs HALF_EVEN), the source of the numbers (BigDecimal from text vs double), and price units. Reproduce with the failing order in a unit test, align with the S/4HANA pricing rule, add the case to the data table.</p></div></details>
+    <details class="qa"><summary>Q8. A 500 MB file must be checked for a control total. What do you do?</summary><div class="answer"><p>Read the body with <code>getBody(Reader)</code> and a StAX reader (or line by line for CSV), sum with BigDecimal, store the result in a property, and never build a tree or String of the whole payload. If records must be transformed, use a streaming splitter.</p></div></details>
+    <details class="qa"><summary>Q9. Business wants document numbers like PRC-000001 for every pricing call. How?</summary><div class="answer"><p>Number range <code>ABC_NR_PRICING</code> (min 1, max 999999, field length 6, rotate as agreed), read with a Content Modifier source type Number Range into a property, prefix in the script or in Simple. Explain that gaps happen on failures and that ranges must be created in each tenant.</p></div></details>
+    <details class="qa"><summary>Q10. When do you call an HTTP API from Groovy instead of using an adapter?</summary><div class="answer"><p>Rarely: when the call is part of a computation the adapter cannot express (custom token handshakes inside a loop, signature negotiations) and the target is reachable from the internet. Otherwise use Request Reply with an HTTP or OData receiver for connectivity, retries, monitoring and credential handling.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. "No such property: taxRates for class: Script..." although taxRates is defined at the top. Why?</summary><div class="answer"><p>A variable declared with <code>def</code> or a type at script level is a local variable of the script's run method, invisible inside <code>processData</code>. Declare it inside the method, use <code>@Field</code>, or drop <code>def</code> to make it a binding variable.</p></div></details>
+    <details class="qa"><summary>Q12. GPath returns empty strings for a namespaced payload. What do you check?</summary><div class="answer"><p>Whether you use prefixed names without <code>declareNamespace</code> or with a wrong URI, and whether your path starts at the right level (the parse result is already the root element). Unprefixed names match local names in any namespace.</p></div></details>
+    <details class="qa"><summary>Q13. The credential script works in DEV but fails in QA after transport. Why?</summary><div class="answer"><p>Security material is not transported. The User Credentials artifact must be created and deployed in QA under exactly the same name (with QA values). Same for number ranges.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. Where should calculations live: S/4HANA, CPI or the receiver?</summary><div class="answer"><p>Legally relevant calculations (tax, pricing) in the system of record (S/4HANA). CPI may compute derived values for formats and controls (totals for a partner format, control sums) using the same documented rules, tested with unit tests. The receiver should validate, not recalculate differently.</p></div></details>
+    <details class="qa"><summary>Q15. How do you make a team's Groovy scripts testable and safe at scale?</summary><div class="answer"><p>Scripts in Git mirrored from Script Collections; Gradle project with Spock tests loading the exact script files; mock <code>Message</code> and stand-ins for <code>ITApiFactory</code> services; CI pipeline running tests on every change; code review checklist (BigDecimal, no secrets in properties or logs, streaming for large payloads, typed exceptions, parser hardening); runtime version documented per iFlow.</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw the order pricing service with number range, scripts, error handling and tests.</summary><div class="answer"><p>HTTPS sender <code>/abc/order/pricing/v1</code> → Content Modifier (PricingDocNo from <code>ABC_NR_PRICING</code>) → Groovy CalculateTotals (BigDecimal per line HALF_UP, rates map, throws IllegalArgumentException for unknown country or bad quantity) → Groovy BuildPricingJson (maps plus JsonOutput, amounts as strings) → reply. Exception subprocess: Groovy BuildErrorReply walks the cause chain, sets <code>CamelHttpResponseCode</code> 400 or 500 and a JSON error → End Message. Outside: Spock data tables for every country and rounding edge, simulation, deployed negative tests, number range and secure store created per tenant.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">S-B-B-S-S</div>
+      <p><strong>Memory trick:</strong> "<strong>S</strong>lurp, <strong>B</strong>uild, <strong>B</strong>igDecimal, <strong>S</strong>tream, <strong>S</strong>ecure": read with Slurpers, write with Builders, count money with BigDecimal, Stream when big, keep secrets in the Secure store.</p>
+      <p><strong>One-line trick:</strong> Text in, BigDecimal through, setScale out.</p>
+      <p><strong>Real-life analogy:</strong> A bank teller reads forms, fills receipts, counts with a machine, weighs heavy sacks of coins without opening them all at once, and takes keys from the safe without showing them.</p>
+      <div class="flow-line"><span>Parse</span><i>→</i><span>Validate and throw</span><i>→</i><span>Calculate with BigDecimal</span><i>→</i><span>Build output</span><i>→</i><span>Unit test</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Remember</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Read XML / JSON</td><td><code>new XmlSlurper().parseText(s)</code>, <code>new JsonSlurper().parseText(s)</code></td></tr>
+        <tr><td>Write XML / JSON</td><td><code>StreamingMarkupBuilder().bind {}</code>, <code>MarkupBuilder(writer)</code>, <code>JsonOutput.toJson(map)</code></td></tr>
+        <tr><td>Money</td><td><code>new BigDecimal('12.35')</code>, <code>setScale(2, RoundingMode.HALF_UP)</code>, <code>toPlainString()</code></td></tr>
+        <tr><td>Stream</td><td><code>getBody(Reader)</code>, <code>XMLInputFactory</code>, <code>eachLine</code></td></tr>
+        <tr><td>Secure store</td><td><code>ITApiFactory.getService(SecureStoreService.class, null).getUserCredential(alias)</code></td></tr>
+        <tr><td>Value mapping</td><td><code>ITApiFactory.getApi(ValueMappingApi.class, null).getMappedValue(...)</code></td></tr>
+        <tr><td>Error</td><td><code>throw new IllegalArgumentException(...)</code>, <code>CamelExceptionCaught</code>, <code>CamelHttpResponseCode</code></td></tr>
+        <tr><td>Tests</td><td>Spock <code>where:</code> table, <code>thrown()</code>, <code>gradle test</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Advanced Groovy: 3-minute revision</span><span>Topic 22</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Groovy for payload parsing and building, exact calculations, streaming and tenant services (secure store, value mapping, number ranges).</td></tr>
+          <tr><td>Why it exists</td><td>Some requirements are naturally code: exact money rules, exact JSON shapes, signatures, control totals of huge files.</td></tr>
+          <tr><td>Key settings</td><td>Number range (Name, Min, Max, Rotate, Field Length); User Credentials (Name, User, Password, Deploy); Secure Parameter; Groovy runtime version.</td></tr>
+          <tr><td>Code to remember</td><td>XmlSlurper, declareNamespace, StreamingMarkupBuilder, JsonSlurper, JsonOutput, BigDecimal plus setScale, XMLInputFactory, SecureStoreService.getUserCredential.</td></tr>
+          <tr><td>Typical errors</td><td>Script-level variables invisible in methods, namespaces, 0.01 differences, divide without scale, alias not deployed, memory with large payloads, wrong API imports.</td></tr>
+          <tr><td>Performance tip</td><td>Parse once; stream with StAX or a splitter for big payloads; no repeated getBody(String).</td></tr>
+          <tr><td>Security tip</td><td>Secrets only in local variables; never in headers, properties or logs; parser DTDs off.</td></tr>
+          <tr><td>Interview one-liner</td><td>"BigDecimal from text, rounded at the agreed point, built with builders, secrets from the secure store, all unit tested."</td></tr>
+          <tr><td>Memory trick</td><td>S-B-B-S-S: Slurp, Build, BigDecimal, Stream, Secure.</td></tr>
+          <tr><td>Senior tip</td><td>Write the rounding rule and the largest payload size into the interface specification before coding.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. What is 0.645 rounded to two decimals with HALF_UP and with HALF_EVEN?</summary><div class="answer"><p>HALF_UP gives 0.65, HALF_EVEN gives 0.64.</p></div></details>
+    <details class="qa"><summary>2. Why does <code>new BigDecimal(0.1d)</code> not equal 0.1?</summary><div class="answer"><p>It converts the binary double exactly, which is 0.1000000000000000055511151231257827...; use <code>new BigDecimal('0.1')</code> or <code>BigDecimal.valueOf(0.1d)</code>.</p></div></details>
+    <details class="qa"><summary>3. Which XmlSlurper call lets you use the prefix <code>abc:</code> in GPath?</summary><div class="answer"><p><code>root.declareNamespace(abc: 'http://abc-manufacturing.example.com/orders')</code>, then <code>root.'abc:Order'</code>.</p></div></details>
+    <details class="qa"><summary>4. What must exist in a new tenant before CallWithCredential works?</summary><div class="answer"><p>A deployed User Credentials artifact named <code>ABC_HTTPBIN_USER</code> (security material is not transported), plus outbound access to the target.</p></div></details>
+    <details class="qa"><summary>5. Which property holds the exception in the exception subprocess, and which header sets the HTTP status of the reply?</summary><div class="answer"><p><code>CamelExceptionCaught</code>; <code>CamelHttpResponseCode</code>.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Invoice summary with currency groups</span>
+      <p><strong>Goal:</strong> Build <code>ABC_S4_to_CPI_InvoiceSummary</code> (address <code>/abc/invoice/summary/v1</code>) that receives invoices in several currencies, calculates totals with tax per country, groups totals by currency and returns JSON with a summary number from a number range.</p>
+      <p><strong>Input file:</strong></p>
+      <div class="code"><div class="code-head"><span>XML · invoices.xml</span></div><pre><code>&lt;inv:Invoices xmlns:inv="http://abc-manufacturing.example.com/invoice"&gt;
+  &lt;inv:Invoice&gt;&lt;inv:No&gt;9000000001&lt;/inv:No&gt;&lt;inv:Country&gt;IN&lt;/inv:Country&gt;&lt;inv:Currency&gt;INR&lt;/inv:Currency&gt;
+    &lt;inv:Line&gt;&lt;inv:Qty&gt;3&lt;/inv:Qty&gt;&lt;inv:Price&gt;1249.99&lt;/inv:Price&gt;&lt;/inv:Line&gt;&lt;/inv:Invoice&gt;
+  &lt;inv:Invoice&gt;&lt;inv:No&gt;9000000002&lt;/inv:No&gt;&lt;inv:Country&gt;DE&lt;/inv:Country&gt;&lt;inv:Currency&gt;EUR&lt;/inv:Currency&gt;
+    &lt;inv:Line&gt;&lt;inv:Qty&gt;4&lt;/inv:Qty&gt;&lt;inv:Price&gt;0.85&lt;/inv:Price&gt;&lt;/inv:Line&gt;
+    &lt;inv:Line&gt;&lt;inv:Qty&gt;1&lt;/inv:Qty&gt;&lt;inv:Price&gt;189.90&lt;/inv:Price&gt;&lt;/inv:Line&gt;&lt;/inv:Invoice&gt;
+  &lt;inv:Invoice&gt;&lt;inv:No&gt;9000000003&lt;/inv:No&gt;&lt;inv:Country&gt;IN&lt;/inv:Country&gt;&lt;inv:Currency&gt;INR&lt;/inv:Currency&gt;
+    &lt;inv:Line&gt;&lt;inv:Qty&gt;10&lt;/inv:Qty&gt;&lt;inv:Price&gt;12.35&lt;/inv:Price&gt;&lt;/inv:Line&gt;&lt;/inv:Invoice&gt;
+&lt;/inv:Invoices&gt;</code></pre></div>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>Parse with <code>declareNamespace</code> (strict mode).</li>
+        <li>Tax per line HALF_UP with IN 0.18 and DE 0.19; unknown country throws <code>IllegalArgumentException</code>.</li>
+        <li>JSON reply: <code>summaryNo</code> (<code>SUM-</code> plus number range <code>ABC_NR_INVSUM</code>, length 6), list of invoices with gross amounts as strings, and <code>totalsByCurrency</code> (one entry per currency, never mixed).</li>
+        <li>Exception subprocess with JSON error reply and status 400 or 500.</li>
+        <li>Spock specification with at least: sample file, one data table for both countries, unknown country.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> 9000000001 gross 4424.96, 9000000002 gross 230.03, 9000000003 gross 145.73 (123.50 + 22.23); <code>totalsByCurrency</code> INR 4570.69 and EUR 230.03; all Spock tests pass; a payload with country FR returns 400.</p>
+      <p><strong>Stretch goal:</strong> add a StAX-based script that only counts invoices and lines and sets them as custom header properties, and compare MPL durations with a 20,000-invoice generated file.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Create number range <code>ABC_NR_INVSUM</code> (1 to 999999, length 6). iFlow with HTTPS sender, Content Modifier property <code>SummaryNo</code> from the number range.</li>
+          <li>Groovy: <code>root.declareNamespace(inv: 'http://abc-manufacturing.example.com/invoice')</code>; loop <code>root.'inv:Invoice'</code>; per line <code>(qty * price).setScale(2, HALF_UP)</code> and tax <code>(net * rate).setScale(2, HALF_UP)</code>; collect maps.</li>
+          <li><code>def byCur = invoices.groupBy { it.currency }.collectEntries { cur, list -&gt; [(cur): list.sum(BigDecimal.ZERO) { it.gross }.toPlainString()] }</code>.</li>
+          <li><code>JsonOutput.toJson([summaryNo: 'SUM-' + summaryNo, invoices: ..., totalsByCurrency: byCur])</code>, header Content-Type.</li>
+          <li>Exception subprocess: reuse <code>BuildErrorReply.groovy</code>, End Message.</li>
+          <li>Spock: copy the Gradle project from Variation 8, add <code>InvoiceSummarySpec</code> with a where table <code>country | qty | price || gross</code>.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

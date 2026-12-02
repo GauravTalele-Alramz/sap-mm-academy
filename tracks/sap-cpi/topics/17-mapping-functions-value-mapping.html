@@ -1,0 +1,1241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mapping Functions &amp; Value Mapping · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="17-mapping-functions-value-mapping.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 17 · Phase 2 · Production Readiness</div>
+    <h1>Mapping Functions &amp; Value Mapping</h1>
+    <p>Use every standard function group of the graphical message mapping (Arithmetic, Boolean, Constants, Conversions, Date, Statistic, Text, plus a pointer to Node functions), translate codes with FixValues and the tenant-wide Value Mapping artifact (including CSV import and export and the on-failure options), look up value mappings from Groovy, and write your own script functions when the standard palette is not enough.</p>
+    <div class="hero-chips"><span>Standard Functions</span><span>formatNumber</span><span>DateTrans</span><span>FixValues</span><span>Value Mapping</span><span>Agency / Identifier</span><span>ValueMappingApi</span><span>Custom Function (Groovy)</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>In <a href="16-message-mapping-basics.html">Topic 16</a> you connected source fields to target fields with lines. Real interfaces almost never copy a value unchanged: the date format differs, the receiver wants upper case, a price must be multiplied by a quantity, a country code must be translated from <code>IN</code> to <code>IND</code>, and an order type <code>ZRUSH</code> must become <code>EXPRESS</code>. <strong>Mapping functions</strong> are the small building blocks you place between a source field and a target field in the <strong>expression editor</strong> to transform values on the way. CPI ships a palette of <strong>standard functions</strong> grouped by purpose, and lets you add your own <strong>custom functions</strong> written in Groovy.</p>
+    <p>Code translation deserves special treatment because the same table (country codes, units, plants, material numbers) is needed by many mappings and changes over time. Hard-coding it in every mapping means changing and redeploying every mapping whenever a code is added. The <strong>Value Mapping</strong> artifact solves this: a separately deployed table of equivalent values, identified by <strong>agency</strong> (who uses the code) and <strong>identifier</strong> (what kind of code), that any message mapping, Groovy script or XSLT-free lookup on the tenant can read at runtime. For tiny, mapping-private lists there is <strong>FixValues</strong>, a key/value table stored inside one mapping.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Think of a message mapping as a spreadsheet. Each target field is a cell with a formula. Standard functions are the built-in spreadsheet functions (<code>SUM</code>, <code>UPPER</code>, <code>IF</code>, <code>TEXT</code>). FixValues is a small lookup table pasted into one sheet. Value Mapping is a shared company dictionary on the network drive: every sheet points to it, and when the dictionary is updated every sheet sees the new translation without being edited. A custom function is a macro you write yourself when no built-in formula does the job.</div>
+
+    <h3>What projects use them for</h3>
+    <div class="card-grid">
+      <div class="card"><h4>Format conversion</h4><p>Dates <code>20261202</code> to <code>2026-12-02</code>, numbers <code>10</code> to <code>000010</code>, decimals to two places.</p></div>
+      <div class="card"><h4>Calculation</h4><p>Line value = quantity x price, order total, item count, average price.</p></div>
+      <div class="card"><h4>Conditions</h4><p>Set <code>Urgent=true</code> if priority is 1, fill a field only when a source value exists.</p></div>
+      <div class="card"><h4>Text cleanup</h4><p>Trim spaces, upper case, cut to the receiver's field length, concatenate.</p></div>
+      <div class="card"><h4>Code translation</h4><p>Country, unit, plant, payment terms, material numbers between S/4HANA and partners.</p></div>
+      <div class="card"><h4>Runtime context</h4><p>Read headers and properties (for example a batch ID) and use them inside a target field.</p></div>
+    </div>
+
+    <h3>Where it sits</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  S["Source field: Country IN"] --> F["Expression editor: functions chain"]
+  F --> T["Target field: CountryISO3 IND"]
+  VM[("Value Mapping artifact ABC_VM_Codes")] -. "lookup at runtime" .-> F
+  FX["FixValues table inside the mapping"] -. "design time list" .-> F
+  G["Custom function: Groovy script in the mapping"] -. "your own logic" .-> F
+  H["Headers and properties of the exchange"] -. "read via MappingContext" .-> G
+</pre>
+      <div class="diagram-caption">Figure: Functions sit between source and target fields. Value Mapping is a separate deployed artifact shared tenant-wide; FixValues and custom functions live inside the mapping.</div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Expression editor</td><td>The area of the message mapping editor that opens when you select a target field. You drag source fields and functions into it and connect them to the target field.</td></tr>
+        <tr><td>Standard function</td><td>A built-in function delivered by SAP, for example <code>concat</code>, <code>formatNumber</code>, <code>DateTrans</code>, <code>sum</code>.</td></tr>
+        <tr><td>Function group</td><td>Category in the function palette: Arithmetic, Boolean, Constants, Conversions, Date, Node Functions, Statistic, Text (plus your custom functions).</td></tr>
+        <tr><td>Input (argument)</td><td>A value connected to the left side of a function box, usually a source field or the output of another function.</td></tr>
+        <tr><td>Parameter (function properties)</td><td>A setting of the function itself, opened with the function's properties or settings icon, for example the delimiter of <code>concat</code> or the pattern of <code>formatNumber</code>.</td></tr>
+        <tr><td>Queue and context</td><td>The list of values a field delivers at runtime, split into contexts by its parent elements. Functions work on queues. Explained in depth in <a href="18-node-functions-contexts.html">Topic 18</a>.</td></tr>
+        <tr><td>SUPPRESS</td><td>A special placeholder in a queue meaning "no value here, do not create the target". Produced for example by <code>ifWithoutElse</code> when the condition is false.</td></tr>
+        <tr><td>FixValues</td><td>A Conversions function with a key/value table stored inside the mapping, for short lists only this mapping uses.</td></tr>
+        <tr><td>Value Mapping (artifact)</td><td>A separate artifact in an integration package that stores groups of equivalent values. Must be deployed. Lookups run tenant-wide.</td></tr>
+        <tr><td>Agency</td><td>Who owns or uses a code: a system or partner, for example <code>S4D</code> or <code>WMS</code>.</td></tr>
+        <tr><td>Identifier (schema)</td><td>What kind of code it is, for example <code>Country</code>, <code>Unit</code>, <code>Material</code>. In the stored XML the identifier is called <code>schema</code>.</td></tr>
+        <tr><td>Value</td><td>The actual code, for example <code>IN</code> for agency S4D, identifier Country.</td></tr>
+        <tr><td>Value mapping group</td><td>One set of equivalent values across agencies, for example {S4D/Country/IN, WMS/CountryISO3/IND}.</td></tr>
+        <tr><td>Bi-directional</td><td>Every group can be read in both directions: S4D to WMS or WMS to S4D, by swapping source and target in the lookup.</td></tr>
+        <tr><td>On failure (When key not found)</td><td>What the lookup function returns when there is no entry: the key itself, a default value, or an exception (labels may differ by release).</td></tr>
+        <tr><td>Custom function (script function, UDF)</td><td>A Groovy function stored as a script inside the mapping and shown in the palette under the script's name. "UDF" (user-defined function) is the term from SAP PI.</td></tr>
+        <tr><td>MappingContext</td><td>Object passed to a custom function to read or set headers and properties of the exchange.</td></tr>
+        <tr><td>Output</td><td>Object passed to an "all values of a context" custom function to add values, context changes or SUPPRESS to the result queue.</td></tr>
+        <tr><td>ValueMappingApi</td><td>Java API (<code>com.sap.it.api.mapping.ValueMappingApi</code>) obtained through <code>ITApiFactory</code> to read value mappings from Groovy.</td></tr>
+        <tr><td>DecimalFormat / SimpleDateFormat pattern</td><td>The Java pattern syntax used by <code>formatNumber</code> (<code>000000</code>, <code>0.00</code>) and the date functions (<code>yyyy-MM-dd</code>).</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC sends sales orders from S/4HANA <code>S4D</code> to its warehouse partner's system (agency <code>WMS</code>). The warehouse wants: a document number <code>WH-4500000101</code>, document type words instead of SAP order types (<code>ZSTD</code> to <code>STANDARD</code>), ISO dates, ISO 3166 alpha-3 country codes (<code>IN</code> to <code>IND</code>), UN/ECE unit codes (<code>ST</code> to <code>EA</code>, <code>KAR</code> to <code>CT</code>), line values with two decimals, an item count, an order total, an urgency flag and a traceable reference that includes the batch ID of the current run. Every one of those needs a different function, which makes it the lab of this topic.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">iFlow</div><div class="v">ABC_S4_to_WMS_OrderMapped</div></div>
+      <div class="data-card"><div class="k">Address</div><div class="v">/abc/mapping/functions</div></div>
+      <div class="data-card"><div class="k">Message mapping</div><div class="v">MM_ABC_Order_to_WMS</div></div>
+      <div class="data-card"><div class="k">Value mapping</div><div class="v">ABC_VM_Codes (and ABC_VM_Material in ch6)</div></div>
+      <div class="data-card"><div class="k">Agencies</div><div class="v">S4D, WMS</div></div>
+      <div class="data-card"><div class="k">Custom function script</div><div class="v">ABC_MappingUtils.groovy</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Tenant to build the value mapping, message mapping and iFlow</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite via booster (<a href="05-integration-suite-setup.html">Topic 5</a>)</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Same lab on a project account</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Check entitlements</td></tr>
+        <tr><td>Postman</td><td>Send the test orders</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">Bruno</a> or <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a> (open source)</td><td>Reuse the Topic 7 collection and service key</td></tr>
+        <tr><td>curl</td><td>Every call on this page</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td>Use <code>curl.exe</code> in Windows PowerShell</td></tr>
+        <tr><td>Code editor</td><td>Edit XSDs, CSV files and Groovy</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">VS Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>Install an XML and a Groovy extension</td></tr>
+        <tr><td>Spreadsheet for CSV editing</td><td>Maintain large value mapping lists before import</td><td>Any office suite</td><td>Varies</td><td><a href="https://www.libreoffice.org" target="_blank" rel="noopener">LibreOffice Calc</a> (open source)</td><td>Save as CSV, UTF-8, comma separated; check quotes</td></tr>
+        <tr><td>Apache Groovy</td><td>Test the custom function and the ValueMappingApi logic locally with stubs</td><td><a href="https://groovy-lang.org/download.html" target="_blank" rel="noopener">groovy-lang.org</a></td><td>Open source</td><td>Itself open source</td><td>Needs a JDK, for example <a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a></td></tr>
+        <tr><td>Saxon-HE</td><td>Variation: the same translations in XSLT with a lookup document</td><td><a href="https://www.saxonica.com/download/java.xml" target="_blank" rel="noopener">saxonica.com</a></td><td>Open source (HE edition)</td><td>Itself open source; <a href="https://gitlab.gnome.org/GNOME/libxml2" target="_blank" rel="noopener">xmllint</a> for XSD checks</td><td><code>java -jar saxon-he.jar -s:in.xml -xsl:map.xsl</code></td></tr>
+        <tr><td>Git</td><td>Version the XSDs, CSV and scripts</td><td><a href="https://git-scm.com" target="_blank" rel="noopener">git-scm.com</a></td><td>Open source</td><td>Itself open source</td><td>Keep value mapping CSVs under version control</td></tr>
+        <tr><td>SAP Help Portal</td><td>Reference for mapping functions and value mapping</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Value Mappings" and "Standard Functions"</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Create and deploy value mapping, message mapping and iFlow</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Same as earlier topics</td></tr>
+        <tr><td>View deployed artifacts in Manage Integration Content</td><td><code>PI_Integration_Developer</code>, <code>PI_Administrator</code> or <code>PI_Business_Expert</code></td><td>The value mapping appears as its own artifact</td></tr>
+        <tr><td>View trace payloads</td><td><code>PI_Business_Expert</code> or <code>PI_Administrator</code></td><td>To check the mapped output (<a href="08-monitoring-debugging.html">Topic 8</a>)</td></tr>
+        <tr><td>Call the endpoint</td><td>Service key of a Process Integration Runtime instance (plan <code>integration-flow</code>) with <code>ESBMessaging.send</code></td><td>Reuse <code>abc-iflow-client</code> from <a href="07-first-iflow.html">Topic 7</a></td></tr>
+      </tbody>
+    </table>
+    <p>Role collection names differ in newer setups created by the Integration Suite booster; your administrator may have assigned equivalent collections. Everything on this page works in the BTP trial.</p>
+
+    <h4>Trial vs enterprise</h4>
+    <table>
+      <thead><tr><th>Aspect</th><th>Trial</th><th>Enterprise</th></tr></thead>
+      <tbody>
+        <tr><td>Message mapping with standard and custom functions</td><td>Available</td><td>Available</td></tr>
+        <tr><td>Value Mapping artifact, CSV import/export</td><td>Available (CSV features depend on release)</td><td>Available</td></tr>
+        <tr><td>ValueMappingApi in Groovy</td><td>Available</td><td>Available</td></tr>
+        <tr><td>Business ownership of values</td><td>You alone</td><td>Often a key user maintains the CSV; developers import and deploy, or a transport carries it</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="03-data-formats-xml-json-csv.html">Topic 3</a>: XML, XSD and CSV basics.</li>
+      <li><a href="09-content-modifier.html">Topic 9</a>: setting headers and properties (the custom function reads them).</li>
+      <li><a href="16-message-mapping-basics.html">Topic 16</a>: creating a message mapping, uploading XSDs, simulate and test.</li>
+      <li>Helpful but not required: <a href="18-node-functions-contexts.html">Topic 18</a> for queues and contexts, <a href="21-groovy-basics.html">Topic 21</a> for Groovy.</li>
+    </ul>
+
+    <h3>4. Sample files you will use</h3>
+    <table>
+      <thead><tr><th>File</th><th>Content</th><th>Shown in</th></tr></thead>
+      <tbody>
+        <tr><td><code>ABC_Orders.xsd</code></td><td>Source structure (S/4HANA order export)</td><td>ch4 Part C</td></tr>
+        <tr><td><code>WMS_WarehouseOrders.xsd</code></td><td>Target structure (warehouse partner)</td><td>ch4 Part C</td></tr>
+        <tr><td><code>abc_vm_codes.csv</code></td><td>Country and unit pairs for import</td><td>ch4 Part B</td></tr>
+        <tr><td><code>ABC_MappingUtils.groovy</code></td><td>Custom functions</td><td>ch4 Part E, ch5</td></tr>
+        <tr><td><code>orders-functions.xml</code></td><td>Test input with two orders</td><td>ch4 Part F</td></tr>
+        <tr><td><code>ValueMappingLookup.groovy</code></td><td>Script step variation using ValueMappingApi</td><td>ch5</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5. Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Need</th></tr></thead>
+      <tbody>
+        <tr><td>Package <code>ABC_Order_Integration</code> exists and is editable</td><td>Design → package opens, <strong>Edit</strong> button available</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Service key for calling iFlows</td><td>Topic 7 call works</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Both XSD files saved locally</td><td>Open in editor, well-formed</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Postman, Bruno or curl</td><td><code>curl.exe --version</code></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Groovy and JDK locally</td><td><code>groovy --version</code></td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>Saxon-HE jar</td><td><code>java -jar saxon-he.jar -?</code> prints usage</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>LibreOffice Calc</td><td>Opens the CSV with correct columns</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>Runtime behaviour under the hood</h3>
+    <ol>
+      <li><strong>At deploy time</strong> the graphical mapping is generated into executable code and bundled with the iFlow. Custom function scripts are part of the mapping. A syntax error in a custom function or an unconnected mandatory target typically surfaces when you simulate, check or deploy.</li>
+      <li><strong>At runtime</strong> the Message Mapping step parses the body against the source structure and, for every target field, pulls a <strong>queue</strong> of values from the connected source fields. Each function consumes queues and produces a queue. Most standard functions work value by value; Statistic and Node functions work on whole contexts (<a href="18-node-functions-contexts.html">Topic 18</a>).</li>
+      <li><strong>All values are strings</strong> in the queue. Arithmetic functions parse them as numbers, Date functions parse them with the pattern you give. A value that cannot be parsed makes the mapping fail.</li>
+      <li><strong>FixValues</strong> are compiled into the mapping. Changing one means editing and redeploying the iFlow.</li>
+      <li><strong>Value Mapping</strong> artifacts are deployed separately into a tenant-wide value mapping store. A <code>valueMapping</code> function or <code>ValueMappingApi</code> call looks up (source agency, source identifier, source value, target agency, target identifier) and returns the target value. Changing a value mapping means editing and redeploying only the value mapping artifact; the iFlows pick up the new values without redeployment.</li>
+      <li><strong>Custom functions</strong> run as Groovy inside the mapping execution. They can read headers and properties through <code>MappingContext</code>. They do not receive the whole message body.</li>
+      <li><strong>Memory</strong>: a message mapping builds the source document in memory; large payloads (tens of MB) need care (split first, <a href="12-splitters.html">Topic 12</a>). Function choice rarely matters for memory, but custom functions that collect all values into lists can.</li>
+    </ol>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Message Mapping step starts"] --> B["Parse body against source XSD"]
+  B --> C["For each target field: build source queue"]
+  C --> D{"Function type"}
+  D -->|"value by value"| E["Text, Arithmetic, Date, Boolean"]
+  D -->|"per context"| F["Statistic, Node functions"]
+  D -->|"lookup"| G["FixValues: table inside mapping"]
+  D -->|"lookup"| H["valueMapping: tenant store"]
+  D -->|"script"| I["Custom Groovy function with MappingContext"]
+  E --> J["Target queue"]
+  F --> J
+  G --> J
+  H --> J
+  I --> J
+  J --> K["Serialize target XML as new body"]
+</pre>
+      <div class="diagram-caption">Figure: How a mapping evaluates each target field. Value Mapping is the only lookup that leaves the mapping and reads a separately deployed store.</div>
+    </div>
+
+    <h3>Working with functions in the expression editor</h3>
+    <table>
+      <thead><tr><th>Area</th><th>Element</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Mapping editor</td><td>Target field selection</td><td>Any target node or leaf</td><td>Opens the expression editor for that target</td><td>Select <code>DocNo</code></td><td>Mappings on a node decide how often it is created</td></tr>
+        <tr><td>Expression editor</td><td>Source field drag</td><td>Any source node or leaf</td><td>Adds the field as an input box</td><td><code>OrderID</code></td><td>The field's context matters for Statistic functions</td></tr>
+        <tr><td>Expression editor</td><td>Function palette / search</td><td>Function groups and custom scripts</td><td>Adds a function box</td><td><code>concat</code></td><td>Group labels and order may differ by release</td></tr>
+        <tr><td>Function box</td><td>Inputs (left connectors)</td><td>Field or function output</td><td>Arguments of the function</td><td>Input 1 = OrderID</td><td>Input order matters (<code>subtract</code>, <code>DateBefore</code>)</td></tr>
+        <tr><td>Function box</td><td>Properties / settings icon</td><td>Function-specific</td><td>Parameters such as delimiter, pattern, table</td><td>Delimiter <code>-</code></td><td>A missing parameter is a frequent cause of wrong output</td></tr>
+        <tr><td>Source field</td><td>Context setting</td><td>Parent nodes of the field</td><td>Changes where context changes occur in the queue</td><td>Quantity context = Order</td><td>Explained in Topic 18; label may differ by release</td></tr>
+        <tr><td>Toolbar</td><td>Simulate / Display Queue</td><td>Test input file</td><td>Runs the mapping, shows output and queues per field</td><td>Upload <code>orders-functions.xml</code></td><td>Value mapping lookups in simulation may not behave like runtime in every release; always verify end to end</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Group 1: Arithmetic</h3>
+    <table>
+      <thead><tr><th>Function</th><th>Inputs</th><th>Parameters</th><th>Returns</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>add</code></td><td>a, b</td><td>none</td><td>a + b</td><td>2, 3 → 5</td><td>Non-numeric input fails the mapping</td></tr>
+        <tr><td><code>subtract</code></td><td>a, b</td><td>none</td><td>a - b</td><td>10, 4 → 6</td><td>Order of inputs matters</td></tr>
+        <tr><td><code>multiply</code></td><td>a, b</td><td>none</td><td>a x b</td><td>2, 15000 → 30000</td><td>Output number format may surprise (decimals); finish with <code>formatNumber</code></td></tr>
+        <tr><td><code>divide</code></td><td>a, b</td><td>none</td><td>a / b</td><td>90, 2 → 45</td><td>Division by zero: guard with <code>if</code></td></tr>
+        <tr><td><code>equalsA</code></td><td>a, b</td><td>none</td><td>true if numerically equal</td><td>"2.0", "2" → true</td><td>Use <code>equalsS</code> for text comparison</td></tr>
+        <tr><td><code>abs</code>, <code>neg</code>, <code>inv</code>, <code>sign</code></td><td>a</td><td>none</td><td>absolute, negated, 1/a, sign of a</td><td>-5 → 5 (abs)</td><td><code>inv</code> of 0 fails</td></tr>
+        <tr><td><code>sqrt</code>, <code>sqr</code>, <code>power</code></td><td>a (and b for power)</td><td>none</td><td>square root, square, a to the power b</td><td>3, 2 → 9 (power)</td><td>Rarely needed in business mappings</td></tr>
+        <tr><td><code>less</code>, <code>greater</code></td><td>a, b</td><td>none</td><td>true/false</td><td>50, 100 → true (less)</td><td>Exact names may differ by release; search the palette</td></tr>
+        <tr><td><code>max</code>, <code>min</code></td><td>a, b</td><td>none</td><td>larger / smaller of two</td><td>3, 7 → 7 (max)</td><td>Two values, not a whole context</td></tr>
+        <tr><td><code>ceil</code>, <code>floor</code>, <code>round</code></td><td>a</td><td>none</td><td>rounded number</td><td>2.5 → 3 (round)</td><td>For a fixed number of decimals use <code>formatNumber</code></td></tr>
+        <tr><td><code>counter</code></td><td>trigger value</td><td>initial value, increment</td><td>increasing number per call</td><td>1, 1 → 1, 2, 3</td><td>Counts calls, not business items; <code>index</code> (Statistic) is usually what you want</td></tr>
+        <tr><td><code>formatNumber</code></td><td>a</td><td>Number format (Java DecimalFormat pattern), decimal separator</td><td>formatted text</td><td><code>000000</code>: 10 → 000010; <code>0.00</code>: 90 → 90.00</td><td>Parameter labels may differ by release</td></tr>
+      </tbody>
+    </table>
+    <h4>Worked example: line value with two decimals</h4>
+    <table>
+      <thead><tr><th>Step</th><th>Function</th><th>Input</th><th>Output</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td><code>multiply(Quantity, Price)</code></td><td>50, 120.50</td><td>6025 (exact text format may vary)</td></tr>
+        <tr><td>2</td><td><code>formatNumber</code> pattern <code>0.00</code></td><td>6025</td><td>6025.00</td></tr>
+        <tr><td>3</td><td>Target <code>LineValue</code></td><td>6025.00</td><td>&lt;LineValue&gt;6025.00&lt;/LineValue&gt;</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Group 2: Boolean</h3>
+    <table>
+      <thead><tr><th>Function</th><th>Inputs</th><th>Parameters</th><th>Returns</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>and</code>, <code>or</code></td><td>two booleans</td><td>none</td><td>true/false</td><td>true, false → false (and)</td><td>Feed comparison results, not raw text</td></tr>
+        <tr><td><code>not</code></td><td>boolean</td><td>none</td><td>negation</td><td>true → false</td><td>Combine with <code>exists</code> for "field missing"</td></tr>
+        <tr><td><code>equals</code>, <code>notEquals</code></td><td>two booleans</td><td>none</td><td>true/false</td><td>true, true → true</td><td>For text use <code>equalsS</code>, for numbers <code>equalsA</code></td></tr>
+        <tr><td><code>if</code></td><td>condition, then, else</td><td>none</td><td>then value if true, else value otherwise</td><td>true, "Y", "N" → Y</td><td>Keep the contexts of the three inputs aligned</td></tr>
+        <tr><td><code>ifWithoutElse</code></td><td>condition, then</td><td>release-dependent options</td><td>then value or SUPPRESS</td><td>false, "Y" → SUPPRESS (target not created)</td><td>A suppressed mandatory target makes the mapping fail</td></tr>
+        <tr><td><code>isNil</code></td><td>field</td><td>none</td><td>true if the element is xsi:nil</td><td>&lt;Remarks xsi:nil="true"/&gt; → true</td><td>Availability may differ by release</td></tr>
+      </tbody>
+    </table>
+    <h4>Worked example: urgency flag</h4>
+    <table>
+      <thead><tr><th>Step</th><th>Function</th><th>Input</th><th>Output</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td><code>mapWithDefault(Priority, "3")</code></td><td>missing</td><td>3</td></tr>
+        <tr><td>2</td><td><code>equalsS(result, constant "1")</code></td><td>"3"</td><td>false</td></tr>
+        <tr><td>3</td><td>Target <code>Urgent</code></td><td>false</td><td>&lt;Urgent&gt;false&lt;/Urgent&gt;</td></tr>
+        <tr><td>Alternative</td><td><code>if(equalsS(...), constant "Y", constant "N")</code></td><td>"1"</td><td>Y</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Group 3: Constants</h3>
+    <table>
+      <thead><tr><th>Function</th><th>Inputs</th><th>Parameters</th><th>Returns</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>constant</code></td><td>none</td><td>Value</td><td>the literal, as a single value</td><td>"WH"</td><td>Mapped alone to a repeating target, it creates only one occurrence; combine it with a repeating input or use <code>useOneAsMany</code></td></tr>
+        <tr><td>Other helpers</td><td>varies</td><td>varies</td><td>Some releases list further helpers in this group (for example <code>copyValue</code> or header and property readers)</td><td>n/a</td><td>Group placement differs by release; search the palette by name</td></tr>
+      </tbody>
+    </table>
+    <h4>Worked example: document number prefix</h4>
+    <p><code>concat(constant "WH", OrderID)</code> with delimiter <code>-</code> gives <code>WH-4500000101</code>. An empty constant value is a classic silent bug: the output becomes <code>-4500000101</code>.</p>
+
+    <h3>Group 4: Conversions</h3>
+    <table>
+      <thead><tr><th>Function</th><th>Inputs</th><th>Parameters</th><th>Returns</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>fixValues</code></td><td>key</td><td>Key/Value table; behaviour if key not found; default value</td><td>value for the key</td><td>ZSTD → STANDARD</td><td>Stored inside the mapping; needs iFlow redeploy to change. Keys are case-sensitive</td></tr>
+        <tr><td><code>valueMapping</code></td><td>source value</td><td>Source Agency, Source Identifier, Target Agency, Target Identifier; behaviour if not found; default value</td><td>value from the deployed Value Mapping store</td><td>S4D/Country/IN → WMS/CountryISO3: IND</td><td>The value mapping artifact must be deployed; agency and identifier must match exactly</td></tr>
+      </tbody>
+    </table>
+    <p>The not-found options are, in substance: <strong>use the key</strong> (return the input unchanged), <strong>use a default value</strong>, or <strong>throw an exception</strong>. Exact labels may differ slightly by release; check SAP Help for your tenant.</p>
+
+    <h4>FixValues settings in detail</h4>
+    <table>
+      <thead><tr><th>Tab / area</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Function properties</td><td>Key / Value rows</td><td>Any strings</td><td>Translation table</td><td>ZSTD / STANDARD, ZRUSH / EXPRESS, ZRET / RETURN</td><td>Trailing spaces in keys break matches</td></tr>
+        <tr><td>Function properties</td><td>Behaviour if key not found</td><td>Use key, use default value, throw exception</td><td>Fallback strategy</td><td>Use default value</td><td>"Use key" silently passes unknown codes to the partner</td></tr>
+        <tr><td>Function properties</td><td>Default value</td><td>Any string</td><td>Returned on miss when the default option is chosen</td><td>STANDARD</td><td>A plausible default hides data problems; prefer a visible value like <code>UNKNOWN</code> where the partner accepts it</td></tr>
+      </tbody>
+    </table>
+
+    <h4>valueMapping function settings in detail</h4>
+    <table>
+      <thead><tr><th>Tab / area</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Function properties</td><td>Source Agency</td><td>Agency name from the artifact</td><td>Who owns the input code</td><td><code>S4D</code></td><td>Exact spelling, case-sensitive</td></tr>
+        <tr><td>Function properties</td><td>Source Identifier</td><td>Identifier from the artifact</td><td>Kind of input code</td><td><code>Country</code></td><td>Exact spelling</td></tr>
+        <tr><td>Function properties</td><td>Target Agency</td><td>Agency name</td><td>Who receives the code</td><td><code>WMS</code></td><td>Swap with the source side for the reverse lookup</td></tr>
+        <tr><td>Function properties</td><td>Target Identifier</td><td>Identifier</td><td>Kind of output code</td><td><code>CountryISO3</code></td><td>Exact spelling</td></tr>
+        <tr><td>Function properties</td><td>When key not found</td><td>Use key, use default value, throw exception</td><td>Fallback</td><td>Throw exception for country</td><td>An exception fails the message: right for mandatory codes, too strict for optional ones</td></tr>
+        <tr><td>Function properties</td><td>Default value</td><td>String</td><td>Returned on miss with the default option</td><td><code>EA</code></td><td>Newer releases can also store a default in the artifact itself (label may differ by release)</td></tr>
+      </tbody>
+    </table>
+
+    <h4>Worked example: two kinds of translation</h4>
+    <table>
+      <thead><tr><th>Source</th><th>Function</th><th>Setting</th><th>Output</th></tr></thead>
+      <tbody>
+        <tr><td>OrderType ZRUSH</td><td><code>fixValues</code></td><td>table ZSTD/ZRUSH/ZRET</td><td>EXPRESS</td></tr>
+        <tr><td>OrderType ZXYZ</td><td><code>fixValues</code></td><td>default value STANDARD</td><td>STANDARD</td></tr>
+        <tr><td>Country DE</td><td><code>valueMapping</code></td><td>S4D/Country to WMS/CountryISO3</td><td>DEU</td></tr>
+        <tr><td>Country FR (not maintained)</td><td><code>valueMapping</code></td><td>throw exception</td><td>Mapping fails, message status Failed</td></tr>
+        <tr><td>Unit PAL (not maintained)</td><td><code>valueMapping</code></td><td>use key</td><td>PAL passed unchanged</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Group 5: Date</h3>
+    <table>
+      <thead><tr><th>Function</th><th>Inputs</th><th>Parameters</th><th>Returns</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>currentDate</code></td><td>none</td><td>Target format</td><td>runtime date/time as text</td><td><code>yyyy-MM-dd'T'HH:mm:ss</code> → 2026-12-02T10:15:30</td><td>Runtime time zone is usually UTC; agree this with partners</td></tr>
+        <tr><td><code>DateTrans</code></td><td>date text</td><td>Source format, target format (calendar options in some releases)</td><td>reformatted date</td><td>20261202 → 2026-12-02</td><td>Empty or invalid input fails; guard with <code>mapWithDefault</code> or <code>if</code></td></tr>
+        <tr><td><code>DateBefore</code>, <code>DateAfter</code></td><td>date1, date2</td><td>formats of both</td><td>true/false</td><td>20261202 before 20261210 → true</td><td>Input order matters</td></tr>
+        <tr><td><code>CompareDates</code></td><td>date1, date2</td><td>formats</td><td>number showing the order (before, equal, after)</td><td>equal dates → 0</td><td>Check the exact return values in simulation before relying on them</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Pattern letter</th><th>Meaning</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td><code>yyyy</code></td><td>4-digit year</td><td>2026</td></tr>
+        <tr><td><code>MM</code></td><td>month 01 to 12 (capital M)</td><td>12</td></tr>
+        <tr><td><code>dd</code></td><td>day of month</td><td>02</td></tr>
+        <tr><td><code>HH</code> / <code>hh</code></td><td>hour 00 to 23 / 01 to 12</td><td>14 / 02</td></tr>
+        <tr><td><code>mm</code></td><td>minutes (small m)</td><td>05</td></tr>
+        <tr><td><code>ss</code></td><td>seconds</td><td>30</td></tr>
+        <tr><td><code>'T'</code></td><td>literal text in single quotes</td><td>T</td></tr>
+        <tr><td><code>XXX</code></td><td>ISO offset</td><td>+05:30</td></tr>
+      </tbody>
+    </table>
+    <h4>Worked example: SAP date to ISO date</h4>
+    <p><code>DateTrans(OrderDate)</code> with source <code>yyyyMMdd</code> and target <code>yyyy-MM-dd</code>: <code>20261203</code> becomes <code>2026-12-03</code>. Classic error: target <code>yyyy-mm-dd</code> (small m) prints minutes, for example <code>2026-00-03</code>.</p>
+
+    <h3>Group 6: Node functions (pointer)</h3>
+    <p>Node functions change the <em>structure</em> of queues rather than single values: <code>createIf</code>, <code>removeContexts</code>, <code>replaceValue</code>, <code>exists</code>, <code>splitByValue</code>, <code>collapseContexts</code>, <code>useOneAsMany</code>, <code>sort</code>, <code>sortByKey</code>, <code>mapWithDefault</code>, <code>formatByExample</code>, and (depending on release and group placement) <code>copyValue</code>, <code>getHeader</code> and <code>getProperty</code>. They are the subject of <a href="18-node-functions-contexts.html">Topic 18</a>. In this topic you use only <code>mapWithDefault</code> (fill a missing Priority with 3) and a context change on Quantity and Price for the order total.</p>
+
+    <h3>Group 7: Statistic</h3>
+    <table>
+      <thead><tr><th>Function</th><th>Inputs</th><th>Parameters</th><th>Returns</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>sum</code></td><td>numeric queue</td><td>none</td><td>one sum per context</td><td>[30000, 90] → 30090</td><td>A leaf under Item has context Item by default, so each item is summed alone. Set the context to Order</td></tr>
+        <tr><td><code>average</code></td><td>numeric queue</td><td>none</td><td>one average per context</td><td>[15000, 45] → 7522.5</td><td>Same context rule</td></tr>
+        <tr><td><code>count</code></td><td>any queue</td><td>none</td><td>number of values per context</td><td>count(Item) → 2</td><td>Count the node <code>Item</code> (its context is Order) or change the leaf's context</td></tr>
+        <tr><td><code>index</code></td><td>any queue</td><td>initial value, increment, reset per context or not</td><td>running number per value</td><td>1, 1, reset: [1,2][1]</td><td>Option labels may differ by release</td></tr>
+      </tbody>
+    </table>
+    <h4>Worked example: order total and item count</h4>
+    <table>
+      <thead><tr><th>Target</th><th>Chain</th><th>Order 4500000101</th><th>Order 4500000102</th></tr></thead>
+      <tbody>
+        <tr><td>ItemCount</td><td><code>count(Item)</code></td><td>2</td><td>1</td></tr>
+        <tr><td>TotalValue</td><td><code>formatNumber(sum(multiply(Quantity, Price)), "0.00")</code> with Quantity and Price context = Order</td><td>30090.00</td><td>6025.00</td></tr>
+        <tr><td>TotalValue (wrong)</td><td>same chain, default context Item</td><td>only 30000.00 (first item, extra values dropped)</td><td>6025.00</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Group 8: Text</h3>
+    <table>
+      <thead><tr><th>Function</th><th>Inputs</th><th>Parameters</th><th>Returns</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>substring</code></td><td>text</td><td>start position (0-based), character count</td><td>part of text</td><td>start 4, count 6: 4500000101 → 000101</td><td>Fails at runtime if the text is shorter than start plus count; guard it or use a custom function</td></tr>
+        <tr><td><code>concat</code></td><td>a, b</td><td>delimiter</td><td>a + delimiter + b</td><td>WH, 4500000101, "-" → WH-4500000101</td><td>Chain several <code>concat</code> boxes for 3+ parts</td></tr>
+        <tr><td><code>equalsS</code></td><td>a, b</td><td>none</td><td>true if texts are equal</td><td>"1", "1" → true</td><td>Case-sensitive</td></tr>
+        <tr><td><code>indexOf</code>, <code>lastIndexOf</code></td><td>text, search (start position in some variants)</td><td>none</td><td>position or -1</td><td>"A-B-C", "-" → 1</td><td>0-based</td></tr>
+        <tr><td><code>compare</code></td><td>a, b</td><td>none</td><td>0 if equal, negative or positive otherwise</td><td>"A", "B" → negative</td><td>Lexicographic, not numeric: "10" is before "9"</td></tr>
+        <tr><td><code>replaceString</code></td><td>text, search, replacement</td><td>none</td><td>text with matches replaced</td><td>"12,50", ",", "." → 12.50</td><td>Literal replacement</td></tr>
+        <tr><td><code>length</code></td><td>text</td><td>none</td><td>number of characters</td><td>"FG100" → 5</td><td>Leading spaces count</td></tr>
+        <tr><td><code>startsWith</code>, <code>endsWith</code></td><td>text, prefix or suffix</td><td>none</td><td>true/false</td><td>"RAW001", "RAW" → true</td><td>Case-sensitive</td></tr>
+        <tr><td><code>toUpperCase</code>, <code>toLowerCase</code></td><td>text</td><td>none</td><td>converted text</td><td>xyz → XYZ</td><td>Locale rules apply to special letters</td></tr>
+        <tr><td><code>trim</code></td><td>text</td><td>none</td><td>text without leading and trailing spaces</td><td>"  xyz  " → "xyz"</td><td>Does not remove inner double spaces</td></tr>
+      </tbody>
+    </table>
+    <h4>Worked example: clean ship-to name</h4>
+    <p><code>toUpperCase(trim(CustomerName))</code>: <code>"  xyz retail ltd.  "</code> becomes <code>XYZ RETAIL LTD.</code>. If the warehouse field allows only 20 characters, use the custom function <code>safeLeft</code> from Part E (the standard <code>substring</code> fails for shorter names).</p>
+
+    <h3>Custom functions (Groovy script functions)</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Rule</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Where</td><td>Created from the functions area of the mapping editor (create or add a script; label may differ by release). Stored as a <code>.groovy</code> file in the iFlow resources</td><td><code>ABC_MappingUtils.groovy</code></td><td>Each public method appears in the palette under the script name</td></tr>
+        <tr><td>Single value</td><td><code>def String fn(String a, String b)</code>: called once per value</td><td><code>safeLeft(name, "20")</code></td><td>Inputs and return are Strings</td></tr>
+        <tr><td>With context</td><td>Add <code>MappingContext context</code> as the last parameter</td><td><code>context.getHeader("BatchID")</code></td><td>A missing header or property returns null</td></tr>
+        <tr><td>All values of a context</td><td><code>def void fn(String[] in, Output output, MappingContext context)</code></td><td><code>output.addValue(x)</code></td><td>Also <code>addContextChange()</code> and <code>addSuppress()</code> (Topic 18)</td></tr>
+        <tr><td>Imports</td><td><code>import com.sap.it.api.mapping.*</code></td><td>MappingContext, Output, ValueMappingApi</td><td>The body is not available inside a mapping function</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Value Mapping artifact: every setting</h3>
+    <table>
+      <thead><tr><th>Tab / area</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Create dialog</td><td>Name</td><td>Text</td><td>Display name</td><td>ABC_VM_Codes</td><td>Follow the naming convention, it shows in Monitor</td></tr>
+        <tr><td>Create dialog</td><td>ID</td><td>Letters, digits, underscore</td><td>Technical ID, unique on the tenant</td><td>ABC_VM_Codes</td><td>Cannot be changed later</td></tr>
+        <tr><td>Create dialog</td><td>Description</td><td>Text</td><td>Purpose</td><td>Country and unit codes S4D to WMS</td><td>Name the owner and the source of truth</td></tr>
+        <tr><td>Editor</td><td>Source Agency / Source Identifier</td><td>Text</td><td>First side of the bi-directional mapping</td><td>S4D / Country</td><td>Case-sensitive</td></tr>
+        <tr><td>Editor</td><td>Target Agency / Target Identifier</td><td>Text</td><td>Second side</td><td>WMS / CountryISO3</td><td>Do not define the same agency/identifier pair in two deployed artifacts</td></tr>
+        <tr><td>Editor</td><td>Value pairs</td><td>Text</td><td>Equivalent values</td><td>IN / IND</td><td>Duplicates on either side make the reverse lookup ambiguous; the editor may block them</td></tr>
+        <tr><td>Editor</td><td>Default value (newer releases)</td><td>One per agency/identifier combination</td><td>Returned on miss when the lookup is set to use the default</td><td>Unit: EA</td><td>Label and availability may differ by release; check SAP Help</td></tr>
+        <tr><td>Editor toolbar</td><td>Import / Export</td><td>CSV file</td><td>Bulk load or download value pairs</td><td><code>abc_vm_codes.csv</code></td><td>Export once first to see your release's exact column layout</td></tr>
+        <tr><td>Header</td><td>Save, Save as version, Deploy</td><td>Buttons</td><td>Persist and activate</td><td>Version 1.0.1</td><td>Saving alone changes nothing at runtime: deploy</td></tr>
+        <tr><td>Monitor</td><td>Manage Integration Content entry</td><td>Started / Error</td><td>Shows the deployed value mapping</td><td>ABC_VM_Codes Started</td><td>Undeploy removes the values for every iFlow that uses them</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout s4"><span class="c-title">Release and landscape differences</span>In the legacy Neo environment value mappings worked the same way conceptually. On Cloud Foundry the editor has gained features over time, such as CSV import and export, default values in the artifact and APIs for design-time maintenance. Exact labels and availability depend on your tenant version; check "Value Mappings" in SAP Help. The CPI function palette is modelled on SAP PI/PO message mapping, so most function names match PI, but some PI functions do not exist in CPI and some CPI features (for example header and property access) are newer.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>You build a value mapping <code>ABC_VM_Codes</code>, a message mapping <code>MM_ABC_Order_to_WMS</code> that uses at least one function from every group, a custom function script, and the iFlow <code>ABC_S4_to_WMS_OrderMapped</code> that runs it.</p>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  P["Postman or curl"] -->|"HTTPS abc mapping functions"| S["Start"]
+  subgraph IP["Integration Process"]
+    S --> C1["Content Modifier: set BatchID header"]
+    C1 --> M["Message Mapping: MM_ABC_Order_to_WMS"]
+    M --> E["End: mapped XML returned"]
+  end
+  VM[("Value Mapping ABC_VM_Codes")] -. "lookup" .-> M
+</pre>
+      <div class="diagram-caption">Figure: The lab iFlow. The response of the HTTPS call is the mapped warehouse XML, which makes testing quick.</div>
+    </div>
+
+    <h3>Mapping specification (what you are going to build)</h3>
+    <table>
+      <thead><tr><th>Target field</th><th>Rule</th><th>Function chain</th><th>Group</th></tr></thead>
+      <tbody>
+        <tr><td>WarehouseOrder (node)</td><td>One per Order</td><td><code>Order</code></td><td>direct</td></tr>
+        <tr><td>DocNo</td><td>"WH-" + OrderID</td><td><code>concat(constant "WH", OrderID)</code>, delimiter <code>-</code></td><td>Constants, Text</td></tr>
+        <tr><td>DocType</td><td>ZSTD/ZRUSH/ZRET to words, default STANDARD</td><td><code>fixValues(OrderType)</code></td><td>Conversions</td></tr>
+        <tr><td>DocDate</td><td>yyyyMMdd to yyyy-MM-dd</td><td><code>DateTrans(OrderDate)</code></td><td>Date</td></tr>
+        <tr><td>ShipToName</td><td>Trimmed, upper case, max 20 characters</td><td><code>safeLeft(toUpperCase(trim(CustomerName)), constant "20")</code></td><td>Text, custom</td></tr>
+        <tr><td>CountryISO3</td><td>ISO alpha-2 to alpha-3, fail if unknown</td><td><code>valueMapping(Country)</code> S4D/Country to WMS/CountryISO3, throw exception</td><td>Conversions</td></tr>
+        <tr><td>Urgent</td><td>true if Priority = 1, missing Priority = 3</td><td><code>equalsS(mapWithDefault(Priority, "3"), constant "1")</code></td><td>Node, Text</td></tr>
+        <tr><td>ItemCount</td><td>Number of items</td><td><code>count(Item)</code></td><td>Statistic</td></tr>
+        <tr><td>TotalValue</td><td>Sum of quantity x price, 2 decimals</td><td><code>formatNumber(sum(multiply(Quantity, Price)), "0.00")</code>, context Order</td><td>Arithmetic, Statistic</td></tr>
+        <tr><td>Reference</td><td>ABC-country-last 6 digits-batch</td><td><code>buildReference(OrderID, Country)</code> with MappingContext</td><td>custom</td></tr>
+        <tr><td>CreatedOn</td><td>Runtime timestamp</td><td><code>currentDate</code> <code>yyyy-MM-dd'T'HH:mm:ss</code></td><td>Date</td></tr>
+        <tr><td>Line (node)</td><td>One per Item</td><td><code>Item</code></td><td>direct</td></tr>
+        <tr><td>Line/LineNo</td><td>6 digits with leading zeros</td><td><code>formatNumber(ItemNo, "000000")</code></td><td>Arithmetic</td></tr>
+        <tr><td>Line/Sku</td><td>Material as is</td><td><code>Material</code></td><td>direct</td></tr>
+        <tr><td>Line/Qty</td><td>Quantity as is</td><td><code>Quantity</code></td><td>direct</td></tr>
+        <tr><td>Line/UoM</td><td>SAP unit to UN/ECE, pass unknown through</td><td><code>valueMapping(Unit)</code> S4D/Unit to WMS/UoM, use key</td><td>Conversions</td></tr>
+        <tr><td>Line/LineValue</td><td>Quantity x price, 2 decimals</td><td><code>formatNumber(multiply(Quantity, Price), "0.00")</code></td><td>Arithmetic</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Part A: Create the Value Mapping artifact</h3>
+    <ol class="steps">
+      <li><strong>Open the package</strong> <span class="path">Integration Suite → Design → Integrations and APIs → ABC_Order_Integration</span>, click <strong>Edit</strong> (top right).</li>
+      <li><strong>Add a value mapping</strong> In the <strong>Artifacts</strong> tab choose <span class="path">Add → Value Mapping</span>.</li>
+      <li><strong>Fill the dialog</strong> <strong>Name</strong> <code>ABC_VM_Codes</code>, <strong>ID</strong> <code>ABC_VM_Codes</code>, <strong>Description</strong> <code>Country and unit codes S4D to WMS. Owner: ABC logistics master data team</code>. Click <strong>OK</strong> (or <strong>Add</strong>, label may differ by release).
+        <div class="callout tip"><span class="c-title">What you should see</span>A new artifact of type Value Mapping in the package list, status Draft.</div></li>
+      <li><strong>Open and edit</strong> Click <code>ABC_VM_Codes</code>, then <strong>Edit</strong>.</li>
+      <li><strong>Add the first bi-directional mapping</strong> Click <strong>Add</strong> in the agency/identifier area. Enter <strong>Source Agency</strong> <code>S4D</code>, <strong>Source Identifier</strong> <code>Country</code>, <strong>Target Agency</strong> <code>WMS</code>, <strong>Target Identifier</strong> <code>CountryISO3</code>. Confirm.</li>
+      <li><strong>Add the country values</strong> Select the new mapping, then <strong>Add</strong> in the values area four times: <code>IN</code> / <code>IND</code>, <code>NZ</code> / <code>NZL</code>, <code>US</code> / <code>USA</code>, <code>DE</code> / <code>DEU</code>.</li>
+      <li><strong>Add the second mapping</strong> <strong>Add</strong> again: <code>S4D</code> / <code>Unit</code> to <code>WMS</code> / <code>UoM</code>.</li>
+      <li><strong>Add the unit values</strong> <code>ST</code> / <code>EA</code> (piece), <code>KG</code> / <code>KGM</code>, <code>KAR</code> / <code>CT</code> (carton), <code>M</code> / <code>MTR</code>.
+        <div class="callout tip"><span class="c-title">What you should see</span>Two agency/identifier rows on the left; selecting one shows its value pairs on the right (layout may differ by release).</div></li>
+      <li><strong>Save and deploy</strong> Click <strong>Save</strong>, then <strong>Deploy</strong>, confirm.</li>
+      <li><strong>Check deployment</strong> <span class="path">Monitor → Integrations and APIs → Manage Integration Content</span>, filter <code>ABC_VM_Codes</code>.
+        <div class="callout tip"><span class="c-title">What you should see</span>Type Value Mapping, status <strong>Started</strong>. If it says Error, open it to read the reason (often a duplicate agency/identifier in another deployed artifact).</div></li>
+    </ol>
+
+    <h3>Part B: The same values via CSV import (and export)</h3>
+    <p>For more than a handful of values, maintain them in a spreadsheet and import. The column layout below is the commonly used one; <strong>export your artifact once first</strong> and use that file as your template, because the exact header text and column order may differ by release.</p>
+    <div class="code"><div class="code-head"><span>CSV · abc_vm_codes.csv</span></div><pre><code>Source Agency,Source Identifier,Source Value,Target Agency,Target Identifier,Target Value
+S4D,Country,IN,WMS,CountryISO3,IND
+S4D,Country,NZ,WMS,CountryISO3,NZL
+S4D,Country,US,WMS,CountryISO3,USA
+S4D,Country,DE,WMS,CountryISO3,DEU
+S4D,Unit,ST,WMS,UoM,EA
+S4D,Unit,KG,WMS,UoM,KGM
+S4D,Unit,KAR,WMS,UoM,CT
+S4D,Unit,M,WMS,UoM,MTR</code></pre></div>
+    <table>
+      <thead><tr><th>Column</th><th>Meaning</th><th>Rule</th></tr></thead>
+      <tbody>
+        <tr><td>Source Agency</td><td>Owner of the left code</td><td>Same spelling in every row of one group</td></tr>
+        <tr><td>Source Identifier</td><td>Code type on the left</td><td>Case-sensitive</td></tr>
+        <tr><td>Source Value</td><td>The left code</td><td>No leading or trailing spaces</td></tr>
+        <tr><td>Target Agency / Identifier / Value</td><td>Right side</td><td>Same rules</td></tr>
+      </tbody>
+    </table>
+    <ol class="steps" start="11">
+      <li><strong>Prepare the file</strong> In LibreOffice Calc, enter the rows, then <span class="path">File → Save As → Text CSV (.csv)</span>, character set <code>UTF-8</code>, field delimiter <code>,</code>, string delimiter <code>"</code>.</li>
+      <li><strong>Import</strong> Open <code>ABC_VM_Codes</code> in edit mode and use the import option (CSV), select the file, confirm. Label may differ by release; check SAP Help.
+        <div class="callout tip"><span class="c-title">What you should see</span>The groups and values from the file appear in the editor. Existing values may be merged or replaced depending on the option you choose.</div></li>
+      <li><strong>Export for backup</strong> Use the export option to download the current values as CSV and commit the file to Git. Save and deploy after any import.</li>
+    </ol>
+    <p>For reference, the artifact stores its content as <code>value_mapping.xml</code> (you see it if you download the package or artifact). The structure is groups of equivalent entries, each with agency, schema (identifier) and value:</p>
+    <div class="code"><div class="code-head"><span>XML · value_mapping.xml inside the artifact (illustrative; group IDs are generated)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;vm version="2.0"&gt;
+  &lt;group id="9f1c0a5e-0001"&gt;
+    &lt;entry&gt;&lt;agency&gt;S4D&lt;/agency&gt;&lt;schema&gt;Country&lt;/schema&gt;&lt;value&gt;IN&lt;/value&gt;&lt;/entry&gt;
+    &lt;entry&gt;&lt;agency&gt;WMS&lt;/agency&gt;&lt;schema&gt;CountryISO3&lt;/schema&gt;&lt;value&gt;IND&lt;/value&gt;&lt;/entry&gt;
+  &lt;/group&gt;
+  &lt;group id="9f1c0a5e-0002"&gt;
+    &lt;entry&gt;&lt;agency&gt;S4D&lt;/agency&gt;&lt;schema&gt;Unit&lt;/schema&gt;&lt;value&gt;ST&lt;/value&gt;&lt;/entry&gt;
+    &lt;entry&gt;&lt;agency&gt;WMS&lt;/agency&gt;&lt;schema&gt;UoM&lt;/schema&gt;&lt;value&gt;EA&lt;/value&gt;&lt;/entry&gt;
+  &lt;/group&gt;
+&lt;/vm&gt;</code></pre></div>
+    <p>This structure is why lookups are bi-directional: a group just says "these entries are equivalent", so asking for S4D/Country/IN to WMS/CountryISO3 returns IND, and asking WMS/CountryISO3/IND to S4D/Country returns IN.</p>
+
+    <h3>Part C: Source and target structures</h3>
+    <div class="code"><div class="code-head"><span>XSD · ABC_Orders.xsd (source)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"&gt;
+  &lt;xs:element name="Orders"&gt;
+    &lt;xs:complexType&gt;
+      &lt;xs:sequence&gt;
+        &lt;xs:element name="Order" maxOccurs="unbounded"&gt;
+          &lt;xs:complexType&gt;
+            &lt;xs:sequence&gt;
+              &lt;xs:element name="OrderID" type="xs:string"/&gt;
+              &lt;xs:element name="OrderType" type="xs:string"/&gt;
+              &lt;xs:element name="OrderDate" type="xs:string"/&gt;
+              &lt;xs:element name="Customer" type="xs:string"/&gt;
+              &lt;xs:element name="CustomerName" type="xs:string"/&gt;
+              &lt;xs:element name="Country" type="xs:string"/&gt;
+              &lt;xs:element name="Priority" type="xs:string" minOccurs="0"/&gt;
+              &lt;xs:element name="Item" maxOccurs="unbounded"&gt;
+                &lt;xs:complexType&gt;
+                  &lt;xs:sequence&gt;
+                    &lt;xs:element name="ItemNo" type="xs:string"/&gt;
+                    &lt;xs:element name="Material" type="xs:string"/&gt;
+                    &lt;xs:element name="Quantity" type="xs:string"/&gt;
+                    &lt;xs:element name="Unit" type="xs:string"/&gt;
+                    &lt;xs:element name="Price" type="xs:string"/&gt;
+                  &lt;/xs:sequence&gt;
+                &lt;/xs:complexType&gt;
+              &lt;/xs:element&gt;
+            &lt;/xs:sequence&gt;
+          &lt;/xs:complexType&gt;
+        &lt;/xs:element&gt;
+      &lt;/xs:sequence&gt;
+    &lt;/xs:complexType&gt;
+  &lt;/xs:element&gt;
+&lt;/xs:schema&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XSD · WMS_WarehouseOrders.xsd (target)</span></div><pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"&gt;
+  &lt;xs:element name="WarehouseOrders"&gt;
+    &lt;xs:complexType&gt;
+      &lt;xs:sequence&gt;
+        &lt;xs:element name="WarehouseOrder" maxOccurs="unbounded"&gt;
+          &lt;xs:complexType&gt;
+            &lt;xs:sequence&gt;
+              &lt;xs:element name="DocNo" type="xs:string"/&gt;
+              &lt;xs:element name="DocType" type="xs:string"/&gt;
+              &lt;xs:element name="DocDate" type="xs:string"/&gt;
+              &lt;xs:element name="ShipToName" type="xs:string"/&gt;
+              &lt;xs:element name="CountryISO3" type="xs:string"/&gt;
+              &lt;xs:element name="Urgent" type="xs:string"/&gt;
+              &lt;xs:element name="ItemCount" type="xs:string"/&gt;
+              &lt;xs:element name="TotalValue" type="xs:string"/&gt;
+              &lt;xs:element name="Reference" type="xs:string"/&gt;
+              &lt;xs:element name="CreatedOn" type="xs:string"/&gt;
+              &lt;xs:element name="Line" maxOccurs="unbounded"&gt;
+                &lt;xs:complexType&gt;
+                  &lt;xs:sequence&gt;
+                    &lt;xs:element name="LineNo" type="xs:string"/&gt;
+                    &lt;xs:element name="Sku" type="xs:string"/&gt;
+                    &lt;xs:element name="Qty" type="xs:string"/&gt;
+                    &lt;xs:element name="UoM" type="xs:string"/&gt;
+                    &lt;xs:element name="LineValue" type="xs:string"/&gt;
+                  &lt;/xs:sequence&gt;
+                &lt;/xs:complexType&gt;
+              &lt;/xs:element&gt;
+            &lt;/xs:sequence&gt;
+          &lt;/xs:complexType&gt;
+        &lt;/xs:element&gt;
+      &lt;/xs:sequence&gt;
+    &lt;/xs:complexType&gt;
+  &lt;/xs:element&gt;
+&lt;/xs:schema&gt;</code></pre></div>
+
+    <h3>Part D: Create the message mapping and map the fields</h3>
+    <ol class="steps" start="14">
+      <li><strong>Create the iFlow</strong> In the package (edit mode) <span class="path">Add → Integration Flow</span>, name <code>ABC_S4_to_WMS_OrderMapped</code>, OK, open it, click <strong>Edit</strong>.</li>
+      <li><strong>Add the mapping step</strong> From the palette <span class="path">Mapping → Message Mapping</span>, drop it on the line between Start and End. In its properties click the create (+) option to create a new mapping named <code>MM_ABC_Order_to_WMS</code> (as in <a href="16-message-mapping-basics.html">Topic 16</a>).</li>
+      <li><strong>Upload structures</strong> In the mapping editor add <code>ABC_Orders.xsd</code> as source and <code>WMS_WarehouseOrders.xsd</code> as target.
+        <div class="callout tip"><span class="c-title">What you should see</span>Source tree Orders/Order/Item on the left, target tree WarehouseOrders/WarehouseOrder/Line on the right, mandatory target fields marked as not yet mapped.</div></li>
+      <li><strong>Map the nodes</strong> Drag <code>Order</code> onto <code>WarehouseOrder</code> and <code>Item</code> onto <code>Line</code>. Map <code>Orders</code> to <code>WarehouseOrders</code>.</li>
+      <li><strong>DocNo</strong> Select <code>DocNo</code>. In the expression editor add <code>constant</code> (Constants) with value <code>WH</code>, add <code>concat</code> (Text), open its properties and set the delimiter to <code>-</code>. Connect constant to input 1, <code>OrderID</code> to input 2, the output to <code>DocNo</code>.</li>
+      <li><strong>DocType</strong> Add <code>fixValues</code> (Conversions). In its properties add rows <code>ZSTD</code>=<code>STANDARD</code>, <code>ZRUSH</code>=<code>EXPRESS</code>, <code>ZRET</code>=<code>RETURN</code>; set the not-found behaviour to use the default value and the default to <code>STANDARD</code>. Connect <code>OrderType</code> in, output to <code>DocType</code>.</li>
+      <li><strong>DocDate</strong> Add <code>DateTrans</code> (Date). Source format <code>yyyyMMdd</code>, target format <code>yyyy-MM-dd</code>. Connect <code>OrderDate</code> to <code>DocDate</code> through it.</li>
+      <li><strong>CountryISO3</strong> Add <code>valueMapping</code> (Conversions). Properties: Source Agency <code>S4D</code>, Source Identifier <code>Country</code>, Target Agency <code>WMS</code>, Target Identifier <code>CountryISO3</code>, not-found behaviour throw exception. Connect <code>Country</code> through it to <code>CountryISO3</code>.</li>
+      <li><strong>Urgent</strong> Add <code>mapWithDefault</code> (Node functions) with default <code>3</code>, then <code>equalsS</code> (Text) with a <code>constant</code> <code>1</code> on input 2. Chain <code>Priority</code> → mapWithDefault → equalsS → <code>Urgent</code>.</li>
+      <li><strong>ItemCount</strong> Add <code>count</code> (Statistic), connect the source <strong>node</strong> <code>Item</code> (not a leaf) to it and the output to <code>ItemCount</code>.</li>
+      <li><strong>TotalValue</strong> Add <code>multiply</code>, <code>sum</code> and <code>formatNumber</code> (pattern <code>0.00</code>). Connect <code>Quantity</code> and <code>Price</code> to multiply. Then change the <strong>context</strong> of both source fields to <code>Order</code> (select the source box in the expression editor and use its context option; label may differ by release).
+        <div class="callout tip"><span class="c-title">What you should see</span>The source boxes show the new context. Without this change the total equals only the first item's value (see <a href="18-node-functions-contexts.html">Topic 18</a>).</div></li>
+      <li><strong>CreatedOn</strong> Add <code>currentDate</code> with format <code>yyyy-MM-dd'T'HH:mm:ss</code> and connect it to <code>CreatedOn</code>.</li>
+      <li><strong>Line fields</strong> <code>LineNo</code> = <code>formatNumber(ItemNo)</code> pattern <code>000000</code>; <code>Sku</code> = <code>Material</code>; <code>Qty</code> = <code>Quantity</code>; <code>LineValue</code> = <code>formatNumber(multiply(Quantity, Price))</code> pattern <code>0.00</code> (default context here); <code>UoM</code> = <code>valueMapping(Unit)</code> with S4D/Unit to WMS/UoM and not-found behaviour use key.</li>
+    </ol>
+
+    <h3>Part E: Custom functions for ShipToName and Reference</h3>
+    <ol class="steps" start="26">
+      <li><strong>Create the script</strong> In the mapping editor's functions area, create a new script (custom function) named <code>ABC_MappingUtils</code> (label may differ by release). Replace the generated template with the code below and save.</li>
+      <li><strong>ShipToName</strong> Chain <code>CustomerName</code> → <code>trim</code> → <code>toUpperCase</code> → <code>safeLeft</code> (input 2: <code>constant</code> <code>20</code>) → <code>ShipToName</code>.</li>
+      <li><strong>Reference</strong> Add <code>buildReference</code>; connect <code>OrderID</code> to input 1 and <code>Country</code> to input 2; output to <code>Reference</code>. The MappingContext parameter is supplied automatically.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_MappingUtils.groovy (custom functions)</span></div><pre><code>import com.sap.it.api.mapping.*
+
+/* Cut text to a maximum length without failing on short input. */
+def String safeLeft(String text, String maxLen) {
+    if (text == null) return ""
+    int max = maxLen.toInteger()
+    return text.length() &lt;= max ? text : text.substring(0, max)
+}
+
+/* ABC-&lt;country&gt;-&lt;last 6 digits of order&gt;-&lt;batch header&gt; */
+def String buildReference(String orderId, String country, MappingContext context) {
+    String batch = context.getHeader("BatchID")
+    if (batch == null || batch.trim().isEmpty()) {
+        batch = "NOBATCH"
+    }
+    String id = orderId ?: ""
+    String tail = id.length() &gt; 6 ? id.substring(id.length() - 6) : id
+    return "ABC-" + country + "-" + tail + "-" + batch
+}</code></pre></div>
+
+    <h3>Part F: Finish the iFlow, deploy and test</h3>
+    <ol class="steps" start="29">
+      <li><strong>Sender</strong> Connect a Sender participant to Start with <strong>HTTPS</strong>. <strong>Address</strong> <code>/abc/mapping/functions</code>, CSRF protection off for the lab.</li>
+      <li><strong>Content Modifier</strong> Before the mapping add a Content Modifier <code>Set Batch</code>: Message Header <code>BatchID</code>, Source Type Expression, value <code>B${date:now:yyyyMMdd}</code>.</li>
+      <li><strong>Save and deploy</strong> <strong>Save</strong>, <strong>Deploy</strong>. Watch <span class="path">Monitor → Manage Integration Content</span> until status Started, and copy the endpoint URL.
+        <div class="callout tip"><span class="c-title">What you should see</span>Both <code>ABC_S4_to_WMS_OrderMapped</code> (Integration Flow) and <code>ABC_VM_Codes</code> (Value Mapping) are Started.</div></li>
+      <li><strong>Send the test order</strong> Use the payload and curl below.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · orders-functions.xml (input)</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;OrderType&gt;ZSTD&lt;/OrderType&gt;
+    &lt;OrderDate&gt;20261202&lt;/OrderDate&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;CustomerName&gt;  xyz retail ltd.  &lt;/CustomerName&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Priority&gt;3&lt;/Priority&gt;
+    &lt;Item&gt;
+      &lt;ItemNo&gt;10&lt;/ItemNo&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Unit&gt;ST&lt;/Unit&gt;&lt;Price&gt;15000&lt;/Price&gt;
+    &lt;/Item&gt;
+    &lt;Item&gt;
+      &lt;ItemNo&gt;20&lt;/ItemNo&gt;&lt;Material&gt;PACK01&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Unit&gt;KAR&lt;/Unit&gt;&lt;Price&gt;45&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/Order&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000102&lt;/OrderID&gt;
+    &lt;OrderType&gt;ZRUSH&lt;/OrderType&gt;
+    &lt;OrderDate&gt;20261203&lt;/OrderDate&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;CustomerName&gt;Xyz Retail Ltd Frankfurt Branch&lt;/CustomerName&gt;
+    &lt;Country&gt;DE&lt;/Country&gt;
+    &lt;Priority&gt;1&lt;/Priority&gt;
+    &lt;Item&gt;
+      &lt;ItemNo&gt;10&lt;/ItemNo&gt;&lt;Material&gt;RAW001&lt;/Material&gt;&lt;Quantity&gt;50&lt;/Quantity&gt;&lt;Unit&gt;KG&lt;/Unit&gt;&lt;Price&gt;120.50&lt;/Price&gt;
+    &lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · curl (basic authentication with the service key)</span></div><pre><code>ENDPOINT='https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/mapping/functions'
+curl -s -X POST "$ENDPOINT" \
+  -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -H "Content-Type: application/xml" \
+  --data-binary @orders-functions.xml</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · expected output (CreatedOn and BatchID depend on when you run it)</span></div><pre><code>&lt;WarehouseOrders&gt;
+  &lt;WarehouseOrder&gt;
+    &lt;DocNo&gt;WH-4500000101&lt;/DocNo&gt;
+    &lt;DocType&gt;STANDARD&lt;/DocType&gt;
+    &lt;DocDate&gt;2026-12-02&lt;/DocDate&gt;
+    &lt;ShipToName&gt;XYZ RETAIL LTD.&lt;/ShipToName&gt;
+    &lt;CountryISO3&gt;IND&lt;/CountryISO3&gt;
+    &lt;Urgent&gt;false&lt;/Urgent&gt;
+    &lt;ItemCount&gt;2&lt;/ItemCount&gt;
+    &lt;TotalValue&gt;30090.00&lt;/TotalValue&gt;
+    &lt;Reference&gt;ABC-IN-000101-B20261202&lt;/Reference&gt;
+    &lt;CreatedOn&gt;2026-12-02T10:15:30&lt;/CreatedOn&gt;
+    &lt;Line&gt;
+      &lt;LineNo&gt;000010&lt;/LineNo&gt;&lt;Sku&gt;FG100&lt;/Sku&gt;&lt;Qty&gt;2&lt;/Qty&gt;&lt;UoM&gt;EA&lt;/UoM&gt;&lt;LineValue&gt;30000.00&lt;/LineValue&gt;
+    &lt;/Line&gt;
+    &lt;Line&gt;
+      &lt;LineNo&gt;000020&lt;/LineNo&gt;&lt;Sku&gt;PACK01&lt;/Sku&gt;&lt;Qty&gt;2&lt;/Qty&gt;&lt;UoM&gt;CT&lt;/UoM&gt;&lt;LineValue&gt;90.00&lt;/LineValue&gt;
+    &lt;/Line&gt;
+  &lt;/WarehouseOrder&gt;
+  &lt;WarehouseOrder&gt;
+    &lt;DocNo&gt;WH-4500000102&lt;/DocNo&gt;
+    &lt;DocType&gt;EXPRESS&lt;/DocType&gt;
+    &lt;DocDate&gt;2026-12-03&lt;/DocDate&gt;
+    &lt;ShipToName&gt;XYZ RETAIL LTD FRANK&lt;/ShipToName&gt;
+    &lt;CountryISO3&gt;DEU&lt;/CountryISO3&gt;
+    &lt;Urgent&gt;true&lt;/Urgent&gt;
+    &lt;ItemCount&gt;1&lt;/ItemCount&gt;
+    &lt;TotalValue&gt;6025.00&lt;/TotalValue&gt;
+    &lt;Reference&gt;ABC-DE-000102-B20261202&lt;/Reference&gt;
+    &lt;CreatedOn&gt;2026-12-02T10:15:30&lt;/CreatedOn&gt;
+    &lt;Line&gt;
+      &lt;LineNo&gt;000010&lt;/LineNo&gt;&lt;Sku&gt;RAW001&lt;/Sku&gt;&lt;Qty&gt;50&lt;/Qty&gt;&lt;UoM&gt;KGM&lt;/UoM&gt;&lt;LineValue&gt;6025.00&lt;/LineValue&gt;
+    &lt;/Line&gt;
+  &lt;/WarehouseOrder&gt;
+&lt;/WarehouseOrders&gt;</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>HTTP 200 with the XML above (formatting may be on one line). In <span class="path">Monitor → Monitor Message Processing</span> the message is Completed. "XYZ RETAIL LTD FRANK" shows <code>safeLeft</code> cutting at 20 characters.</div>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>The custom function script, line by line</h3>
+    <table>
+      <thead><tr><th>Line(s)</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>import com.sap.it.api.mapping.*</code></td><td>Brings in <code>MappingContext</code>, <code>Output</code> and the other mapping API types.</td></tr>
+        <tr><td><code>def String safeLeft(String text, String maxLen)</code></td><td>Single-value function: called once per value. All inputs arrive as Strings, even "20".</td></tr>
+        <tr><td><code>if (text == null) return ""</code></td><td>Defensive: an empty input must not throw.</td></tr>
+        <tr><td><code>maxLen.toInteger()</code></td><td>Groovy conversion of the constant to an int.</td></tr>
+        <tr><td>ternary with <code>substring(0, max)</code></td><td>Cut only when longer; this is what the standard <code>substring</code> does not do safely.</td></tr>
+        <tr><td><code>MappingContext context</code> last parameter</td><td>Gives access to headers and properties. It does not appear as an input connector.</td></tr>
+        <tr><td><code>context.getHeader("BatchID")</code></td><td>Reads the header set by the Content Modifier; null if missing.</td></tr>
+        <tr><td><code>orderId ?: ""</code></td><td>Groovy Elvis operator: use "" if null.</td></tr>
+        <tr><td><code>id.substring(id.length() - 6)</code></td><td>Last 6 characters, guarded by the length check.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>The generated template you start from</h3>
+    <p>When you create a script function, CPI proposes a template similar to the one below (exact text may differ by release). It documents the three signatures you can use.</p>
+    <div class="code"><div class="code-head"><span>Groovy · typical custom function template</span></div><pre><code>import com.sap.it.api.mapping.*
+
+def String customFunc(String arg1) {
+    return arg1
+}
+
+/* With MappingContext: read or set headers and properties
+def String customFunc1(String p1, String p2, MappingContext context) {
+    String value1 = context.getHeader(p1)
+    String value2 = context.getProperty(p2)
+    return value1 + value2
+}
+*/
+
+/* With Output: process all values of a context
+def void customFunc2(String[] values, Output output, MappingContext context) {
+    for (String v : values) {
+        output.addValue(v)
+    }
+}
+*/</code></pre></div>
+
+    <h3>Value mapping from Groovy: ValueMappingApi</h3>
+    <p>Sometimes the lookup is needed outside a message mapping: in a Groovy script step on a JSON payload, in a router decision, or inside a custom function with a dynamic agency. The <code>ValueMappingApi</code> reads the same deployed store.</p>
+    <div class="code"><div class="code-head"><span>Groovy · script/ValueMappingLookup.groovy (Groovy Script step)</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import com.sap.it.api.ITApiFactory
+import com.sap.it.api.mapping.ValueMappingApi
+
+def Message processData(Message message) {
+    def vmApi = ITApiFactory.getApi(ValueMappingApi.class, null)
+
+    String country = message.getProperty("Country") ?: ""
+    String iso3 = vmApi.getMappedValue("S4D", "Country", country, "WMS", "CountryISO3")
+
+    if (iso3 == null) {
+        throw new IllegalStateException("No value mapping S4D/Country/" + country + " to WMS/CountryISO3")
+    }
+    message.setProperty("CountryISO3", iso3)
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>ITApiFactory.getApi(ValueMappingApi.class, null)</code></td><td>Obtains the API instance. Newer documentation also shows <code>ITApiFactory.getService(...)</code> for some APIs; check SAP Help for the variant your release recommends.</td></tr>
+        <tr><td><code>getMappedValue(sourceAgency, sourceIdentifier, sourceValue, targetAgency, targetIdentifier)</code></td><td>Returns the mapped value. Argument order is source agency, source identifier, value, target agency, target identifier.</td></tr>
+        <tr><td><code>iso3 == null</code></td><td>No entry found: the API does not apply the "use key" or "default" behaviour of the mapping function, so you decide in code.</td></tr>
+        <tr><td><code>throw new IllegalStateException(...)</code></td><td>Fails the message with a clear text visible in the MPL; the exception subprocess (Topic 27) can catch it.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Hedge</span>The class <code>com.sap.it.api.mapping.ValueMappingApi</code> and <code>getMappedValue</code> with five arguments are the long-standing, widely used API. Newer releases may add methods (for example for multiple values). Check the "Script API" section in SAP Help before relying on anything beyond <code>getMappedValue</code>.</div>
+
+    <h3>Variation 1: reverse lookup (WMS back to S/4HANA)</h3>
+    <p>The warehouse confirms shipments with <code>CountryISO3</code> = <code>DEU</code>. In the inbound mapping use <code>valueMapping</code> with Source Agency <code>WMS</code>, Source Identifier <code>CountryISO3</code>, Target Agency <code>S4D</code>, Target Identifier <code>Country</code>. Result: <code>DE</code>. No second value mapping is needed.</p>
+    <table>
+      <thead><tr><th>Input</th><th>Lookup direction</th><th>Output</th></tr></thead>
+      <tbody>
+        <tr><td>IND</td><td>WMS/CountryISO3 to S4D/Country</td><td>IN</td></tr>
+        <tr><td>NZL</td><td>WMS/CountryISO3 to S4D/Country</td><td>NZ</td></tr>
+        <tr><td>CT</td><td>WMS/UoM to S4D/Unit</td><td>KAR</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Many-to-one breaks the reverse</span>If business wants both <code>ST</code> and <code>PC</code> to become <code>EA</code>, the reverse lookup from <code>EA</code> is ambiguous. Model such cases with a separate identifier (for example <code>UoMInbound</code>) or a FixValues table in the inbound mapping.</div>
+
+    <h3>Variation 2: JSON payload with a script step</h3>
+    <div class="code"><div class="code-head"><span>Groovy · script/JsonCountryToIso3.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import com.sap.it.api.ITApiFactory
+import com.sap.it.api.mapping.ValueMappingApi
+import groovy.json.JsonSlurper
+import groovy.json.JsonOutput
+
+def Message processData(Message message) {
+    def vmApi = ITApiFactory.getApi(ValueMappingApi.class, null)
+    def order = new JsonSlurper().parseText(message.getBody(String))
+    order.countryISO3 = vmApi.getMappedValue("S4D", "Country", order.country, "WMS", "CountryISO3") ?: "UNKNOWN"
+    order.items.each { item -&gt;
+        item.uom = vmApi.getMappedValue("S4D", "Unit", item.unit, "WMS", "UoM") ?: item.unit
+    }
+    message.setBody(JsonOutput.toJson(order))
+    return message
+}</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · input and output</span></div><pre><code>IN : {"orderId":"4500000103","country":"NZ","items":[{"material":"PACK01","unit":"KAR","qty":10}]}
+OUT: {"orderId":"4500000103","country":"NZ","items":[{"material":"PACK01","unit":"KAR","qty":10,"uom":"CT"}],"countryISO3":"NZL"}</code></pre></div>
+
+    <h3>Variation 3: partner-dependent agency in a custom function</h3>
+    <p>ABC has two warehouses using different codes (agencies <code>WMS</code> and <code>WMS_NZ</code>). A Content Modifier sets property <code>TargetAgency</code>; one custom function looks up with a dynamic agency.</p>
+    <div class="code"><div class="code-head"><span>Groovy · custom function lookupDynamic in ABC_MappingUtils.groovy</span></div><pre><code>import com.sap.it.api.mapping.*
+import com.sap.it.api.ITApiFactory
+
+def String lookupDynamic(String value, String sourceIdentifier, String targetIdentifier, MappingContext context) {
+    String agency = context.getProperty("TargetAgency") ?: "WMS"
+    def vmApi = ITApiFactory.getApi(ValueMappingApi.class, null)
+    String result = vmApi.getMappedValue("S4D", sourceIdentifier, value, agency, targetIdentifier)
+    return result ?: value
+}</code></pre></div>
+    <p>Usage in the mapping: <code>lookupDynamic(Unit, constant "Unit", constant "UoM")</code>.</p>
+
+    <h3>Variation 4: test the custom functions locally with Groovy CLI</h3>
+    <p>The CPI classes are not on your laptop, so test the pure logic with a tiny stub for <code>MappingContext</code>.</p>
+    <div class="code"><div class="code-head"><span>Groovy · local/TestMappingUtils.groovy (run: groovy TestMappingUtils.groovy)</span></div><pre><code>// Minimal stand-in for com.sap.it.api.mapping.MappingContext
+class FakeContext {
+    Map headers = [:]
+    Map props = [:]
+    String getHeader(String n) { headers[n] }
+    String getProperty(String n) { props[n] }
+}
+
+String safeLeft(String text, String maxLen) {
+    if (text == null) return ""
+    int max = maxLen.toInteger()
+    return text.length() &lt;= max ? text : text.substring(0, max)
+}
+
+String buildReference(String orderId, String country, def context) {
+    String batch = context.getHeader("BatchID")
+    if (batch == null || batch.trim().isEmpty()) batch = "NOBATCH"
+    String id = orderId ?: ""
+    String tail = id.length() &gt; 6 ? id.substring(id.length() - 6) : id
+    return "ABC-" + country + "-" + tail + "-" + batch
+}
+
+def ctx = new FakeContext(headers: [BatchID: "B20261202"])
+assert safeLeft("XYZ RETAIL LTD FRANKFURT BRANCH", "20") == "XYZ RETAIL LTD FRANK"
+assert safeLeft("ABC", "20") == "ABC"
+assert buildReference("4500000101", "IN", ctx) == "ABC-IN-000101-B20261202"
+assert buildReference("4500000101", "IN", new FakeContext()) == "ABC-IN-000101-NOBATCH"
+println "All custom function tests passed"</code></pre></div>
+
+    <h3>Variation 5: the same translation in XSLT with Saxon-HE</h3>
+    <p>An open-source way to practise lookups: keep the code list in a small XML file and use an XSLT key. In CPI itself prefer the value mapping artifact; this is for local learning.</p>
+    <div class="code"><div class="code-head"><span>XML · codes.xml</span></div><pre><code>&lt;codes&gt;
+  &lt;c type="Country" from="IN" to="IND"/&gt;
+  &lt;c type="Country" from="NZ" to="NZL"/&gt;
+  &lt;c type="Country" from="US" to="USA"/&gt;
+  &lt;c type="Country" from="DE" to="DEU"/&gt;
+&lt;/codes&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XSLT 2.0 · country.xsl (run: java -jar saxon-he.jar -s:orders-functions.xml -xsl:country.xsl)</span></div><pre><code>&lt;xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"&gt;
+  &lt;xsl:output method="xml" indent="yes"/&gt;
+  &lt;xsl:variable name="codes" select="document('codes.xml')"/&gt;
+  &lt;xsl:key name="code" match="c" use="concat(@type, '|', @from)"/&gt;
+  &lt;xsl:template match="/Orders"&gt;
+    &lt;Countries&gt;
+      &lt;xsl:for-each select="Order"&gt;
+        &lt;xsl:variable name="k" select="concat('Country|', Country)"/&gt;
+        &lt;xsl:variable name="hit" select="key('code', $k, $codes)/@to"/&gt;
+        &lt;Country order="{OrderID}"&gt;
+          &lt;xsl:value-of select="if ($hit) then $hit else Country"/&gt;
+        &lt;/Country&gt;
+      &lt;/xsl:for-each&gt;
+    &lt;/Countries&gt;
+  &lt;/xsl:template&gt;
+&lt;/xsl:stylesheet&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · output</span></div><pre><code>&lt;Countries&gt;
+   &lt;Country order="4500000101"&gt;IND&lt;/Country&gt;
+   &lt;Country order="4500000102"&gt;DEU&lt;/Country&gt;
+&lt;/Countries&gt;</code></pre></div>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>ABC's warehouse partner uses its own SKU codes. The logistics master data team adds about 20 new materials per month and must be able to publish new SKU translations the same day, without a developer changing iFlows. Unknown materials must not reach the warehouse: the order must fail visibly and the support mailbox must be alerted. Countries and units use the shared <code>ABC_VM_Codes</code>.</p>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant MD as "Master data team"
+  participant VM as "ABC_VM_Material"
+  participant S4 as "S4D"
+  participant CPI as "ABC_S4_to_WMS_OrderMapped"
+  participant WMS as "Warehouse SFTP"
+  MD->>VM: "Monthly CSV import, deploy"
+  S4->>CPI: "Sales order XML"
+  CPI->>VM: "lookup S4D Material to WMS Sku"
+  VM-->>CPI: "WH-FG-100"
+  CPI->>WMS: "Warehouse order file"
+  CPI-->>MD: "Alert mail if SKU missing"
+</pre>
+      <div class="diagram-caption">Figure: Master data owns the value mapping content; the iFlow only reads it.</div>
+    </div>
+
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Where to keep SKU translations</td><td>Value Mapping <code>ABC_VM_Material</code></td><td>Shared, changeable without iFlow redeploy, CSV-friendly</td></tr>
+        <tr><td>Order type translation</td><td>FixValues</td><td>Three stable values used by one mapping</td></tr>
+        <tr><td>Unknown SKU</td><td>Throw exception</td><td>Unknown goods must never be shipped</td></tr>
+        <tr><td>Unknown unit</td><td>Use key</td><td>Warehouse accepts SAP units as fallback; warning in a monthly report</td></tr>
+        <tr><td>Agencies</td><td><code>S4D</code> and <code>WMS</code></td><td>System-based, not person-based names</td></tr>
+        <tr><td>Separate artifacts</td><td>Codes vs Material</td><td>Different owners and change frequency; smaller blast radius on mistakes</td></tr>
+        <tr><td>CSV in Git</td><td>Yes</td><td>History and review of every change</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build summary</h3>
+    <ol>
+      <li>Create <code>ABC_VM_Material</code> with S4D/Material to WMS/Sku: <code>FG100</code> → <code>WH-FG-100</code>, <code>RAW001</code> → <code>WH-RM-001</code>, <code>PACK01</code> → <code>WH-PK-001</code>. Deploy.</li>
+      <li>In <code>MM_ABC_Order_to_WMS</code> change <code>Sku</code> to <code>valueMapping(Material)</code> S4D/Material to WMS/Sku, throw exception.</li>
+      <li>Add an exception subprocess with a Mail receiver to <code>integration-support@abc-manufacturing.example.com</code> containing <code>${exception.message}</code> (details in <a href="27-exception-handling-jms-retry.html">Topic 27</a>).</li>
+      <li>Document the monthly procedure: export, edit in LibreOffice, review, import, deploy, test with one order.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>CSV · abc_vm_material.csv</span></div><pre><code>Source Agency,Source Identifier,Source Value,Target Agency,Target Identifier,Target Value
+S4D,Material,FG100,WMS,Sku,WH-FG-100
+S4D,Material,RAW001,WMS,Sku,WH-RM-001
+S4D,Material,PACK01,WMS,Sku,WH-PK-001</code></pre></div>
+
+    <h3>Test data in, result out</h3>
+    <table>
+      <thead><tr><th>Input Material</th><th>Expected Sku</th><th>Message status</th></tr></thead>
+      <tbody>
+        <tr><td>FG100</td><td>WH-FG-100</td><td>Completed</td></tr>
+        <tr><td>PACK01</td><td>WH-PK-001</td><td>Completed</td></tr>
+        <tr><td>FG200 (new, not yet maintained)</td><td>none</td><td>Failed; alert mail names FG200</td></tr>
+        <tr><td>FG200 after CSV import and deploy</td><td>WH-FG-200</td><td>Completed on reprocessing, without iFlow redeploy</td></tr>
+      </tbody>
+    </table>
+
+    <h3>How it is monitored in production</h3>
+    <ul>
+      <li>Monitor Message Processing filtered on the iFlow and status Failed; the error text contains the missing value.</li>
+      <li>Manage Integration Content: both value mapping artifacts must be Started after every transport.</li>
+      <li>A weekly check by the master data team compares the export CSV with the S/4HANA material list.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>How to test</h3>
+    <ol>
+      <li><strong>Mapping simulation</strong>: in the mapping editor run Simulate with <code>orders-functions.xml</code>. Check every target field; use the queue display on <code>TotalValue</code> to see the context effect. Confirm value mapping results end to end as well, since simulation and runtime can behave differently for lookups.</li>
+      <li><strong>End-to-end</strong>: Postman/Bruno or curl against <code>/http/abc/mapping/functions</code>, method POST, header <code>Content-Type: application/xml</code>, basic auth with clientid/clientsecret or a bearer token (<a href="07-first-iflow.html">Topic 7</a>).</li>
+      <li><strong>Trace</strong>: set the log level to Trace, resend, and open the message to see the payload before and after the mapping step and the <code>BatchID</code> header.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · negative test with an unknown country</span></div><pre><code>cat &gt; order-fr.xml &lt;&lt;'XML'
+&lt;Orders&gt;&lt;Order&gt;&lt;OrderID&gt;4500000104&lt;/OrderID&gt;&lt;OrderType&gt;ZSTD&lt;/OrderType&gt;&lt;OrderDate&gt;20261204&lt;/OrderDate&gt;
+&lt;Customer&gt;500000&lt;/Customer&gt;&lt;CustomerName&gt;XYZ Retail Ltd&lt;/CustomerName&gt;&lt;Country&gt;FR&lt;/Country&gt;
+&lt;Item&gt;&lt;ItemNo&gt;10&lt;/ItemNo&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;1&lt;/Quantity&gt;&lt;Unit&gt;ST&lt;/Unit&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+&lt;/Order&gt;&lt;/Orders&gt;
+XML
+curl -i -X POST "$ENDPOINT" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -H "Content-Type: application/xml" --data-binary @order-fr.xml</code></pre></div>
+
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1. Happy path</td><td><code>orders-functions.xml</code></td><td>HTTP 200, output as in ch4</td><td>Response body, MPL Completed</td></tr>
+        <tr><td>2. Unknown order type</td><td>OrderType <code>ZXYZ</code></td><td>DocType STANDARD (default)</td><td>Response</td></tr>
+        <tr><td>3. Unknown country</td><td>Country <code>FR</code></td><td>HTTP 500, message Failed, error mentions the value mapping lookup</td><td>MPL error details</td></tr>
+        <tr><td>4. Unknown unit</td><td>Unit <code>PAL</code></td><td>UoM PAL (use key)</td><td>Response</td></tr>
+        <tr><td>5. Priority missing</td><td>Remove <code>Priority</code></td><td>Urgent false</td><td>Response</td></tr>
+        <tr><td>6. Invalid date</td><td>OrderDate <code>2026-12-02</code></td><td>Mapping fails (cannot parse with yyyyMMdd)</td><td>MPL error</td></tr>
+        <tr><td>7. Non-numeric quantity</td><td>Quantity <code>two</code></td><td>Mapping fails in multiply</td><td>MPL error</td></tr>
+        <tr><td>8. No BatchID header</td><td>Remove Content Modifier row (test copy)</td><td>Reference ends with NOBATCH</td><td>Response</td></tr>
+        <tr><td>9. Value mapping undeployed</td><td>Undeploy <code>ABC_VM_Codes</code> in dev</td><td>Country lookup fails (throw exception); units passed through</td><td>MPL; redeploy afterwards</td></tr>
+        <tr><td>10. VM change without iFlow redeploy</td><td>Change IN to IN1 temporarily, deploy VM only</td><td>Output shows IN1</td><td>Response; revert</td></tr>
+      </tbody>
+    </table>
+    <h3>What to check in Monitor</h3>
+    <ul>
+      <li><span class="path">Monitor → Monitor Message Processing</span>: status, processing time, error text.</li>
+      <li><span class="path">Monitor → Manage Integration Content</span>: iFlow and value mapping both Started, deployed versions as expected.</li>
+      <li>Trace: payload before and after <strong>Message Mapping</strong>; header <code>BatchID</code>.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h4>Problem 1: value mapping returns the key instead of the translation</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Output contains <code>IN</code> instead of <code>IND</code></td><td>Response / trace</td><td>No match and behaviour "use key": agency or identifier spelled differently (<code>s4d</code>, <code>Country </code>), value has spaces, or the value mapping is not deployed</td><td>Compare the function properties with the artifact; <span class="path">Monitor → Manage Integration Content</span> check the VM is Started; trim the input</td><td>Copy-paste agency/identifier names; use throw exception for mandatory codes in dev</td></tr></tbody>
+    </table>
+
+    <h4>Problem 2: value mapping deployment fails or lookups are unpredictable</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>VM status Error, or two iFlows get different results for the same code</td><td>Manage Integration Content</td><td>The same agency/identifier pair is defined in two deployed value mapping artifacts</td><td>Keep each pair in exactly one artifact; undeploy or clean the duplicate</td><td>A registry (wiki table) of agency/identifier pairs and their owning artifact</td></tr></tbody>
+    </table>
+
+    <h4>Problem 3: total equals only the first item</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td><code>TotalValue</code> 30000.00 instead of 30090.00; <code>ItemCount</code> 1</td><td>Simulation / response</td><td>Statistic function fed with fields in their default context (Item), producing one result per item; the single target takes the first</td><td>Set the source field context to Order, or count the node <code>Item</code></td><td>Display the queue for every Statistic result (Topic 18)</td></tr></tbody>
+    </table>
+
+    <h4>Problem 4: date conversion fails or produces odd values</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Mapping exception mentioning date parsing, or a month of <code>00</code></td><td>MPL error / response</td><td>Source pattern does not match the data (<code>2026-12-02</code> vs <code>yyyyMMdd</code>), empty date, or small <code>mm</code> used for month</td><td>Correct the pattern; guard empty values with <code>mapWithDefault</code> or <code>if(exists)</code></td><td>Test with empty and malformed dates</td></tr></tbody>
+    </table>
+
+    <h4>Problem 5: substring fails for short values</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Mapping fails with an index or range exception for some messages only</td><td>MPL error</td><td>Standard <code>substring</code> asked for more characters than the value has</td><td>Replace by a safe custom function such as <code>safeLeft</code></td><td>Never use substring on free-text fields of variable length</td></tr></tbody>
+    </table>
+
+    <h4>Problem 6: custom function returns null or the iFlow does not deploy</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Empty target field, "null" text in output, or a compile error at deploy</td><td>Deploy status / response</td><td>Header not set (getHeader returns null), Groovy syntax error, wrong parameter types (non-String), missing import</td><td>Add null handling; check the header exists before the mapping; fix the script</td><td>Unit-test custom functions locally (ch5 Variation 4)</td></tr></tbody>
+    </table>
+
+    <h4>Problem 7: one target occurrence missing after ifWithoutElse</h4>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Target field missing; if mandatory the mapping fails because the target cannot be produced</td><td>Response / MPL</td><td>Condition false produced SUPPRESS</td><td>Use <code>if</code> with an else value, or make the target optional</td><td>Know which functions emit SUPPRESS</td></tr></tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Wrong or missing mapped value"] --> B{"Mapping failed?"}
+  B -->|"yes"| C{"Error mentions a lookup?"}
+  C -->|"yes"| D["Check VM deployed, agency, identifier, value"]
+  C -->|"no"| E{"Date or number parse?"}
+  E -->|"yes"| F["Fix pattern, guard empty values"]
+  E -->|"no"| G["Check custom function and mandatory targets"]
+  B -->|"no"| H{"Value is the untranslated key?"}
+  H -->|"yes"| D
+  H -->|"no"| I{"Aggregate too small?"}
+  I -->|"yes"| J["Change source context, see Topic 18"]
+  I -->|"no"| K["Display queue for each function in the chain"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshooting decision tree for mapping functions and value mapping.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>Choosing the store.</strong> FixValues for a handful of stable values used by one mapping. Value Mapping for shared or frequently changing code lists up to a few thousand entries. For very large or transactional cross-references (customer numbers per partner, document IDs) consider Data Stores, the ID mapping feature (<a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>) or a lookup to the master system.</li>
+      <li><strong>Value mappings are content, not code.</strong> They travel with the package in transports (<a href="38-ctms-transport.html">Topic 38</a>) but often must differ per tenant (test codes in QA). Decide early whether production values are transported or maintained directly in production by an authorised key user, and document it.</li>
+      <li><strong>Deployment is a separate event.</strong> Transporting a package does not guarantee the value mapping is deployed. Add "VM Started" to every go-live checklist.</li>
+      <li><strong>Silent defaults are debt.</strong> "Use key" and generous defaults make interfaces green while partners receive wrong data. Use them only where the receiver tolerates it, and log or report misses.</li>
+      <li><strong>Case and whitespace.</strong> Lookups are exact. Trim and normalise case before lookups when source data is human-entered.</li>
+      <li><strong>Agency naming.</strong> Name agencies after systems or partners (<code>S4D</code> is tempting but it is a system ID; many projects prefer a logical name such as <code>S4</code> so the same VM works in dev, QA and prod). Choose once; renaming later touches every mapping.</li>
+      <li><strong>Custom function hygiene.</strong> Keep them small and pure, unit-test them, never call external systems from them, and avoid static state: mapping functions can run for many values and messages in parallel.</li>
+      <li><strong>Number formats.</strong> Partners often want a fixed decimal separator independent of locale; set it explicitly in <code>formatNumber</code> and agree on rounding rules in the specification.</li>
+      <li><strong>Performance.</strong> Standard functions are cheap. Lookups in a custom function per value are fine for thousands of values; avoid parsing or building large objects inside a per-value function.</li>
+    </ul>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Keep code lists in Value Mapping with an owner and a CSV in Git</td><td>Hard-code the same country table in five mappings</td></tr>
+        <tr><td>Use throw exception for codes that must be right</td><td>Use "use key" everywhere to make tests pass</td></tr>
+        <tr><td>Finish arithmetic with <code>formatNumber</code></td><td>Send raw multiply output to a partner with a strict numeric format</td></tr>
+        <tr><td>Check the queue of every Statistic function</td><td>Trust a sum that "looks right" for single-item tests</td></tr>
+        <tr><td>Write safe custom functions with null handling</td><td>Use <code>substring</code> on variable-length text</td></tr>
+        <tr><td>One agency/identifier pair in one artifact</td><td>Copy a VM artifact into another package "for safety"</td></tr>
+        <tr><td>Document date and time zone rules</td><td>Assume <code>currentDate</code> is Indian time</td></tr>
+        <tr><td>Test with multi-item, multi-order payloads</td><td>Test only with one order and one item</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story: the copied value mapping</span>A team copied a package for a new partner, including its value mapping artifact, and deployed both. Same agency/identifier pairs now existed twice with slightly different values. For weeks some unit codes were translated with the old table and some with the new one, depending on which artifact had been deployed last. Lesson: one pair, one artifact; shared code lists live in a dedicated "common" package.</div>
+    <div class="callout warn"><span class="c-title">War story: the default that shipped a pallet</span>A unit mapping used "use default value" with default <code>EA</code>. When S/4HANA introduced the unit <code>PAL</code> (pallet), orders of 2 pallets reached the warehouse as 2 pieces. It took a stock count to discover it. Lesson: defaults for quantities and units are dangerous; fail, alert, fix the table.</div>
+    <div class="callout warn"><span class="c-title">War story: the midnight date</span>A mapping used <code>currentDate</code> for the delivery creation date. Orders created between 00:00 and 05:30 IST carried the previous day's date because the runtime was on UTC, and the partner's daily cut-off logic rejected them. Lesson: take business dates from the source document; when you need "now", state the time zone and convert explicitly (custom function with <code>java.time</code>).</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. Name the standard function groups of the CPI message mapping.</summary><div class="answer"><p>Arithmetic, Boolean, Constants, Conversions, Date, Node Functions, Statistic and Text, plus custom functions written in Groovy.</p></div></details>
+    <details class="qa"><summary>Q2. What is the difference between FixValues and Value Mapping?</summary><div class="answer"><p>FixValues is a key/value table stored inside one mapping; changing it requires redeploying the iFlow. Value Mapping is a separate artifact, deployed on its own, shared tenant-wide, bi-directional and changeable without redeploying iFlows.</p></div></details>
+    <details class="qa"><summary>Q3. What are agency and identifier?</summary><div class="answer"><p>Agency is who uses a code (a system or partner, for example S4D). Identifier (schema) is the kind of code (for example Country). Together with the value they identify one side of a value mapping entry.</p></div></details>
+    <details class="qa"><summary>Q4. What happens when a value mapping key is not found?</summary><div class="answer"><p>It depends on the function's setting: return the key unchanged, return a default value, or throw an exception that fails the mapping. In Groovy, <code>getMappedValue</code> returns null and your code decides.</p></div></details>
+    <details class="qa"><summary>Q5. How do you format 10 as 000010?</summary><div class="answer"><p><code>formatNumber</code> with the pattern <code>000000</code>.</p></div></details>
+
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. Business wants to add new country codes weekly without IT involvement. Design?</summary><div class="answer"><p>Value Mapping artifact owned by a key user with a developer-like role limited to that package, maintained via CSV import/export, deployed after review. Mappings use valueMapping with throw exception so missing codes are visible; an alert mail names the missing value.</p></div></details>
+    <details class="qa"><summary>Q7. The order total is wrong only for orders with several items. Why?</summary><div class="answer"><p>The sum is calculated per context, and the source fields are in their default context (Item). Change the context of Quantity and Price to Order (or remove contexts within the order) so that all item values are in one context per order.</p></div></details>
+    <details class="qa"><summary>Q8. You need the receiver's partner ID from a header inside a mapping. Options?</summary><div class="answer"><p>A custom function with a <code>MappingContext</code> parameter calling <code>context.getHeader("PartnerID")</code>, or the standard header/property access function where your release offers it. Set the header before the mapping step.</p></div></details>
+    <details class="qa"><summary>Q9. A JSON flow without message mapping needs country translation. How?</summary><div class="answer"><p>Groovy script step: <code>ITApiFactory.getApi(ValueMappingApi.class, null).getMappedValue("S4D","Country",value,"WMS","CountryISO3")</code>, handle null, set the result in the JSON.</p></div></details>
+    <details class="qa"><summary>Q10. The warehouse sends ISO3 codes back. Do you need another value mapping?</summary><div class="answer"><p>No. Value mappings are bi-directional: swap source and target agency/identifier in the lookup, provided the mapping is one-to-one.</p></div></details>
+
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. Lookups return the input value in QA but work in dev. What do you check?</summary><div class="answer"><p>Whether the value mapping artifact is deployed in QA (Manage Integration Content), whether QA values exist (they may be maintained per tenant), exact agency/identifier spelling, and whether a duplicate artifact defines the same pair.</p></div></details>
+    <details class="qa"><summary>Q12. Some messages fail with an index exception in the mapping. Where do you look?</summary><div class="answer"><p>At <code>substring</code> or custom functions that cut text: a shorter value than expected. Replace with a length-safe function.</p></div></details>
+    <details class="qa"><summary>Q13. A mandatory target field is missing and the mapping fails. Typical cause?</summary><div class="answer"><p>A function produced SUPPRESS (for example <code>ifWithoutElse</code> with a false condition) or the source field is missing so the queue is empty. Use <code>if</code> with an else branch or <code>mapWithDefault</code>.</p></div></details>
+
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. Value Mapping, Data Store or external lookup for 200,000 customer cross-references?</summary><div class="answer"><p>Not Value Mapping (meant for code lists, manual maintenance). Prefer looking up the master system (Request Reply with caching where appropriate), a database via JDBC, or ID mapping for generated IDs. Keep Value Mapping for code lists in the hundreds or low thousands.</p></div></details>
+    <details class="qa"><summary>Q15. How do you organise value mappings across 30 interfaces?</summary><div class="answer"><p>A common package with code-list artifacts per domain (codes, materials, plants), a registry of agency/identifier pairs, logical agency names, owners per artifact, CSVs in Git, a transport policy that states whether production values are transported or maintained locally, and a go-live check that all VMs are Started.</p></div></details>
+
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw a mapping chain that sends LineValue = quantity x price with 2 decimals, translates unit and fails for unknown materials.</summary><div class="answer"><p><code>Quantity, Price → multiply → formatNumber("0.00") → LineValue</code>; <code>Unit → valueMapping(S4D/Unit to WMS/UoM, use key) → UoM</code>; <code>Material → valueMapping(S4D/Material to WMS/Sku, throw exception) → Sku</code>. Plus an exception subprocess sending an alert with the exception message.</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">A-B-C-C-D-N-S-T</div>
+      <p><strong>"All Busy Clerks Convert Dates, Nobody Skips Text"</strong>: Arithmetic, Boolean, Constants, Conversions, Date, Node, Statistic, Text.</p>
+      <p><strong>One-line trick:</strong> FixValues is a sticky note inside one mapping; Value Mapping is the company dictionary everyone shares.</p>
+      <p><strong>Real-life analogy:</strong> A value mapping is a phrasebook with columns per language (agency). You can translate from any column to any other, as long as each phrase appears only once per column.</p>
+      <div class="flow-line"><span>Source field</span><i>→</i><span>Function chain</span><i>→</i><span>Lookup (FixValues or VM)</span><i>→</i><span>formatNumber / DateTrans</span><i>→</i><span>Target field</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Remember</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Lookup key</td><td>Source agency + identifier + value → target agency + identifier</td></tr>
+        <tr><td>Not found options</td><td>Use key, use default value, throw exception</td></tr>
+        <tr><td>VM change needs</td><td>Deploy the VM only, not the iFlow</td></tr>
+        <tr><td>FixValues change needs</td><td>Redeploy the iFlow</td></tr>
+        <tr><td>Groovy lookup</td><td><code>ITApiFactory.getApi(ValueMappingApi.class, null).getMappedValue(...)</code></td></tr>
+        <tr><td>Leading zeros</td><td><code>formatNumber</code> pattern <code>000000</code></td></tr>
+        <tr><td>Two decimals</td><td><code>formatNumber</code> pattern <code>0.00</code></td></tr>
+        <tr><td>Month vs minute</td><td><code>MM</code> month, <code>mm</code> minute</td></tr>
+        <tr><td>Text equal</td><td><code>equalsS</code>; numbers <code>equalsA</code>; booleans <code>equals</code></td></tr>
+        <tr><td>Statistic works</td><td>Per context</td></tr>
+        <tr><td>Custom function with headers</td><td>Last parameter <code>MappingContext context</code></td></tr>
+        <tr><td>All-values function</td><td><code>String[]</code> input + <code>Output output</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Mapping Functions and Value Mapping: 3-minute revision</span><span>Topic 17</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Functions transform values between source and target; FixValues and Value Mapping translate codes; custom Groovy functions fill the gaps.</td></tr>
+          <tr><td>Why it exists</td><td>Partners never use the same formats and codes; shared code lists must change without redeploying interfaces.</td></tr>
+          <tr><td>Key settings</td><td>Function parameters (delimiter, pattern, formats); valueMapping agency/identifier both sides and not-found behaviour; VM artifact deployed.</td></tr>
+          <tr><td>Expressions/code to remember</td><td><code>formatNumber 0.00</code>, <code>DateTrans yyyyMMdd to yyyy-MM-dd</code>, <code>getMappedValue(sa, si, v, ta, ti)</code>, <code>context.getHeader("X")</code>.</td></tr>
+          <tr><td>Typical errors</td><td>Key returned instead of value, duplicate agency/identifier pairs, sum per item, wrong date pattern, substring on short text, null header in custom function.</td></tr>
+          <tr><td>Performance tip</td><td>Standard functions are cheap; keep custom functions small and stateless; do not use VM for huge cross-reference tables.</td></tr>
+          <tr><td>Security tip</td><td>Restrict who can edit and deploy value mappings; they change production data without code review otherwise.</td></tr>
+          <tr><td>Interview one-liner</td><td>"FixValues lives in the mapping; Value Mapping is a deployed, bi-directional, tenant-wide dictionary keyed by agency and identifier."</td></tr>
+          <tr><td>Memory trick</td><td>A-B-C-C-D-N-S-T for the eight groups.</td></tr>
+          <tr><td>Senior tip</td><td>Throw exceptions for codes that matter, keep CSVs in Git, one pair per artifact, and add "VM Started" to every go-live checklist.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. Which function converts 20261202 into 2026-12-02 and with which settings?</summary><div class="answer"><p><code>DateTrans</code> with source format <code>yyyyMMdd</code> and target format <code>yyyy-MM-dd</code>.</p></div></details>
+    <details class="qa"><summary>2. You change a value in ABC_VM_Codes and save. Why does the iFlow still return the old value?</summary><div class="answer"><p>The value mapping was saved but not deployed. Deploy it; the iFlow itself does not need redeployment.</p></div></details>
+    <details class="qa"><summary>3. Which function compares two text values?</summary><div class="answer"><p><code>equalsS</code> (Text). <code>equalsA</code> compares numbers and <code>equals</code> compares booleans.</p></div></details>
+    <details class="qa"><summary>4. How does a custom function read an exchange property?</summary><div class="answer"><p>Add <code>MappingContext context</code> as the last parameter and call <code>context.getProperty("Name")</code>.</p></div></details>
+    <details class="qa"><summary>5. Why can a many-to-one value mapping cause problems?</summary><div class="answer"><p>The reverse lookup becomes ambiguous because one target value corresponds to several source values.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Plant and payment-terms translation</span>
+      <p><strong>Goal:</strong> Extend <code>MM_ABC_Order_to_WMS</code> so the warehouse receives its own plant code and payment-terms text.</p>
+      <p><strong>Input file:</strong> <code>orders-functions.xml</code> with two new fields per order: <code>&lt;Plant&gt;1000&lt;/Plant&gt;</code> and <code>&lt;PaymentTerms&gt;0001&lt;/PaymentTerms&gt;</code> (second order: plant <code>2000</code>, terms <code>ZB30</code>).</p>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>New value mapping group S4D/Plant to WMS/Site: 1000 → PUNE-01, 2000 → FRA-01; imported from a CSV file.</li>
+        <li>Payment terms via FixValues: 0001 → IMMEDIATE, ZB30 → NET30; unknown → UNKNOWN.</li>
+        <li>New target field <code>DueDate</code> = DocDate + 30 days when terms are ZB30, otherwise DocDate (custom function using <code>java.time.LocalDate</code>).</li>
+        <li>Unknown plant must fail the message.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> both orders map correctly; plant 3000 fails with a clear error; the CSV is in Git; the custom function has a local Groovy test.</p>
+      <p><strong>Stretch goal:</strong> do the plant lookup in a Groovy script step instead and compare effort and readability.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <p>1. Add Plant and PaymentTerms to the source XSD and Site, Terms, DueDate to the target XSD; re-upload both.</p>
+        <p>2. CSV rows <code>S4D,Plant,1000,WMS,Site,PUNE-01</code> and <code>S4D,Plant,2000,WMS,Site,FRA-01</code>; import into ABC_VM_Codes, deploy.</p>
+        <p>3. <code>Site = valueMapping(Plant)</code> with throw exception; <code>Terms = fixValues(PaymentTerms)</code> with default UNKNOWN.</p>
+        <p>4. Custom function: <code>def String dueDate(String docDate, String terms) { def d = java.time.LocalDate.parse(docDate); return terms == "ZB30" ? d.plusDays(30).toString() : d.toString() }</code>, fed by the DateTrans output and PaymentTerms.</p>
+        <p>5. Test: order 1 DueDate 2026-12-02, order 2 DueDate 2027-01-02; plant 3000 gives Failed with the lookup error.</p>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

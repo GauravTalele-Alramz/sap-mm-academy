@@ -1,0 +1,1136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mail, SFTP &amp; Compression · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="29-mail-sftp-compression.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 29 · Phase 2 · Production Readiness</div>
+    <h1>Mail, SFTP &amp; Compression</h1>
+    <p>Send and receive e-mail with the Mail adapter (SMTP, IMAP, POP3), poll and write files with the SFTP adapter (known hosts, password and public-key authentication, post-processing, idempotency), pack and unpack payloads with ZIP and GZIP, and reuse a common error-mail service through ProcessDirect, all practised locally with the open-source tools Mailpit and SFTPGo.</p>
+    <div class="hero-chips"><span>Mail Receiver (SMTP)</span><span>Mail Sender (IMAP/POP3)</span><span>SFTP Sender</span><span>SFTP Receiver</span><span>Known Hosts</span><span>ZIP / GZIP</span><span>${date:now:yyyyMMdd}</span><span>ProcessDirect</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>Not every partner speaks REST or SOAP. A large share of real integration traffic still travels as <strong>files</strong> dropped on an SFTP server or as <strong>e-mails</strong> with attachments. Warehouses, logistics providers, banks, small suppliers and many legacy systems exchange data this way because it is simple, cheap and works across firewalls. Cloud Integration gives you two adapters for these channels:</p>
+    <ul>
+      <li><strong>SFTP adapter</strong>: the <em>sender</em> variant polls a directory on an SFTP server on a schedule and turns each file into a message; the <em>receiver</em> variant writes the message body as a file into a directory.</li>
+      <li><strong>Mail adapter</strong>: the <em>receiver</em> variant sends an e-mail through an SMTP server (body text plus optional attachments); the <em>sender</em> variant polls a mailbox over IMAP or POP3 and turns each mail into a message.</li>
+    </ul>
+    <p>Files and mails are often large or must be bundled, so CPI also provides <strong>compression steps</strong>: ZIP and GZIP compression and decompression (under the Encoder and Decoder steps), plus ZIP and TAR splitters (<a href="12-splitters.html">Topic 12</a>) to unpack archives that contain several files. Finally, because every interface needs an "inform support by mail if something fails" feature, mature tenants build that mail logic once as a shared iFlow and call it through <strong>ProcessDirect</strong>.</p>
+    <p>Why does this matter so much? Because file and mail interfaces fail in quiet ways. A file that is read twice creates duplicate deliveries. A file that is read while the partner is still writing it arrives truncated. A file that is never picked up because of a wrong file-name pattern produces no error at all. A mail that is sent with the wrong MIME type shows garbage to the reader. This topic teaches the settings that prevent all of those.</p>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Think of the SFTP server as a <strong>shared letterbox</strong> in a building lobby. The SFTP sender is a clerk who checks the letterbox every few minutes, takes out letters that match a label ("orders_*.csv"), and then either throws the envelope away (delete), files it in an archive tray (move) or leaves it but ticks it off in a notebook (keep plus idempotent repository). The SFTP receiver is the clerk putting letters into someone else's letterbox. The Mail adapter is the post office counter: you hand over a letter (body) with enclosures (attachments) and an address label (from, to, subject). ZIP is the padded envelope that makes several papers smaller and keeps them together.</div>
+
+    <h3>Where these adapters sit</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  W["Warehouse SFTP: /inbound/orders"] -->|"SFTP sender polls"| I["iFlow ABC_SFTP_to_Mail_WarehouseOrders"]
+  I --> Z["Encoder: ZIP Compression"]
+  Z --> M["Mail receiver: SMTP"]
+  M --> S["SMTP server: Gmail or Mailpit"]
+  S --> U["Mailbox integration-support"]
+  I -. "on error" .-> P["ProcessDirect: /abc/common/alert"]
+  P --> A["iFlow ABC_Common_Alert_Mail"]
+  A --> S
+</pre>
+      <div class="diagram-caption">Figure: The lab of this topic. A file polled from SFTP is zipped and mailed; any failure is reported by a shared alert iFlow reached through ProcessDirect.</div>
+    </div>
+
+    <h3>What projects use them for</h3>
+    <div class="card-grid">
+      <div class="card"><h4>Partner file drop</h4><p>Warehouse, 3PL or bank uploads CSV/XML files; CPI polls, converts and posts to S/4HANA.</p></div>
+      <div class="card"><h4>Outbound file delivery</h4><p>CPI writes daily order or invoice files into a partner folder with a dated name.</p></div>
+      <div class="card"><h4>Alert and report mails</h4><p>Error notifications, daily reconciliation reports with a CSV or ZIP attachment.</p></div>
+      <div class="card"><h4>Mail-in documents</h4><p>A supplier mails PDFs or CSVs to a mailbox; CPI reads them over IMAP and archives or processes them.</p></div>
+      <div class="card"><h4>Bulk transfer</h4><p>GZIP or ZIP large payloads to save bandwidth and storage, or to meet a partner format.</p></div>
+      <div class="card"><h4>Shared services</h4><p>One alert-mail iFlow reused by 50 interfaces through ProcessDirect.</p></div>
+    </div>
+
+    <h3>Terminology</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>SFTP</td><td>SSH File Transfer Protocol. File transfer over an encrypted SSH connection, usually TCP port 22. Not the same as FTPS (FTP over TLS), which CPI handles with the FTP adapter.</td></tr>
+        <tr><td>SSH host key</td><td>The public key that identifies an SSH server. The client checks it to be sure it talks to the right server (protection against man-in-the-middle).</td></tr>
+        <tr><td>known_hosts</td><td>A text file listing trusted servers and their host keys, one per line. CPI keeps one tenant-wide known_hosts file in Security Material.</td></tr>
+        <tr><td>Public key authentication</td><td>The client proves its identity with a private key; the server holds the matching public key in <code>authorized_keys</code>. No password travels.</td></tr>
+        <tr><td>Polling</td><td>Checking a source on a schedule (every N minutes) instead of being called. SFTP sender and Mail sender poll.</td></tr>
+        <tr><td>Post-processing</td><td>What the SFTP sender does with a file after it was processed: delete it, move it to an archive folder, or keep it.</td></tr>
+        <tr><td>Idempotent repository</td><td>A list of already-processed file names (or mail IDs) kept by CPI so that the same file is not processed twice when it stays on the server.</td></tr>
+        <tr><td>Read lock</td><td>A strategy to avoid reading a file that is still being written, and to avoid two CPI worker nodes reading the same file.</td></tr>
+        <tr><td>SMTP</td><td>Simple Mail Transfer Protocol: how mail is sent. Ports 25, 587 (submission, usually with STARTTLS) and 465 (SMTPS, TLS from the first byte).</td></tr>
+        <tr><td>STARTTLS</td><td>The connection starts unencrypted and is upgraded to TLS by a command. "Mandatory" means the adapter refuses to continue without TLS.</td></tr>
+        <tr><td>SMTPS</td><td>SMTP inside TLS from the first byte (implicit TLS), typically port 465.</td></tr>
+        <tr><td>IMAP / POP3</td><td>Protocols to read a mailbox. IMAP keeps mails on the server with folders and flags (read/unread); POP3 is a simple download queue.</td></tr>
+        <tr><td>MIME type</td><td>Label that tells a mail client how to show content: <code>text/plain</code>, <code>text/html</code>, <code>application/zip</code>, <code>text/csv</code>.</td></tr>
+        <tr><td>Attachment</td><td>A separate MIME part of a mail with a file name. In CPI it can come from the message body or from a header.</td></tr>
+        <tr><td>ZIP</td><td>Archive format that can hold several files, each compressed. Widely understood by Windows users.</td></tr>
+        <tr><td>GZIP</td><td>Compresses one stream of bytes (one file). Common on Linux and in HTTP (<code>Content-Encoding: gzip</code>). No folder structure.</td></tr>
+        <tr><td>TAR</td><td>"Tape archive": bundles several files into one without compression. Often combined with GZIP as <code>.tar.gz</code>.</td></tr>
+        <tr><td>CamelFileName</td><td>Message header carrying the file name. Set by the SFTP sender; read by the SFTP receiver when its File Name field is empty.</td></tr>
+        <tr><td>ProcessDirect</td><td>Adapter that connects two iFlows on the same tenant in memory (<a href="14-process-call-local-process.html">Topic 14</a>).</td></tr>
+        <tr><td>Cloud Connector</td><td>SAP's reverse-invoke proxy that lets the cloud tenant reach systems in your own network (<a href="31-cloud-connector.html">Topic 31</a>). Used here to reach local Mailpit and SFTPGo.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>ABC's warehouse partner runs an SFTP server <code>sftp.abc-warehouse.example.com</code>. ABC's sales team exports order CSV files into <code>/inbound/orders</code>. The warehouse planning lead does not have system access and wants each new order file as a ZIP attachment in a mail to the integration support mailbox, so that it can be forwarded to the picking team. If anything fails (connection refused, unknown host key, mail server down), the shared alert service must send a short error mail. The same iFlow later also archives a dated copy of the file on the server.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">iFlow</div><div class="v">ABC_SFTP_to_Mail_WarehouseOrders</div></div>
+      <div class="data-card"><div class="k">SFTP host</div><div class="v">sftp.abc-warehouse.example.com:22</div></div>
+      <div class="data-card"><div class="k">Directory</div><div class="v">/inbound/orders</div></div>
+      <div class="data-card"><div class="k">File pattern</div><div class="v">orders_*.csv</div></div>
+      <div class="data-card"><div class="k">SFTP credential</div><div class="v">ABC_WAREHOUSE_SFTP</div></div>
+      <div class="data-card"><div class="k">Mail credential</div><div class="v">ABC_GMAIL_SMTP</div></div>
+      <div class="data-card"><div class="k">Recipient</div><div class="v">integration-support@abc-manufacturing.example.com</div></div>
+      <div class="data-card"><div class="k">Alert service</div><div class="v">ABC_Common_Alert_Mail (/abc/common/alert)</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Tenant to build and run both iFlows</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Integration Suite via booster (<a href="05-integration-suite-setup.html">Topic 5</a>)</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Same lab on a project account</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Check entitlements</td></tr>
+        <tr><td>SAP Cloud Connector + JDK</td><td>Lets the cloud tenant reach Mailpit and SFTPGo on your laptop without opening ports to the internet</td><td><a href="https://tools.hana.ondemand.com/#cloud" target="_blank" rel="noopener">tools.hana.ondemand.com</a></td><td>Free download (SAP software)</td><td>None for Cloud Connector; JDK: <a href="https://sapmachine.io" target="_blank" rel="noopener">SapMachine</a> (open source)</td><td>Location ID <code>ABC_PUNE</code>; full setup in <a href="31-cloud-connector.html">Topic 31</a></td></tr>
+        <tr><td>SFTPGo</td><td>Local SFTP server playing the warehouse</td><td><a href="https://github.com/drakkan/sftpgo" target="_blank" rel="noopener">github.com/drakkan/sftpgo</a></td><td>Open source (AGPL)</td><td>Itself open source; also <a href="https://www.openssh.com" target="_blank" rel="noopener">OpenSSH server</a></td><td>Default SFTP port 2022, web admin 8080 (check the docs of your version)</td></tr>
+        <tr><td>Mailpit</td><td>Local SMTP server with a web inbox to see every mail CPI sends</td><td><a href="https://mailpit.axllent.org" target="_blank" rel="noopener">mailpit.axllent.org</a></td><td>Open source (MIT)</td><td>Itself open source</td><td>SMTP on 1025, web UI on 8025 by default</td></tr>
+        <tr><td>Gmail account with app password</td><td>Optional: send real mails through <code>smtp.gmail.com</code></td><td><a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">Google app passwords</a></td><td>Free account</td><td>Mailpit (local) for testing</td><td>Requires 2-step verification; may be disabled by a Workspace admin</td></tr>
+        <tr><td>OpenSSH client (ssh-keygen, ssh-keyscan, sftp)</td><td>Generate key pairs, read host keys, test the server by hand</td><td><a href="https://www.openssh.com" target="_blank" rel="noopener">openssh.com</a></td><td>Open source</td><td>Itself open source</td><td>Built into Windows 10/11 (Optional feature "OpenSSH Client"), macOS and Linux; also in Git for Windows</td></tr>
+        <tr><td>WinSCP / FileZilla</td><td>Upload test files, inspect what CPI wrote or moved</td><td><a href="https://winscp.net" target="_blank" rel="noopener">winscp.net</a>, <a href="https://filezilla-project.org" target="_blank" rel="noopener">filezilla-project.org</a></td><td>Open source</td><td>Itself open source; plain <code>sftp</code> CLI also works</td><td>Connect to <code>localhost:2022</code></td></tr>
+        <tr><td>Docker or Podman (optional)</td><td>Easiest way to run Mailpit and SFTPGo</td><td><a href="https://podman.io" target="_blank" rel="noopener">podman.io</a></td><td>Podman: open source</td><td>Podman; or run the native binaries of both tools</td><td>Both projects publish native binaries for Windows, macOS and Linux</td></tr>
+        <tr><td>7-Zip</td><td>Inspect ZIP/GZIP/TAR files produced or consumed by CPI</td><td><a href="https://www.7-zip.org" target="_blank" rel="noopener">7-zip.org</a></td><td>Open source</td><td>Itself open source; <code>zip</code>, <code>gzip</code>, <code>tar</code> on Linux/macOS</td><td>Optional</td></tr>
+        <tr><td>Apache Groovy</td><td>Test the ZIP-with-entry-name script locally</td><td><a href="https://groovy-lang.org/download.html" target="_blank" rel="noopener">groovy-lang.org</a></td><td>Open source</td><td>Itself open source</td><td>Optional, Chapter 5</td></tr>
+        <tr><td>curl</td><td>Trigger the ProcessDirect test iFlow over HTTPS</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source; Bruno/Hoppscotch as GUI</td><td><code>curl.exe</code> in PowerShell</td></tr>
+        <tr><td>SAP Help Portal</td><td>Reference for SFTP and Mail adapter fields</td><td><a href="https://help.sap.com/docs/cloud-integration" target="_blank" rel="noopener">help.sap.com/docs/cloud-integration</a></td><td>Free</td><td>None needed</td><td>Search "Configure the SFTP Sender Adapter", "Configure the Mail Receiver Adapter"</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">Never expose a test server to the internet</span>CPI runs in SAP's data centre and cannot reach <code>localhost</code> on your laptop. Do not solve this by opening a router port or using a public tunnel for SFTPGo or Mailpit. Use SAP Cloud Connector: it opens an outbound, encrypted tunnel to your subaccount and exposes only the hosts and ports you map. That is also exactly how real on-premise SFTP and mail servers are reached in projects.</div>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Activity</th><th>Role collection</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Build and deploy iFlows</td><td><code>PI_Integration_Developer</code> or <code>PI_Administrator</code></td><td>Same as earlier topics</td></tr>
+        <tr><td>Create User Credentials, upload known_hosts, create key pairs in Keystore</td><td><code>PI_Administrator</code> (or a developer role that includes security material access in your setup)</td><td>Security material is typically restricted; check your role collections</td></tr>
+        <tr><td>Run connectivity tests (SSH, SMTP, IMAP)</td><td><code>PI_Administrator</code> or <code>PI_Integration_Developer</code></td><td>Monitor → Connectivity Tests</td></tr>
+        <tr><td>Configure Cloud Connector</td><td>Cloud Connector administrator (local), subaccount <code>Cloud Connector Administrator</code> role collection</td><td><a href="31-cloud-connector.html">Topic 31</a></td></tr>
+      </tbody>
+    </table>
+    <p>The Mail and SFTP adapters and the compression steps are standard in Cloud Integration and available in the trial. Cloud Connector works with the trial subaccount as well.</p>
+
+    <h4>Trial vs enterprise</h4>
+    <table>
+      <thead><tr><th>Aspect</th><th>Trial</th><th>Enterprise</th></tr></thead>
+      <tbody>
+        <tr><td>SFTP and Mail adapters</td><td>Available</td><td>Available</td></tr>
+        <tr><td>Reaching an internet SFTP/SMTP server</td><td>Works if the server allows SAP's egress IPs</td><td>Same; partners often whitelist the tenant's egress IP ranges (published by SAP per region; check SAP Help)</td></tr>
+        <tr><td>Reaching local servers</td><td>Through Cloud Connector</td><td>Through Cloud Connector</td></tr>
+        <tr><td>Port 25 outbound</td><td>Do not rely on it; use 587 or 465</td><td>Same; mail providers prefer submission ports</td></tr>
+        <tr><td>Lab outcome</td><td>Fully possible</td><td>Fully possible</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="07-first-iflow.html">Topic 7</a>: create, deploy and call an iFlow; service key <code>abc-iflow-client</code>.</li>
+      <li><a href="08-monitoring-debugging.html">Topic 8</a>: message monitor, trace, attachments.</li>
+      <li><a href="09-content-modifier.html">Topic 9</a>: headers, properties, Camel Simple.</li>
+      <li><a href="12-splitters.html">Topic 12</a>: ZIP and TAR splitters.</li>
+      <li><a href="14-process-call-local-process.html">Topic 14</a>: ProcessDirect and exception subprocesses.</li>
+      <li><a href="27-exception-handling-jms-retry.html">Topic 27</a>: error strategy and alert mails.</li>
+      <li><a href="28-adapters-overview.html">Topic 28</a>: sender vs receiver adapters.</li>
+    </ul>
+
+    <h3>4. Sample files you will use</h3>
+    <table>
+      <thead><tr><th>File</th><th>Content</th><th>Used in</th></tr></thead>
+      <tbody>
+        <tr><td><code>orders_20261202_01.csv</code></td><td>Three ABC orders as CSV</td><td>Chapter 4 lab</td></tr>
+        <tr><td><code>orders_20261202_02.csv</code></td><td>Two more orders, second poll</td><td>Chapter 7 tests</td></tr>
+        <tr><td><code>readme.txt</code></td><td>Non-matching file that must be ignored</td><td>Chapter 7 negative test</td></tr>
+        <tr><td><code>abc_cpi_sftp</code> / <code>abc_cpi_sftp.pub</code></td><td>Key pair for public-key authentication</td><td>Chapter 5 variation</td></tr>
+        <tr><td><code>known_hosts</code></td><td>Host key of the SFTP server</td><td>Chapter 4, step 6</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5. Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>How to verify</th><th>Need</th></tr></thead>
+      <tbody>
+        <tr><td>Tenant with developer role</td><td>You can open Design → Integrations and APIs</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Security material access</td><td>You can open Monitor → Security Material and click Create</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>SFTPGo running locally</td><td>WinSCP connects to <code>localhost:2022</code> as <code>abcwh</code></td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Mailpit running locally</td><td><code>http://localhost:8025</code> shows an empty inbox</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Cloud Connector connected to the subaccount with location ID <code>ABC_PUNE</code></td><td>Cloud Connector UI shows the subaccount as Connected; BTP cockpit → Connectivity → Cloud Connectors lists it</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>Gmail app password</td><td>Created in your Google account</td><td><span class="badge optional">Optional</span></td></tr>
+        <tr><td>OpenSSH client</td><td><code>ssh -V</code> prints a version</td><td><span class="badge mandatory">Mandatory</span></td></tr>
+        <tr><td>7-Zip or zip/unzip</td><td>Can open a .zip file</td><td><span class="badge optional">Optional</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+
+    <h3>3.1 Runtime behaviour under the hood</h3>
+    <p>Both adapters are built on Apache Camel components (Camel's file/SFTP and mail components) wrapped by SAP with its own configuration UI, credential handling and monitoring. The key runtime facts:</p>
+    <ul>
+      <li><strong>SFTP sender is a polling consumer.</strong> A scheduler (Scheduler tab) wakes it up. It opens an SSH session, verifies the server's host key against the tenant <code>known_hosts</code>, authenticates, lists the directory, filters by File Name pattern, and creates <strong>one exchange per file</strong> (up to Max. Messages per Poll). The body is the file content (bytes; no conversion), and the header <code>CamelFileName</code> holds the name.</li>
+      <li><strong>Each file is processed in its own message.</strong> If the iFlow fails for one file, that file is not post-processed (not deleted or moved) and is picked up again in the next poll. This is automatic retry, but it is also the source of endless-loop failures (see Chapter 9).</li>
+      <li><strong>Cluster awareness.</strong> A tenant runtime can have several worker nodes. The SFTP sender uses locking so that only one node processes a given file. Lock Timeout says how long such a lock is honoured before another node may retry.</li>
+      <li><strong>SFTP receiver</strong> opens a session per message (or reuses one), changes to the target directory (optionally creating it), and writes the body bytes under the computed file name.</li>
+      <li><strong>Mail receiver</strong> builds a MIME message: the Mail Body becomes the first part with the chosen MIME type and encoding; each configured attachment becomes another part; CPI message attachments (from scripts or earlier steps) can be added too. It then talks SMTP with the server, upgrades to TLS if configured, authenticates and submits.</li>
+      <li><strong>Mail sender</strong> polls a folder over IMAP or POP3, creates one message per mail (body = mail text, attachments as message attachments), then applies post-processing (mark as read, delete, move, depending on protocol).</li>
+      <li><strong>Memory:</strong> the file or mail is loaded into the message. A 200 MB file means at least 200 MB in memory for each step that copies it. Compress early, split with streaming (Topic 12), and avoid logging bodies as attachments for big files.</li>
+    </ul>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  T["Scheduler fires"] --> C["Open SSH session via proxy if On-Premise"]
+  C --> H{"Host key in known_hosts"}
+  H -->|"No"| X["Poll fails: error in Monitor, no message"]
+  H -->|"Yes"| A["Authenticate: password or key"]
+  A --> L["List directory, filter by File Name"]
+  L --> F{"Already processed per idempotent repository"}
+  F -->|"Yes"| SK["Skip file"]
+  F -->|"No"| K["Acquire lock, read file"]
+  K --> E["Exchange: body plus CamelFileName"]
+  E --> R{"iFlow result"}
+  R -->|"Completed"| PP["Post-processing: delete, move or mark"]
+  R -->|"Failed"| RT["File stays, retried next poll"]
+</pre>
+      <div class="diagram-caption">Figure: SFTP sender polling cycle. Note that a missing host key fails before any message exists.</div>
+    </div>
+
+    <h3>3.2 SFTP sender: configuration reference</h3>
+    <p>Field labels below follow the current Cloud Foundry editor. Some fields appear only in newer adapter versions; label may differ by release; check SAP Help.</p>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Source</td><td><strong>Directory</strong></td><td>Absolute or relative path</td><td>Folder to poll. Relative paths start at the user's home directory on the server.</td><td><code>/inbound/orders</code></td><td>Chroot servers (SFTPGo, many partners) show the user's home as <code>/</code>, so <code>/inbound/orders</code> is relative to that home.</td></tr>
+        <tr><td>Source</td><td><strong>File Name</strong></td><td>Name or pattern with <code>*</code> and <code>?</code></td><td>Only matching files are picked.</td><td><code>orders_*.csv</code></td><td>Case-sensitive on most servers. Empty means all files. Regex is not supported here.</td></tr>
+        <tr><td>Source</td><td><strong>Address</strong></td><td><code>host:port</code></td><td>Server to connect to.</td><td><code>sftp.abc-warehouse.example.com:22</code></td><td>With On-Premise proxy this is the Cloud Connector <em>virtual</em> host and port.</td></tr>
+        <tr><td>Source</td><td><strong>Proxy Type</strong></td><td>None (Internet), On-Premise, and in some versions an internet proxy</td><td>Route via Cloud Connector or directly.</td><td>On-Premise</td><td>On-Premise requires a TCP mapping in Cloud Connector.</td></tr>
+        <tr><td>Source</td><td><strong>Location ID</strong></td><td>Text</td><td>Selects which Cloud Connector serves the call when several are attached.</td><td><code>ABC_PUNE</code></td><td>Must equal the Location ID configured in Cloud Connector exactly.</td></tr>
+        <tr><td>Source</td><td><strong>Authentication</strong></td><td>User Name/Password, Public Key, Dual (both)</td><td>How CPI logs on.</td><td>Public Key</td><td>Dual is for servers that require key and password together.</td></tr>
+        <tr><td>Source</td><td><strong>Credential Name</strong></td><td>Name of a User Credentials artifact</td><td>For password auth.</td><td><code>ABC_WAREHOUSE_SFTP</code></td><td>Name is case-sensitive; artifact must be deployed.</td></tr>
+        <tr><td>Source</td><td><strong>User Name</strong></td><td>Text</td><td>For public key auth: the SSH user.</td><td><code>abcwh</code></td><td>Only shown for Public Key.</td></tr>
+        <tr><td>Source</td><td><strong>Private Key Alias</strong></td><td>Keystore alias</td><td>Which key pair in the tenant Keystore signs the SSH login.</td><td><code>abc_sftp_key</code></td><td>If empty, CPI may try the default key types; set it explicitly.</td></tr>
+        <tr><td>Source</td><td><strong>Timeout (in ms)</strong></td><td>Number</td><td>Network timeout for connect and read.</td><td><code>10000</code></td><td>Too low fails on slow partner servers.</td></tr>
+        <tr><td>Source</td><td><strong>Maximum Reconnect Attempts</strong> / <strong>Reconnect Delay (in ms)</strong></td><td>Numbers</td><td>Retries of the connection within one poll.</td><td><code>3</code> / <code>1000</code></td><td>Does not retry message processing, only the connect.</td></tr>
+        <tr><td>Source</td><td><strong>Automatically Disconnect</strong></td><td>Checkbox</td><td>Close the session after each poll.</td><td>Checked</td><td>Unchecked keeps idle sessions that partner firewalls may kill.</td></tr>
+        <tr><td>Processing</td><td><strong>Read Lock Strategy</strong></td><td>None, Rename, Content Change, Done File Expected</td><td>How CPI makes sure a file is complete and not read by two nodes.</td><td>Done File Expected</td><td>Content Change waits until the size stops changing (slower). Done File needs the partner to write a marker file.</td></tr>
+        <tr><td>Processing</td><td><strong>Sorting</strong> / <strong>Sorting Order</strong></td><td>None, File Name, File Size, Time Stamp / Ascending, Descending</td><td>Order in which files of one poll are processed.</td><td>Time Stamp, Ascending</td><td>Sorting does not guarantee serial processing across polls on several nodes.</td></tr>
+        <tr><td>Processing</td><td><strong>Lock Timeout (in min)</strong></td><td>Number</td><td>How long a cluster lock on a file is kept. After it expires another node may pick the file.</td><td><code>15</code></td><td>Must be longer than the longest processing time of one file, or a slow file is processed twice.</td></tr>
+        <tr><td>Processing</td><td><strong>Change Directories Stepwise</strong></td><td>Checkbox</td><td>Change folder level by level instead of in one command.</td><td>Unchecked</td><td>Turn on for servers that reject full-path cd.</td></tr>
+        <tr><td>Processing</td><td><strong>Include Subdirectories</strong></td><td>Checkbox</td><td>Also poll subfolders.</td><td>Unchecked</td><td>Combined with Move post-processing into a subfolder this can re-read archived files.</td></tr>
+        <tr><td>Processing</td><td><strong>Use Fast Exists Check</strong></td><td>Checkbox</td><td>Uses a faster server call to check existence.</td><td>Checked</td><td>Some servers do not support it; uncheck on errors.</td></tr>
+        <tr><td>Processing</td><td><strong>Max. Messages per Poll</strong></td><td>Number</td><td>Maximum files processed in one poll.</td><td><code>20</code></td><td>Large values plus big files exhaust memory; small values slow down catch-up after an outage.</td></tr>
+        <tr><td>Processing</td><td><strong>Post-Processing</strong></td><td>Delete File; Keep File and Process Again; Keep File and Mark as Processed in Idempotent Repository; Move File</td><td>What happens to the file after successful processing.</td><td>Move File</td><td>"Keep File and Process Again" re-reads the same file every poll. Use only for test or special cases.</td></tr>
+        <tr><td>Processing</td><td><strong>Archive Directory</strong></td><td>Path, may contain Simple</td><td>Target for Move File.</td><td><code>/inbound/orders/archive/${date:now:yyyyMMdd}</code></td><td>The folder must exist or be creatable; keep it outside the polled pattern.</td></tr>
+        <tr><td>Processing</td><td><strong>Idempotent Repository</strong></td><td>Database, In-Memory</td><td>Where processed file names are stored for "Keep and Mark".</td><td>Database</td><td>In-Memory is lost on restart and is node-local: duplicates follow.</td></tr>
+        <tr><td>Processing</td><td><strong>Persist Duration for Idempotent Repository (in days)</strong></td><td>Number</td><td>How long processed names are remembered.</td><td><code>90</code></td><td>When it expires, a file still on the server is processed again.</td></tr>
+        <tr><td>Advanced</td><td><strong>Buffer Size</strong>, <strong>Flatten File Names</strong>, <strong>Max. File Size</strong>, <strong>Prevent Directory Traversal</strong></td><td>Various</td><td>Transfer tuning and safety options.</td><td>Max. File Size 100 MB</td><td>Present in newer versions; label may differ by release; check SAP Help.</td></tr>
+        <tr><td>Scheduler</td><td><strong>Run Once</strong>, <strong>Schedule on Day</strong>, <strong>Schedule to Recur</strong></td><td>Intervals (seconds/minutes/hours/days), time zone</td><td>When polling happens.</td><td>Recur every 5 minutes</td><td>Very short intervals (seconds) hammer the partner server and fill logs.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.3 SFTP receiver: configuration reference</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Target</td><td><strong>Directory</strong></td><td>Path, Simple allowed</td><td>Folder to write into.</td><td><code>/outbound/orders</code></td><td>Relative paths start at the user home.</td></tr>
+        <tr><td>Target</td><td><strong>File Name</strong></td><td>Text with Simple</td><td>Name of the new file. If empty, <code>CamelFileName</code> header is used.</td><td><code>ABC_ORDERS_${date:now:yyyyMMdd}_${property.SeqNo}.csv</code></td><td>If both are empty, the name is generated from an ID: meaningless for the partner.</td></tr>
+        <tr><td>Target</td><td><strong>Append Timestamp</strong></td><td>Checkbox</td><td>Adds a timestamp to the file name.</td><td>Unchecked</td><td>The exact timestamp format and position is fixed by the adapter; if the partner needs a precise pattern, build it yourself in File Name.</td></tr>
+        <tr><td>Target</td><td><strong>Address</strong>, <strong>Proxy Type</strong>, <strong>Location ID</strong>, <strong>Authentication</strong>, <strong>Credential Name</strong>, <strong>User Name</strong>, <strong>Private Key Alias</strong>, <strong>Timeout</strong>, reconnect fields, <strong>Automatically Disconnect</strong></td><td>As sender</td><td>Connection and logon, same meaning as in 3.2.</td><td>As sender</td><td>Use a separate user for writing if the partner allows it.</td></tr>
+        <tr><td>Processing</td><td><strong>Handling for Existing Files</strong></td><td>Append, Fail, Ignore, Override</td><td>What to do if a file with the same name exists.</td><td>Fail</td><td>Override silently destroys data; Ignore silently drops your file. Fail is safest when names should be unique.</td></tr>
+        <tr><td>Processing</td><td><strong>Create Directories</strong></td><td>Checkbox</td><td>Create missing folders in the path.</td><td>Checked</td><td>Needs write rights on the parent folder.</td></tr>
+        <tr><td>Processing</td><td><strong>Use Temporary File</strong> / <strong>Temporary File Name</strong></td><td>Checkbox / name</td><td>Write to a temporary name, then rename when complete.</td><td><code>${file:name}.tmp</code></td><td>Highly recommended: the partner never reads a half-written file. Partner poller must ignore <code>*.tmp</code>.</td></tr>
+        <tr><td>Processing</td><td><strong>Change Directories Stepwise</strong>, <strong>Flatten File Names</strong></td><td>Checkbox</td><td>Compatibility and path handling.</td><td>Unchecked</td><td>Flatten removes folder parts from <code>CamelFileName</code>.</td></tr>
+        <tr><td>Processing</td><td><strong>Change File Permission</strong> (newer versions)</td><td>Octal permission</td><td>Sets permissions after write.</td><td><code>640</code></td><td>Label may differ by release; check SAP Help.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 Mail receiver: configuration reference</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Connection</td><td><strong>Address</strong></td><td><code>host:port</code></td><td>SMTP server.</td><td><code>smtp.gmail.com:587</code></td><td>Port must match Protection: 587 with STARTTLS, 465 with SMTPS.</td></tr>
+        <tr><td>Connection</td><td><strong>Proxy Type</strong> / <strong>Location ID</strong></td><td>Internet, On-Premise / text</td><td>Direct or via Cloud Connector.</td><td>On-Premise, <code>ABC_PUNE</code></td><td>Corporate Exchange relays are normally on-premise.</td></tr>
+        <tr><td>Connection</td><td><strong>Timeout (in ms)</strong></td><td>Number</td><td>Network timeout.</td><td><code>30000</code></td><td>Large attachments need more time.</td></tr>
+        <tr><td>Connection</td><td><strong>Protection</strong></td><td>Off, STARTTLS Mandatory, STARTTLS Optional, SMTPS</td><td>Encryption of the SMTP session.</td><td>STARTTLS Mandatory</td><td>Optional silently falls back to plain text if the server does not offer TLS; never use Off with real credentials.</td></tr>
+        <tr><td>Connection</td><td><strong>Authentication</strong></td><td>None, Plain User/Password, Encrypted User/Password, OAuth2 Authorization Code (newer)</td><td>SMTP AUTH method.</td><td>Plain User/Password</td><td>"Plain" is safe only over TLS. Microsoft 365 and Google push OAuth2; check SAP Help for the variant your adapter version supports.</td></tr>
+        <tr><td>Connection</td><td><strong>Credential Name</strong></td><td>User Credentials (or OAuth2) artifact</td><td>Mail account login.</td><td><code>ABC_GMAIL_SMTP</code></td><td>For Gmail, the password is the 16-character app password.</td></tr>
+        <tr><td>Processing</td><td><strong>From</strong></td><td>Address, Simple allowed</td><td>Sender address.</td><td><code>abc.cpi.alerts@gmail.com</code></td><td>Most providers reject or rewrite a From that does not belong to the logged-on account.</td></tr>
+        <tr><td>Processing</td><td><strong>To</strong> / <strong>Cc</strong> / <strong>Bcc</strong></td><td>Comma-separated addresses, Simple allowed</td><td>Recipients.</td><td><code>${property.MailTo}</code></td><td>An empty To after evaluating Simple fails the send.</td></tr>
+        <tr><td>Processing</td><td><strong>Subject</strong></td><td>Text, Simple allowed</td><td>Mail subject.</td><td><code>New warehouse orders ${header.CamelFileName}</code></td><td>Non-ASCII characters are encoded automatically; keep it short.</td></tr>
+        <tr><td>Processing</td><td><strong>Mail Body</strong></td><td>Text, Simple allowed</td><td>Body of the first MIME part.</td><td>See Chapter 4</td><td>To mail the payload as the body, use <code>${in.body}</code>; for binary payloads use an attachment instead.</td></tr>
+        <tr><td>Processing</td><td><strong>Body MIME-Type</strong></td><td>Text/Plain, Text/HTML and others offered by the version</td><td>How the body is displayed.</td><td>Text/HTML</td><td>HTML in a Text/Plain body shows raw tags.</td></tr>
+        <tr><td>Processing</td><td><strong>Body Encoding</strong></td><td>Charset, e.g. UTF-8</td><td>Character set of the body.</td><td>UTF-8</td><td>Wrong charset garbles Indian names or the rupee sign.</td></tr>
+        <tr><td>Processing</td><td><strong>Attachments</strong> table: <strong>Name</strong>, <strong>Mime-Type</strong>, <strong>Source</strong>, <strong>Header Name</strong></td><td>Name with Simple; MIME type list; Source Body or Header</td><td>Adds attachment parts built from the message body or a header.</td><td><code>${property.ZipName}</code>, <code>application/zip</code>, Body</td><td>The MIME type list is fixed by the UI; pick the nearest (for example Application/Octet-Stream) if yours is not listed.</td></tr>
+        <tr><td>Processing</td><td><strong>Add Message Attachments</strong></td><td>Checkbox</td><td>Also sends attachments that exist on the CPI message (from a script, the Mail sender or a MIME decoder).</td><td>Unchecked</td><td>Log attachments created by <code>messageLog.addAttachmentAsString</code> are not message attachments.</td></tr>
+        <tr><td>Security</td><td><strong>Signature and Encryption Type</strong> plus key aliases</td><td>None, S/MIME signature and/or encryption</td><td>S/MIME signing or encryption of the mail.</td><td>None</td><td>Rare; requires certificates of the recipients (<a href="30-security-essentials.html">Topic 30</a>). Label may differ by release.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 Mail sender (brief)</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>General</td><td><strong>Address</strong></td><td><code>host:port</code></td><td>IMAP or POP3 server.</td><td><code>imap.gmail.com:993</code></td><td>993 = IMAPS, 995 = POP3S.</td></tr>
+        <tr><td>General</td><td><strong>Protocol</strong></td><td>IMAP4, POP3</td><td>How to read the mailbox.</td><td>IMAP4</td><td>Only IMAP supports folders and read flags.</td></tr>
+        <tr><td>General</td><td><strong>Protection</strong></td><td>Off, STARTTLS Mandatory/Optional, implicit TLS variant</td><td>Encryption of the session.</td><td>Implicit TLS on 993</td><td>Exact option names differ per protocol; check SAP Help.</td></tr>
+        <tr><td>General</td><td><strong>Authentication</strong>, <strong>Credential Name</strong></td><td>As receiver</td><td>Mailbox login.</td><td><code>ABC_GMAIL_IMAP</code></td><td>Use a dedicated technical mailbox.</td></tr>
+        <tr><td>Processing</td><td><strong>Folder</strong></td><td>Folder name</td><td>Which folder to read (IMAP).</td><td><code>INBOX</code></td><td>Folder names are server-specific.</td></tr>
+        <tr><td>Processing</td><td><strong>Selection</strong></td><td>Only unread, All</td><td>Which mails to pick.</td><td>Only unread</td><td>"All" with "Mark as Read" re-reads everything each poll.</td></tr>
+        <tr><td>Processing</td><td><strong>Max. Messages per Poll</strong>, <strong>Lock Timeout</strong></td><td>Numbers</td><td>Throughput and cluster locking.</td><td>20 / 180 min</td><td>Same reasoning as SFTP.</td></tr>
+        <tr><td>Processing</td><td><strong>Post-Processing</strong></td><td>Mark as Read, Delete, Move to Folder, Remove (POP3) and similar</td><td>What happens after processing.</td><td>Move to <code>Processed</code></td><td>Exact options depend on protocol and version; check SAP Help.</td></tr>
+        <tr><td>Processing</td><td><strong>Process Attachments</strong> / headers to message</td><td>Checkbox</td><td>Turns mail attachments into message attachments.</td><td>Checked</td><td>Read them later with Groovy <code>message.getAttachments()</code>.</td></tr>
+        <tr><td>Scheduler</td><td>As SFTP</td><td>Intervals</td><td>When to poll.</td><td>Every 10 minutes</td><td>Providers throttle frequent logins.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.6 Compression steps</h3>
+    <p>In the palette, compression lives under <span class="path">Transformations → Encoder</span> and <span class="path">Transformations → Decoder</span> (palette grouping may differ by release). Each step has no or very few parameters: it transforms the whole body.</p>
+    <table>
+      <thead><tr><th>Step</th><th>Input body</th><th>Output body</th><th>Parameters</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Encoder → <strong>ZIP Compression</strong></td><td>Any bytes</td><td>ZIP archive with a single entry</td><td>None (or very few; check your version)</td><td>You do not control the entry name inside the ZIP in all versions; if the partner needs a specific entry name use the Groovy variant in Chapter 5.</td></tr>
+        <tr><td>Decoder → <strong>ZIP Decompression</strong></td><td>ZIP archive</td><td>Content of the archive's entry</td><td>None</td><td>Designed for one entry; for several entries use the Zip Splitter (<a href="12-splitters.html">Topic 12</a>).</td></tr>
+        <tr><td>Encoder → <strong>GZIP Compression</strong></td><td>Any bytes</td><td>GZIP stream</td><td>None</td><td>GZIP has no folder structure: one stream in, one out.</td></tr>
+        <tr><td>Decoder → <strong>GZIP Decompression</strong></td><td>GZIP stream</td><td>Original bytes</td><td>None</td><td>Fails if the input is not GZIP (magic bytes 1f 8b).</td></tr>
+        <tr><td>Splitter → <strong>Zip Splitter</strong> / <strong>Tar Splitter</strong></td><td>ZIP / TAR archive</td><td>One message per entry</td><td>Few</td><td>For <code>.tar.gz</code>: GZIP Decompression first, then Tar Splitter.</td></tr>
+        <tr><td>Encoder/Decoder → <strong>Base64</strong></td><td>Bytes / Base64 text</td><td>Base64 text / bytes</td><td>None</td><td>Use when a binary ZIP must travel inside XML or JSON.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">TAR and release differences</span>The palette offers a Tar Splitter to unpack TAR archives. As far as current documentation shows there is no standard step that <em>creates</em> a TAR archive; check SAP Help for your release. If a partner insists on TAR or <code>.tar.gz</code>, first ask whether ZIP is acceptable; otherwise build it in Groovy (TAR is a simple format, but writing it correctly by hand is error-prone) or with a library you upload to the iFlow, after license review. On Neo (legacy) tenants step versions can lag behind.</div>
+
+    <h3>3.7 Security material used by these adapters</h3>
+    <table>
+      <thead><tr><th>Artifact</th><th>Where</th><th>Used by</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>User Credentials</td><td>Monitor → Security Material → Create → User Credentials</td><td>SFTP password auth, Mail auth</td><td>Name referenced in Credential Name</td></tr>
+        <tr><td>Known Hosts (SSH)</td><td>Monitor → Security Material → Upload → Known Hosts (SSH)</td><td>SFTP sender and receiver</td><td>One file per tenant; uploading replaces it, so always upload the complete merged file</td></tr>
+        <tr><td>Key pair (RSA/ECDSA)</td><td>Monitor → Keystore → Create or Add</td><td>SFTP public key auth</td><td>Download its public OpenSSH key and give it to the partner</td></tr>
+        <tr><td>Server certificate trust</td><td>Keystore</td><td>Mail with TLS</td><td>Common public CAs are usually present; private CAs must be added (<a href="30-security-essentials.html">Topic 30</a>)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p>Lab goal: pick up order CSV files from <code>sftp.abc-warehouse.example.com</code> folder <code>/inbound/orders</code>, zip each file, and mail it as an attachment to the integration support mailbox. Errors are reported through the shared alert service. You play the warehouse with SFTPGo and the mail server with Mailpit, both reached through Cloud Connector under the same host names a real project would use.</p>
+
+    <h3>iFlow design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  S["Sender WarehouseSFTP"] -->|"SFTP sender, orders_*.csv"| ST(["Start"])
+  ST --> CM["Content Modifier: Set mail properties"]
+  CM --> Z["Encoder: ZIP Compression"]
+  Z --> E(["End"])
+  E -->|"Mail receiver"| R["Receiver SupportMailbox"]
+  subgraph EX["Exception Subprocess"]
+    ES(["Error Start"]) --> AH["Content Modifier: alert headers"]
+    AH --> SD["Send"]
+    SD --> EE(["Error End"])
+  end
+  SD -->|"ProcessDirect /abc/common/alert"| AL["ABC_Common_Alert_Mail"]
+</pre>
+      <div class="diagram-caption">Figure: Lab iFlow ABC_SFTP_to_Mail_WarehouseOrders. The exception subprocess ends with Error End so the file stays on the server and is retried.</div>
+    </div>
+
+    <h3>Input file</h3>
+    <div class="code"><div class="code-head"><span>CSV · /inbound/orders/orders_20261202_01.csv</span></div><pre><code>OrderID,Customer,Country,Material,Quantity,Price,Currency
+4500000101,500000,IN,FG100,2,15000,INR
+4500000102,500000,IN,RAW001,50,1200,INR
+4500000103,500000,IN,PACK01,500,35,INR</code></pre></div>
+
+    <h3>Part A: local servers (10 minutes)</h3>
+    <ol class="steps">
+      <li><strong>Start Mailpit</strong> With Docker or Podman run the command below. Without containers, download the binary from the Mailpit site and run <code>mailpit</code>; defaults are the same.
+        <div class="code"><div class="code-head"><span>Bash · start Mailpit</span></div><pre><code>docker run -d --name mailpit -p 8025:8025 -p 1025:1025 axllent/mailpit
+# Web inbox: http://localhost:8025   SMTP: localhost:1025 (no TLS, no auth by default)</code></pre></div>
+      </li>
+      <li><strong>Start SFTPGo</strong> Run the container below, open <code>http://localhost:8080/web/admin</code> and create the first admin account when prompted.
+        <div class="code"><div class="code-head"><span>Bash · start SFTPGo</span></div><pre><code>docker run -d --name sftpgo -p 8080:8080 -p 2022:2022 drakkan/sftpgo
+# Web admin: http://localhost:8080/web/admin   SFTP: localhost:2022</code></pre></div>
+      </li>
+      <li><strong>Create the warehouse user</strong> In SFTPGo admin: <span class="path">Users → Add</span>. Username <code>abcwh</code>, Password <code>Wh-Lab-2026!</code> (lab only), leave the home directory default, Save. SFTPGo jails the user in its home, so the user sees it as <code>/</code>.</li>
+      <li><strong>Create folders and the test file</strong> Connect with WinSCP or the CLI and create <code>/inbound/orders</code> and <code>/inbound/orders/archive</code>, then upload the CSV.
+        <div class="code"><div class="code-head"><span>Bash · OpenSSH sftp client</span></div><pre><code>sftp -P 2022 abcwh@localhost
+sftp&gt; mkdir inbound
+sftp&gt; mkdir inbound/orders
+sftp&gt; mkdir inbound/orders/archive
+sftp&gt; put orders_20261202_01.csv inbound/orders/
+sftp&gt; ls -l inbound/orders
+sftp&gt; bye</code></pre></div>
+        <div class="callout tip"><span class="c-title">What you should see</span>The first connection asks you to confirm the host key fingerprint. Type <code>yes</code>. <code>ls -l</code> lists <code>archive</code> and <code>orders_20261202_01.csv</code>.</div>
+      </li>
+      <li><strong>Map both servers in Cloud Connector</strong> In the Cloud Connector UI open your subaccount, <span class="path">Cloud To On-Premise → Access Control → Add (+)</span>. Create two mappings:
+        <table>
+          <thead><tr><th>Back-end Type</th><th>Protocol</th><th>Virtual Host : Port</th><th>Internal Host : Port</th></tr></thead>
+          <tbody>
+            <tr><td>Non-SAP System</td><td>TCP</td><td><code>sftp.abc-warehouse.example.com : 22</code></td><td><code>localhost : 2022</code></td></tr>
+            <tr><td>Non-SAP System</td><td>TCP</td><td><code>mailpit-virtual : 25</code></td><td><code>localhost : 1025</code></td></tr>
+          </tbody>
+        </table>
+        Tick the reachability check. TCP mappings have no resource paths. Exact wizard labels: see <a href="31-cloud-connector.html">Topic 31</a>.
+        <div class="callout tip"><span class="c-title">What you should see</span>Both rows show a "Reachable" status. In the BTP cockpit under <span class="path">Connectivity → Cloud Connectors</span> your location ID <code>ABC_PUNE</code> appears with the exposed hosts.</div>
+      </li>
+    </ol>
+
+    <h3>Part B: security material (10 minutes)</h3>
+    <ol class="steps">
+      <li><strong>Read the host key with a connectivity test</strong> In the tenant: <span class="path">Monitor → Integrations and APIs → Connectivity Tests</span>, tab <strong>SSH</strong>. Host <code>sftp.abc-warehouse.example.com</code>, Port <code>22</code>, Proxy Type <code>On-Premise</code>, Location ID <code>ABC_PUNE</code>, Authentication <code>None</code>, clear the host key check option, click <strong>Send</strong>.
+        <div class="callout tip"><span class="c-title">What you should see</span>The test reports a successful connection and shows the server's host key with an option to copy it (labels may differ by release; check SAP Help). Copy the host key line.</div>
+      </li>
+      <li><strong>Build the known_hosts file</strong> Create a text file <code>known_hosts</code> with one line per key: the host name exactly as CPI uses it (the virtual host), the key type and the Base64 key. Alternatively run <code>ssh-keyscan</code> locally and replace the host part.
+        <div class="code"><div class="code-head"><span>Bash · get the key locally and rename the host</span></div><pre><code>ssh-keyscan -p 2022 -t ed25519,rsa localhost 2&gt;/dev/null \
+  | sed 's/^\[localhost\]:2022/sftp.abc-warehouse.example.com/' &gt; known_hosts
+cat known_hosts</code></pre></div>
+        <div class="code"><div class="code-head"><span>Text · known_hosts (keys shortened)</span></div><pre><code>sftp.abc-warehouse.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJx3...kQ
+sftp.abc-warehouse.example.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC7...Zw==</code></pre></div>
+        <p>For a server on a non-standard port the host part is written as <code>[host]:port</code>, for example <code>[sftp.partner.example.com]:2222</code>.</p>
+      </li>
+      <li><strong>Upload known_hosts</strong> <span class="path">Monitor → Integrations and APIs → Security Material → Upload → Known Hosts (SSH)</span>, choose the file, Deploy. If a known_hosts already exists, first <strong>Download</strong> it, append your lines, and upload the merged file: the upload replaces the whole file.</li>
+      <li><strong>Create the SFTP credential</strong> <span class="path">Security Material → Create → User Credentials</span>. Name <code>ABC_WAREHOUSE_SFTP</code>, Type <code>User Credentials</code>, User <code>abcwh</code>, Password <code>Wh-Lab-2026!</code>, Deploy.</li>
+      <li><strong>Verify SSH with the credential</strong> Repeat the SSH connectivity test with Authentication <code>User Name/Password</code>, Credential Name <code>ABC_WAREHOUSE_SFTP</code>, host key check on, and the directory option set to <code>/inbound/orders</code> if offered.
+        <div class="callout tip"><span class="c-title">What you should see</span>Success and, when a directory is given, a listing that contains <code>orders_20261202_01.csv</code>. If you see an error about the host key, the known_hosts host name does not match the virtual host.</div>
+      </li>
+      <li><strong>Mail credential (only for the Gmail variant)</strong> Mailpit needs no login. For Gmail create <code>ABC_GMAIL_SMTP</code> (User = your Gmail address, Password = app password). See Chapter 5, Variation 1.</li>
+      <li><strong>SMTP connectivity test</strong> <span class="path">Connectivity Tests → SMTP</span>: Host <code>mailpit-virtual</code>, Port <code>25</code>, Proxy Type <code>On-Premise</code>, Location ID <code>ABC_PUNE</code>, Protection <code>Off</code>, Authentication <code>None</code>. Optionally send a test mail if the dialog offers it. Expect success.</li>
+    </ol>
+
+    <h3>Part C: shared alert iFlow (5 minutes)</h3>
+    <ol class="steps">
+      <li><strong>Create ABC_Common_Alert_Mail</strong> If you did not build it in Topic 14: package <code>ABC_Order_Integration</code> → Edit → Add → Integration Flow, name <code>ABC_Common_Alert_Mail</code>. Sender participant → Start with <strong>ProcessDirect</strong>, Address <code>/abc/common/alert</code>.</li>
+      <li><strong>Add the Mail receiver</strong> Draw End → a Receiver named <code>SupportMailbox</code>, adapter <strong>Mail</strong>. Connection: Address <code>mailpit-virtual:25</code>, Proxy Type On-Premise, Location ID <code>ABC_PUNE</code>, Protection Off, Authentication None. Processing: From <code>cpi-alerts@abc-manufacturing.example.com</code>, To <code>integration-support@abc-manufacturing.example.com</code>, Subject <code>[CPI ALERT] ${header.AlertInterface}</code>, Body MIME-Type <code>Text/Plain</code>, Mail Body as below. Save and Deploy.
+        <div class="code"><div class="code-head"><span>Text · Mail Body of ABC_Common_Alert_Mail</span></div><pre><code>Interface : ${header.AlertInterface}
+Object    : ${header.AlertObject}
+Error     : ${header.AlertText}
+MPL ID    : ${header.AlertMplId}
+Time      : ${date:now:yyyy-MM-dd HH:mm:ss}
+
+Open Monitor and search for the MPL ID to see details.</code></pre></div>
+      </li>
+    </ol>
+
+    <h3>Part D: the main iFlow (15 minutes)</h3>
+    <ol class="steps">
+      <li><strong>Create the iFlow</strong> <span class="path">Design → Integrations and APIs → ABC_Order_Integration → Edit → Add → Integration Flow</span>. Name <code>ABC_SFTP_to_Mail_WarehouseOrders</code>, OK, open it, click <strong>Edit</strong>.</li>
+      <li><strong>Rename participants</strong> Sender to <code>WarehouseSFTP</code>, Receiver to <code>SupportMailbox</code>.</li>
+      <li><strong>Connect the SFTP sender</strong> Drag from WarehouseSFTP to Start, choose <strong>SFTP</strong>. Source tab: Directory <code>/inbound/orders</code>, File Name <code>orders_*.csv</code>, Address <code>sftp.abc-warehouse.example.com:22</code>, Proxy Type <code>On-Premise</code>, Location ID <code>ABC_PUNE</code>, Authentication <code>User Name/Password</code>, Credential Name <code>ABC_WAREHOUSE_SFTP</code>, Timeout <code>10000</code>, Automatically Disconnect checked.</li>
+      <li><strong>Processing tab</strong> Read Lock Strategy <code>Content Change</code> (lab) or <code>Done File Expected</code> if the partner writes marker files, Sorting <code>Time Stamp</code> Ascending, Lock Timeout <code>15</code>, Max. Messages per Poll <code>20</code>, Post-Processing <code>Move File</code>, Archive Directory <code>/inbound/orders/archive</code>.</li>
+      <li><strong>Scheduler tab</strong> Schedule to Recur, every <code>1</code> minute for the lab (5 to 15 minutes in production), time zone of your choice.</li>
+      <li><strong>Add Content Modifier "Set mail properties"</strong> Exchange Property tab:
+        <table>
+          <thead><tr><th>Action</th><th>Name</th><th>Source Type</th><th>Source Value</th><th>Data Type</th></tr></thead>
+          <tbody>
+            <tr><td>Create</td><td>FileName</td><td>Header</td><td>CamelFileName</td><td>java.lang.String</td></tr>
+            <tr><td>Create</td><td>ZipName</td><td>Expression</td><td>${header.CamelFileName}.zip</td><td>java.lang.String</td></tr>
+            <tr><td>Create</td><td>ReceivedAt</td><td>Expression</td><td>${date:now:yyyy-MM-dd HH:mm:ss}</td><td>java.lang.String</td></tr>
+            <tr><td>Create</td><td>MailTo</td><td>Constant</td><td>{{MAIL_TO}} (externalized, default integration-support@abc-manufacturing.example.com)</td><td>java.lang.String</td></tr>
+          </tbody>
+        </table>
+        To externalize, type <code>{{MAIL_TO}}</code> and set its default in the Externalization dialog or in Configure after saving.</li>
+      <li><strong>Add the ZIP step</strong> Palette <span class="path">Transformation → Encoder</span>, choose <strong>ZIP Compression</strong>, drop it after the Content Modifier. No further settings.</li>
+      <li><strong>Connect End to SupportMailbox with Mail</strong> Connection tab: Address <code>mailpit-virtual:25</code>, Proxy Type On-Premise, Location ID <code>ABC_PUNE</code>, Timeout <code>30000</code>, Protection Off, Authentication None.</li>
+      <li><strong>Processing tab of the Mail receiver</strong> From <code>cpi-orders@abc-manufacturing.example.com</code>, To <code>${property.MailTo}</code>, Subject <code>New warehouse order file ${property.FileName}</code>, Body MIME-Type <code>Text/HTML</code>, Body Encoding <code>UTF-8</code>, Mail Body as below.
+        <div class="code"><div class="code-head"><span>HTML · Mail Body</span></div><pre><code>&lt;p&gt;Hello Warehouse Planning,&lt;/p&gt;
+&lt;p&gt;a new order file was received from the warehouse SFTP server.&lt;/p&gt;
+&lt;table border="1" cellpadding="4"&gt;
+  &lt;tr&gt;&lt;td&gt;File&lt;/td&gt;&lt;td&gt;${property.FileName}&lt;/td&gt;&lt;/tr&gt;
+  &lt;tr&gt;&lt;td&gt;Received&lt;/td&gt;&lt;td&gt;${property.ReceivedAt} (tenant time)&lt;/td&gt;&lt;/tr&gt;
+  &lt;tr&gt;&lt;td&gt;CPI message&lt;/td&gt;&lt;td&gt;${property.SAP_MessageProcessingLogID}&lt;/td&gt;&lt;/tr&gt;
+&lt;/table&gt;
+&lt;p&gt;The file is attached as ZIP. Regards, ABC Integration Team&lt;/p&gt;</code></pre></div>
+      </li>
+      <li><strong>Add the attachment</strong> Attachments table → Add: Name <code>${property.ZipName}</code>, Mime-Type <code>Application/Zip</code> (or the closest offered, such as Application/Octet-Stream), Source <code>Body</code>. Leave Add Message Attachments unchecked.</li>
+      <li><strong>Add the Exception Subprocess</strong> Palette <span class="path">Process → Exception Subprocess</span>, drop it inside the Integration Process. It contains Error Start and End; replace the End with an <strong>Error End</strong> event.</li>
+      <li><strong>Alert headers</strong> Inside the subprocess add a Content Modifier, Message Header tab:
+        <table>
+          <thead><tr><th>Name</th><th>Source Type</th><th>Source Value</th></tr></thead>
+          <tbody>
+            <tr><td>AlertInterface</td><td>Constant</td><td>ABC_SFTP_to_Mail_WarehouseOrders</td></tr>
+            <tr><td>AlertObject</td><td>Expression</td><td>${property.FileName}</td></tr>
+            <tr><td>AlertText</td><td>Expression</td><td>${exception.message}</td></tr>
+            <tr><td>AlertMplId</td><td>Expression</td><td>${property.SAP_MessageProcessingLogID}</td></tr>
+          </tbody>
+        </table>
+      </li>
+      <li><strong>Call the alert service</strong> Add a <strong>Send</strong> step (palette Call → External Call → Send) after the Content Modifier, then a Receiver participant <code>AlertService</code>. Connect Send → AlertService with <strong>ProcessDirect</strong>, Address <code>/abc/common/alert</code>. Connect Send → Error End.</li>
+      <li><strong>Save and Deploy</strong> Click Save, then Deploy. Watch <span class="path">Monitor → Integrations and APIs → Manage Integration Content</span> until the status is <strong>Started</strong>.
+        <div class="callout tip"><span class="c-title">What you should see</span>The iFlow is Started. Because it is a polling iFlow it has no HTTP endpoint. Within a minute the first poll happens.</div>
+      </li>
+      <li><strong>Check the monitor</strong> <span class="path">Monitor → Monitor Message Processing</span>, filter by the iFlow name. One message, status <strong>Completed</strong>.</li>
+      <li><strong>Check Mailpit</strong> Open <code>http://localhost:8025</code>. A mail "New warehouse order file orders_20261202_01.csv" with attachment <code>orders_20261202_01.csv.zip</code> is waiting.
+        <div class="callout tip"><span class="c-title">What you should see</span>Download the attachment, open it with 7-Zip: it contains one entry with the original CSV content. On the SFTP server the file is now in <code>/inbound/orders/archive</code> and <code>/inbound/orders</code> contains only the archive folder.</div>
+      </li>
+      <li><strong>Test the error path</strong> Change the main iFlow's Mail receiver Address to <code>mailpit-virtual:26</code> (not mapped in Cloud Connector), deploy, and upload <code>orders_20261202_02.csv</code>. The Mail receiver fails, the exception subprocess sends the alert through ProcessDirect (the alert iFlow still uses port 25), and the message ends Failed. The file stays in <code>/inbound/orders</code>. Restore port 25, redeploy, and the next poll delivers the order mail.</li>
+    </ol>
+
+    <h3>Expected output</h3>
+    <div class="code"><div class="code-head"><span>Text · mail as shown by Mailpit (source view, shortened)</span></div><pre><code>From: cpi-orders@abc-manufacturing.example.com
+To: integration-support@abc-manufacturing.example.com
+Subject: New warehouse order file orders_20261202_01.csv
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="----=_Part_12_3456789.1764662400000"
+
+------=_Part_12_3456789.1764662400000
+Content-Type: text/html; charset=UTF-8
+
+&lt;p&gt;Hello Warehouse Planning,&lt;/p&gt; ...
+------=_Part_12_3456789.1764662400000
+Content-Type: application/zip; name=orders_20261202_01.csv.zip
+Content-Disposition: attachment; filename=orders_20261202_01.csv.zip
+Content-Transfer-Encoding: base64
+
+UEsDBBQACAgIA...
+------=_Part_12_3456789.1764662400000--</code></pre></div>
+    <div class="code"><div class="code-head"><span>Text · alert mail (error path)</span></div><pre><code>Subject: [CPI ALERT] ABC_SFTP_to_Mail_WarehouseOrders
+
+Interface : ABC_SFTP_to_Mail_WarehouseOrders
+Object    : orders_20261202_02.csv
+Error     : (connection error text from the Mail adapter, for example a refused connection)
+MPL ID    : AGdT1x2y...
+Time      : 2026-12-02 09:41:07</code></pre></div>
+    <p>Exact MIME boundaries, header order and error wording differ; what matters is the multipart structure, the attachment name and the content type.</p>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+
+    <h3>5.1 Expressions used in this topic</h3>
+    <table>
+      <thead><tr><th>Expression</th><th>Where</th><th>Result example</th><th>Explanation</th></tr></thead>
+      <tbody>
+        <tr><td><code>${header.CamelFileName}</code></td><td>Any step after the SFTP sender</td><td><code>orders_20261202_01.csv</code></td><td>Name of the polled file (without directory unless subfolders are polled).</td></tr>
+        <tr><td><code>${date:now:yyyyMMdd}</code></td><td>Receiver File Name, Archive Directory</td><td><code>20261202</code></td><td>Current date in tenant time zone (normally UTC).</td></tr>
+        <tr><td><code>${date:now:yyyyMMddHHmmssSSS}</code></td><td>Unique file names</td><td><code>20261202094107123</code></td><td>Millisecond precision reduces collisions; not a guarantee under parallel load.</td></tr>
+        <tr><td><code>${property.SAP_MessageProcessingLogID}</code></td><td>Mail body, file names</td><td><code>AGdT1x2y...</code></td><td>Unique per message; perfect for unique names and traceability.</td></tr>
+        <tr><td><code>${exception.message}</code></td><td>Exception subprocess</td><td>Error text</td><td>Message of the caught exception.</td></tr>
+        <tr><td><code>${in.body}</code></td><td>Mail Body</td><td>Payload text</td><td>Puts the payload into the mail body (text payloads only).</td></tr>
+        <tr><td><code>{{MAIL_TO}}</code></td><td>Any configurable field</td><td>Value per tenant</td><td>Externalized parameter; set in Configure without editing the iFlow.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 Groovy: ZIP with a controlled entry name</h3>
+    <p>When the partner needs the file inside the ZIP to carry a specific name (for example the original CSV name), build the ZIP with <code>java.util.zip</code>, which is part of the JDK and therefore available in CPI.</p>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/ZipWithEntryName.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+def Message processData(Message message) {
+    byte[] content = message.getBody(byte[].class)              // raw file bytes
+    String entryName = message.getHeaders().get("CamelFileName") ?: "data.csv"
+
+    def bos = new ByteArrayOutputStream()
+    def zos = new ZipOutputStream(bos)
+    zos.putNextEntry(new ZipEntry(entryName))                    // name inside the ZIP
+    zos.write(content)
+    zos.closeEntry()
+    zos.close()
+
+    message.setBody(bos.toByteArray())                           // body is now the ZIP
+    message.setProperty("ZipName", entryName.replaceAll(/\.csv$/, "") + ".zip")
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>getBody(byte[].class)</code></td><td>Reads the body as bytes, so binary and any encoding survive.</td></tr>
+        <tr><td><code>?: "data.csv"</code></td><td>Groovy Elvis operator: fallback name if the header is missing (for example in simulation).</td></tr>
+        <tr><td><code>putNextEntry</code> / <code>closeEntry</code></td><td>Start and finish one file inside the archive. Repeat for several files.</td></tr>
+        <tr><td><code>replaceAll(/\.csv$/, "")</code></td><td>Builds <code>orders_20261202_01.zip</code> instead of <code>.csv.zip</code>.</td></tr>
+      </tbody>
+    </table>
+    <p>Test it locally with Groovy (open source) using a small Message stand-in, or simply run the ZIP part as a plain script:</p>
+    <div class="code"><div class="code-head"><span>Groovy · local test without CPI (zip_test.groovy)</span></div><pre><code>import java.util.zip.*
+byte[] content = new File("orders_20261202_01.csv").bytes
+def bos = new ByteArrayOutputStream()
+new ZipOutputStream(bos).withCloseable { zos -&gt;
+    zos.putNextEntry(new ZipEntry("orders_20261202_01.csv"))
+    zos.write(content)
+    zos.closeEntry()
+}
+new File("orders_20261202_01.zip").bytes = bos.toByteArray()
+println "ZIP size: ${bos.size()} bytes"</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · run and verify</span></div><pre><code>groovy zip_test.groovy
+unzip -l orders_20261202_01.zip      # or: 7z l orders_20261202_01.zip</code></pre></div>
+
+    <h3>5.3 Variation 1: real mail through Gmail</h3>
+    <ol class="steps">
+      <li><strong>Enable 2-step verification</strong> in your Google account, then open <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">App passwords</a> and create one named <code>SAP CPI lab</code>. Copy the 16 characters.</li>
+      <li><strong>Create User Credentials</strong> <code>ABC_GMAIL_SMTP</code>: User = full Gmail address, Password = the app password.</li>
+      <li><strong>Mail receiver</strong>: Address <code>smtp.gmail.com:587</code>, Proxy Type Internet, Protection <code>STARTTLS Mandatory</code>, Authentication <code>Plain User/Password</code>, Credential Name <code>ABC_GMAIL_SMTP</code>. Alternatively <code>smtp.gmail.com:465</code> with <code>SMTPS</code>.</li>
+      <li><strong>From</strong> must be your Gmail address (Gmail rewrites other From addresses). To: your own address for the lab.</li>
+    </ol>
+    <div class="callout warn"><span class="c-title">Gmail caveats</span>App passwords exist only with 2-step verification and may be unavailable for accounts under Advanced Protection or for Workspace accounts where the admin disabled them. Google's sending limits apply, and Google keeps tightening password-based access in favour of OAuth. Use Gmail only for learning; production alerting goes through the company relay (Exchange/Microsoft 365, a corporate SMTP relay) with an agreed technical sender.</div>
+
+    <h3>5.4 Variation 2: public key authentication with OpenSSH keys</h3>
+    <p>Public key authentication is what partners usually require. There are two clean ways.</p>
+    <p><strong>Option A (recommended): create the key pair in CPI.</strong> <span class="path">Monitor → Keystore → Create → RSA Key</span> (menu label may differ by release, for example "Key Pair"), alias <code>abc_sftp_key</code>, key size 2048 or 4096, a common name such as <code>abc-cpi-sftp</code>. Then select the entry and choose <strong>Download → Public OpenSSH Key</strong>. Send that one line to the partner (here: paste it into SFTPGo user <code>abcwh</code> → Public keys). The private key never leaves the tenant.</p>
+    <p><strong>Option B: generate locally with OpenSSH and upload.</strong> Useful when the partner insists on supplying or receiving a key file. CPI's Keystore offers an option to add an SSH key; it expects the private key in a supported (PEM) format, so generate it with <code>-m PEM</code>.</p>
+    <div class="code"><div class="code-head"><span>Bash · generate an RSA key pair in PEM format</span></div><pre><code>ssh-keygen -t rsa -b 4096 -m PEM -C "abc-cpi-sftp" -f abc_cpi_sftp
+# abc_cpi_sftp      = private key (keep secret, upload to CPI Keystore)
+# abc_cpi_sftp.pub  = public key  (give to the SFTP server: authorized_keys)
+
+ssh-keygen -lf abc_cpi_sftp.pub          # show fingerprint to compare with the partner
+sftp -P 2022 -i abc_cpi_sftp abcwh@localhost   # test the key before using it in CPI</code></pre></div>
+    <p>In the SFTP adapter: Authentication <code>Public Key</code>, User Name <code>abcwh</code>, Private Key Alias <code>abc_sftp_key</code>. Run the SSH connectivity test with the same settings first.</p>
+    <div class="callout tip"><span class="c-title">Key type support</span>RSA keys are accepted by every server. Whether CPI can generate or use ECDSA or Ed25519 keys depends on the release; check SAP Help before agreeing a key type with a partner.</div>
+
+    <h3>5.5 Variation 3: write a dated file to SFTP instead of mailing it</h3>
+    <p>Replace the Mail receiver with an SFTP receiver to <code>/outbound/orders</code>:</p>
+    <table>
+      <thead><tr><th>Field</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Directory</td><td><code>/outbound/orders/${date:now:yyyy}/${date:now:MM}</code></td></tr>
+        <tr><td>File Name</td><td><code>ABC_ORDERS_${date:now:yyyyMMdd}_${property.SAP_MessageProcessingLogID}.zip</code></td></tr>
+        <tr><td>Append Timestamp</td><td>Unchecked (the name already has a date and a unique ID)</td></tr>
+        <tr><td>Handling for Existing Files</td><td>Fail</td></tr>
+        <tr><td>Create Directories</td><td>Checked (year and month folders are created on demand)</td></tr>
+        <tr><td>Use Temporary File</td><td>Checked, temporary name <code>${file:name}.tmp</code> (check the default your version proposes)</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Text · resulting server tree</span></div><pre><code>/outbound/orders/
+  2026/
+    12/
+      ABC_ORDERS_20261202_AGdT1x2yAbCdEf.zip</code></pre></div>
+
+    <h3>5.6 Variation 4: Keep File and Mark as Processed</h3>
+    <p>Some partners do not allow CPI to delete or move files (read-only access). Set Post-Processing to <strong>Keep File and Mark as Processed in Idempotent Repository</strong>, Idempotent Repository <strong>Database</strong>, Persist Duration <code>90</code> days. CPI stores the processed file names; the next poll skips them. The partner cleans the folder.</p>
+    <div class="callout warn"><span class="c-title">Same name, new content</span>The repository works on the file name (as far as the documentation describes it). If the partner reuses the same file name every day (<code>orders.csv</code>), the second day's file is skipped. Agree unique names, or let CPI move files.</div>
+
+    <h3>5.7 Variation 5: unpack an incoming archive</h3>
+    <table>
+      <thead><tr><th>Incoming</th><th>Steps</th></tr></thead>
+      <tbody>
+        <tr><td><code>orders.csv.gz</code></td><td>Decoder → GZIP Decompression → process CSV</td></tr>
+        <tr><td><code>orders.zip</code> with one file</td><td>Decoder → ZIP Decompression → process</td></tr>
+        <tr><td><code>waves.zip</code> with many files</td><td>Zip Splitter → Router on <code>${header.CamelFileName}</code> (ignore non-CSV entries) → process each (<a href="12-splitters.html">Topic 12</a>)</td></tr>
+        <tr><td><code>waves.tar.gz</code></td><td>GZIP Decompression → Tar Splitter → process each</td></tr>
+        <tr><td>Base64 ZIP inside JSON</td><td>JSON to XML or Groovy to extract the field → Base64 Decoder → ZIP Decompression</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Bash · create test archives locally</span></div><pre><code>gzip -k orders_20261202_01.csv                     # orders_20261202_01.csv.gz
+zip waves.zip wave1.csv wave2.csv
+tar -czf waves.tar.gz wave1.csv wave2.csv
+xxd -l 4 orders_20261202_01.csv.gz                  # 1f8b... = GZIP magic bytes
+xxd -l 4 waves.zip                                  # 504b0304 = "PK.." ZIP magic</code></pre></div>
+
+    <h3>5.8 Variation 6: Mail sender reads supplier mails</h3>
+    <p>Supplier invoices arrive at a technical mailbox. Mail sender: Address <code>imap.gmail.com:993</code> (or your relay), Protocol IMAP4, implicit TLS, Credential <code>ABC_GMAIL_IMAP</code>, Folder <code>INBOX</code>, Selection Only unread, Post-Processing Move to folder <code>Processed</code>, poll every 10 minutes. Attachments become message attachments; a Groovy script writes each one to the body for further processing:</p>
+    <div class="code"><div class="code-head"><span>Groovy · FirstAttachmentToBody.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+import javax.activation.DataHandler
+
+def Message processData(Message message) {
+    Map&lt;String, DataHandler&gt; atts = message.getAttachments()
+    if (atts == null || atts.isEmpty()) {
+        throw new IllegalStateException("Mail contains no attachment")
+    }
+    def first = atts.entrySet().iterator().next()
+    message.setHeader("CamelFileName", first.getKey())          // attachment name
+    message.setBody(first.getValue().getInputStream().bytes)     // attachment content
+    return message
+}</code></pre></div>
+    <p>Locally, Mailpit only offers SMTP for receiving test mails and an API/web UI for reading them; to practise IMAP polling use a real mailbox or another open-source mail server. Mailpit's documentation describes its features per version.</p>
+
+    <h3>5.9 Variation 7: the common error mail service in depth</h3>
+    <p>The alert iFlow from Part C works, but production versions add three things: an HTML body, safe escaping of error texts (an error text containing <code>&lt;</code> would break HTML), and a contract that every caller follows.</p>
+    <table>
+      <thead><tr><th>Header (contract)</th><th>Mandatory</th><th>Example</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td><code>AlertInterface</code></td><td>Yes</td><td><code>ABC_SFTP_to_Mail_WarehouseOrders</code></td><td>Which iFlow failed; also used for throttling</td></tr>
+        <tr><td><code>AlertObject</code></td><td>No</td><td><code>orders_20261202_02.csv</code></td><td>Business object: file name, order number</td></tr>
+        <tr><td><code>AlertText</code></td><td>Yes</td><td><code>${exception.message}</code></td><td>Technical error</td></tr>
+        <tr><td><code>AlertMplId</code></td><td>Yes</td><td><code>${property.SAP_MessageProcessingLogID}</code></td><td>Link back to Monitor</td></tr>
+        <tr><td><code>AlertSeverity</code></td><td>No</td><td><code>HIGH</code></td><td>Lets the service choose recipients</td></tr>
+      </tbody>
+    </table>
+    <div class="code"><div class="code-head"><span>Groovy · ABC_Common_Scripts/BuildAlertHtml.groovy</span></div><pre><code>import com.sap.gateway.ip.core.customdev.util.Message
+
+static String esc(Object v) {
+    if (v == null) return "-"
+    return v.toString()
+            .replace("&amp;", "&amp;amp;")
+            .replace("&lt;", "&amp;lt;")
+            .replace("&gt;", "&amp;gt;")
+            .replace("\"", "&amp;quot;")
+}
+
+def Message processData(Message message) {
+    def h = message.getHeaders()
+    String text = esc(h.get("AlertText"))
+    if (text.length() &gt; 2000) text = text.substring(0, 2000) + " ..."   // keep mails small
+    String html = """&lt;html&gt;&lt;body&gt;
+&lt;h3&gt;CPI alert: ${esc(h.get('AlertInterface'))}&lt;/h3&gt;
+&lt;table border="1" cellpadding="4"&gt;
+&lt;tr&gt;&lt;td&gt;Object&lt;/td&gt;&lt;td&gt;${esc(h.get('AlertObject'))}&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;Severity&lt;/td&gt;&lt;td&gt;${esc(h.get('AlertSeverity') ?: 'NORMAL')}&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;MPL ID&lt;/td&gt;&lt;td&gt;${esc(h.get('AlertMplId'))}&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;Error&lt;/td&gt;&lt;td&gt;&lt;pre&gt;${text}&lt;/pre&gt;&lt;/td&gt;&lt;/tr&gt;
+&lt;/table&gt;&lt;/body&gt;&lt;/html&gt;"""
+    message.setBody(html)
+    return message
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>esc()</code></td><td>Escapes the four characters that break HTML. The order matters: ampersand first.</td></tr>
+        <tr><td><code>substring(0, 2000)</code></td><td>Stack traces can be huge; truncate and point to the MPL.</td></tr>
+        <tr><td><code>"""..."""</code></td><td>Groovy multi-line GString; <code>${...}</code> inside is Groovy interpolation, not Camel Simple.</td></tr>
+        <tr><td>Mail Body field</td><td>Set to <code>${in.body}</code>, Body MIME-Type Text/HTML.</td></tr>
+      </tbody>
+    </table>
+    <p>Test the alert service on its own with a tiny HTTPS wrapper iFlow (<code>ABC_Test_to_Alert</code>, HTTPS sender <code>/abc/test/alert</code>, Allowed Header(s) <code>Alert.*</code>, then a Request Reply with ProcessDirect to <code>/abc/common/alert</code>):</p>
+    <div class="code"><div class="code-head"><span>Bash · trigger a test alert</span></div><pre><code>curl -i -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/test/alert" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "AlertInterface: ABC_Test" \
+  -H "AlertObject: 4500000101" \
+  -H "AlertText: Test &lt;b&gt;error&lt;/b&gt; with special characters" \
+  -H "AlertMplId: manual-test" \
+  -d "ping"</code></pre></div>
+    <p>Expected: one HTML mail in Mailpit where the error text shows the literal characters <code>&lt;b&gt;</code> instead of bold text.</p>
+
+    <h3>5.10 Comparison: ZIP, GZIP and TAR at a glance</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>ZIP</th><th>GZIP</th><th>TAR</th></tr></thead>
+      <tbody>
+        <tr><td>Several files</td><td>Yes</td><td>No (one stream)</td><td>Yes</td></tr>
+        <tr><td>Compression</td><td>Yes, per entry</td><td>Yes</td><td>No (combine with GZIP)</td></tr>
+        <tr><td>Magic bytes</td><td><code>50 4B 03 04</code> ("PK")</td><td><code>1F 8B</code></td><td>"ustar" at offset 257</td></tr>
+        <tr><td>Create in CPI</td><td>Encoder ZIP Compression; Groovy for named/multiple entries</td><td>Encoder GZIP Compression</td><td>No standard step known; Groovy</td></tr>
+        <tr><td>Read in CPI</td><td>Decoder ZIP Decompression; Zip Splitter</td><td>Decoder GZIP Decompression</td><td>Tar Splitter</td></tr>
+        <tr><td>Typical partner</td><td>Windows users, mail attachments</td><td>Linux systems, HTTP</td><td>Unix batch exports</td></tr>
+        <tr><td>Local tool (open source)</td><td>7-Zip, <code>zip</code>/<code>unzip</code></td><td><code>gzip</code>, 7-Zip</td><td><code>tar</code>, 7-Zip</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>ABC's warehouse partner moves from e-mail to SFTP. Requirements from the warehouse and ABC operations:</p>
+    <ul>
+      <li>ABC places order files <code>orders_YYYYMMDD_NN.csv</code> into the partner folder <code>/inbound/orders</code>; the partner's WMS imports them.</li>
+      <li>The partner writes confirmation files <code>conf_*.csv</code> into <code>/outbound/confirmations</code>; ABC must process each exactly once and archive it.</li>
+      <li>The planning lead receives a daily ZIP of all confirmations at 18:00.</li>
+      <li>Authentication with public key only; the partner whitelists SAP's egress IP ranges for the region.</li>
+      <li>Every failure must reach <code>integration-support@abc-manufacturing.example.com</code> within 15 minutes.</li>
+    </ul>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant S4 as S4D client 100
+  participant CPI as Cloud Integration
+  participant WH as Warehouse SFTP
+  participant DS as Data Store
+  participant MX as Company SMTP relay
+  S4->>CPI: Orders via IDoc or OData
+  CPI->>WH: Write orders file with temp name then rename
+  WH->>WH: WMS imports file
+  CPI->>WH: Poll /outbound/confirmations every 10 min
+  WH-->>CPI: conf_20261202_01.csv
+  CPI->>S4: Post confirmation
+  CPI->>WH: Move file to archive folder
+  CPI->>DS: Write confirmation for daily report
+  CPI->>DS: 18:00 read all of the day
+  CPI->>MX: Mail with ZIP to planning lead
+  CPI->>MX: Alert mail via ProcessDirect on any error
+</pre>
+      <div class="diagram-caption">Figure: Production design. Three iFlows share one alert service; the relay replaces Gmail.</div>
+    </div>
+
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Authentication</td><td>Public key, key pair generated in the CPI Keystore</td><td>Private key never leaves the tenant; nothing to rotate by mail</td></tr>
+        <tr><td>Host verification</td><td>Partner host keys (RSA and Ed25519) in known_hosts, fingerprints confirmed by phone</td><td>Prevents man-in-the-middle; a known_hosts copied blindly from a connectivity test is only as trustworthy as that connection</td></tr>
+        <tr><td>Outbound file write</td><td>Use Temporary File, Handling for Existing Files Fail</td><td>WMS never reads half-written files; a name clash becomes visible</td></tr>
+        <tr><td>Inbound read lock</td><td>Content Change (partner cannot write done files)</td><td>Partner writes files in one go but large files take seconds</td></tr>
+        <tr><td>Post-processing</td><td>Move File to <code>/outbound/confirmations/archive/${date:now:yyyyMMdd}</code></td><td>Audit trail on the partner side; no idempotent repository growth</td></tr>
+        <tr><td>Lock Timeout</td><td>30 minutes</td><td>Longest observed processing is 4 minutes; large margin</td></tr>
+        <tr><td>Daily ZIP</td><td>Timer start 18:00 tenant time zone set to Asia/Kolkata in the scheduler, Groovy ZIP with one entry per confirmation</td><td>Planning lead wants one file with readable entry names</td></tr>
+        <tr><td>Mail server</td><td>Company SMTP relay via Cloud Connector, STARTTLS Mandatory, technical user</td><td>Gmail not allowed for business mail; relay enforces DKIM/SPF for the company domain</td></tr>
+        <tr><td>Alerting</td><td>ProcessDirect to <code>ABC_Common_Alert_Mail</code></td><td>One place to change recipients and format</td></tr>
+        <tr><td>Externalization</td><td>Host, directories, credential names, MAIL_TO</td><td>Same iFlow works in abc-dev, abc-qa, abc-prod with different partners' test servers</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Build summary</h3>
+    <table>
+      <thead><tr><th>iFlow</th><th>Sender</th><th>Main steps</th><th>Receiver</th></tr></thead>
+      <tbody>
+        <tr><td><code>ABC_S4_to_SFTP_SalesOrder</code></td><td>IDoc/OData from S/4</td><td>Mapping to CSV (Topics 10, 16), file name via Simple</td><td>SFTP receiver <code>/inbound/orders</code></td></tr>
+        <tr><td><code>ABC_SFTP_to_S4_OrderConfirmation</code></td><td>SFTP sender <code>conf_*.csv</code></td><td>CSV to XML, mapping, Write to Data Store</td><td>OData to S/4</td></tr>
+        <tr><td><code>ABC_Timer_to_Mail_DailyConfirmations</code></td><td>Timer 18:00</td><td>Select from Data Store, Groovy ZIP</td><td>Mail receiver via relay</td></tr>
+        <tr><td><code>ABC_Common_Alert_Mail</code></td><td>ProcessDirect <code>/abc/common/alert</code></td><td>Format alert</td><td>Mail receiver via relay</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Test data in, result out</h3>
+    <div class="code"><div class="code-head"><span>CSV · /outbound/confirmations/conf_20261202_01.csv (partner writes)</span></div><pre><code>OrderID,Material,ConfirmedQty,ShipDate,Status
+4500000101,FG100,2,2026-12-03,CONFIRMED
+4500000102,RAW001,40,2026-12-04,PARTIAL
+4500000103,PACK01,500,2026-12-03,CONFIRMED</code></pre></div>
+    <div class="code"><div class="code-head"><span>Text · result</span></div><pre><code>SFTP: /outbound/confirmations/conf_20261202_01.csv   -&gt; moved to archive/20261202/
+S/4 : 3 confirmations posted (one PARTIAL)
+18:00 mail to planning lead:
+  Subject: ABC daily warehouse confirmations 2026-12-02
+  Attachment: confirmations_20261202.zip
+     conf_20261202_01.csv
+     conf_20261202_02.csv</code></pre></div>
+
+    <h3>Monitoring in production</h3>
+    <ul>
+      <li>Message monitor filtered by the three iFlows; a custom header <code>SAP_ApplicationID</code> = file name makes searching by file easy (<a href="08-monitoring-debugging.html">Topic 8</a>).</li>
+      <li>Polling problems (connection, host key, authentication) fail <em>before</em> a message exists. Check the iFlow in Manage Integration Content: the status details show polling errors, and the error appears in the system log (label may differ by release).</li>
+      <li>A weekly operations check: is anything older than one hour lying in <code>/outbound/confirmations</code>? If yes, the poller is stuck.</li>
+      <li>Keystore entry <code>abc_sftp_key</code> expiry date is in the certificate-expiry runbook (<a href="30-security-essentials.html">Topic 30</a>); for SSH the certificate validity is irrelevant to the server, but the key pair entry still has one in the Keystore.</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>How to test file and mail flows</h3>
+    <ul>
+      <li><strong>Trigger:</strong> polling iFlows have no endpoint. You trigger them by placing files (WinSCP, <code>sftp</code> CLI) and waiting for the next poll. For fast tests set the scheduler to 1 minute in dev, then back.</li>
+      <li><strong>Connectivity Tests</strong> (SSH, SMTP, IMAP, POP3) before any deployment.</li>
+      <li><strong>Trace</strong> log level shows the body after each step; the ZIP body appears as binary. Check the size, not the content.</li>
+      <li><strong>Mailpit</strong> shows each mail with headers, HTML, plain text and attachments; it also has an HTML check view.</li>
+      <li><strong>For receiver tests</strong> without a sender server, build a small HTTPS-triggered iFlow and call it with curl (below).</li>
+    </ul>
+    <div class="code"><div class="code-head"><span>Bash · test harness: HTTPS iFlow ABC_Test_to_Mail_ZipOrder (HTTPS sender /abc/test/zipmail, then the same ZIP and Mail steps)</span></div><pre><code>TOKEN=$(curl -s -X POST "$TOKEN_URL" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)
+
+curl -i -X POST "https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/test/zipmail" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: text/csv" \
+  -H "CamelFileName: orders_20261202_09.csv" \
+  --data-binary @orders_20261202_01.csv</code></pre></div>
+    <p>For the header to arrive, add <code>CamelFileName</code> to <strong>Allowed Header(s)</strong> in the iFlow Runtime Configuration.</p>
+
+    <h3>Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1. Happy path</td><td><code>orders_20261202_01.csv</code> in <code>/inbound/orders</code></td><td>One Completed message; mail with ZIP attachment; file moved to archive</td><td>Monitor, Mailpit, WinSCP</td></tr>
+        <tr><td>2. Two files in one poll</td><td>Two matching files</td><td>Two messages, two mails, in time-stamp order</td><td>Monitor list; mail timestamps</td></tr>
+        <tr><td>3. Non-matching file</td><td><code>readme.txt</code></td><td>Ignored; stays on the server; no message</td><td>No MPL; file still there</td></tr>
+        <tr><td>4. Empty file</td><td><code>orders_20261202_03.csv</code> with 0 bytes</td><td>Depends on adapter version: processed as empty body or skipped. Decide and add a Router on empty body</td><td>Monitor and Mailpit</td></tr>
+        <tr><td>5. Mail server down (negative)</td><td>Mail receiver port unmapped</td><td>Message Failed; alert mail sent; file stays and is retried every poll</td><td>Monitor Failed status, alert in Mailpit, file in folder</td></tr>
+        <tr><td>6. Unknown host key (negative)</td><td>Remove the line from known_hosts and redeploy known_hosts</td><td>No message; polling error on the iFlow</td><td>Manage Integration Content status details; SSH connectivity test fails on host key</td></tr>
+        <tr><td>7. Wrong password (negative)</td><td>Change ABC_WAREHOUSE_SFTP password</td><td>No message; authentication error during polling</td><td>Connectivity test with credential</td></tr>
+        <tr><td>8. Archive folder missing</td><td>Delete <code>/inbound/orders/archive</code></td><td>Processing completes but the move fails; behaviour depends on version (file may be re-read). Keep archive folders in place or use a dated folder that the adapter can create</td><td>Monitor and server listing</td></tr>
+        <tr><td>9. Large file</td><td>50 MB CSV</td><td>Processed within timeout; mail may be rejected by the server size limit</td><td>Monitor duration; SMTP error text</td></tr>
+        <tr><td>10. Special characters</td><td>Customer name with é or the rupee sign in UTF-8</td><td>Characters intact inside the ZIP entry (bytes untouched)</td><td>Open the CSV in VSCodium as UTF-8</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h3>Problem 1: host key not trusted</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Symptom</td><td>Polling or sending fails with an error that mentions the host key or known_hosts (for example "reject HostKey" style messages from the underlying SSH library). No MPL for the sender case.</td></tr>
+        <tr><td>Where you see it</td><td>Manage Integration Content (sender status), MPL (receiver), SSH connectivity test</td></tr>
+        <tr><td>Root cause</td><td>Host name in known_hosts differs from the Address (virtual host vs real host, port syntax <code>[host]:port</code>), server key changed, or the latest known_hosts upload replaced older lines</td></tr>
+        <tr><td>Fix</td><td>Connectivity Tests → SSH → copy host key; download current known_hosts, merge, upload, deploy</td></tr>
+        <tr><td>Prevention</td><td>Keep the master known_hosts in Git; ask partners to announce key changes</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Problem 2: authentication failed</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Symptom</td><td>"Auth fail" style error in the connectivity test or adapter</td></tr>
+        <tr><td>Where you see it</td><td>Connectivity test, sender status, MPL</td></tr>
+        <tr><td>Root cause</td><td>Wrong credential, credential not deployed, wrong user for public key, public key not in <code>authorized_keys</code>, server permissions on <code>.ssh</code> too open, wrong Private Key Alias</td></tr>
+        <tr><td>Fix</td><td>Test with the same key or password locally (<code>sftp -v</code>); check the partner's server log; correct alias</td></tr>
+        <tr><td>Prevention</td><td>One credential per partner and environment; document key fingerprints</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Problem 3: files are not picked up, no error</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Symptom</td><td>Files lie in the folder; no MPL; iFlow Started</td></tr>
+        <tr><td>Where you see it</td><td>Server listing vs empty monitor</td></tr>
+        <tr><td>Root cause</td><td>File Name pattern case (<code>Orders_*.CSV</code>), wrong directory (chroot), file already in idempotent repository, Done File missing, scheduler on a different time zone or day, iFlow deployed on a tenant that is not the one you watch</td></tr>
+        <tr><td>Fix</td><td>SSH connectivity test with directory listing; compare pattern; check scheduler; with Keep and Mark, rename the file to force reprocessing</td></tr>
+        <tr><td>Prevention</td><td>Agree naming conventions in the interface spec, case included</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Problem 4: same file processed twice</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Symptom</td><td>Duplicate mails or duplicate orders in S/4</td></tr>
+        <tr><td>Where you see it</td><td>Two MPLs with the same <code>CamelFileName</code></td></tr>
+        <tr><td>Root cause</td><td>Lock Timeout shorter than processing time; post-processing failed (move target missing) so the file was read again; In-Memory idempotent repository lost on restart; Keep File and Process Again</td></tr>
+        <tr><td>Fix</td><td>Raise Lock Timeout; use Database repository; fix archive folder; make the receiver idempotent (<a href="26-aggregator-idempotent-id-mapping.html">Topic 26</a>)</td></tr>
+        <tr><td>Prevention</td><td>Idempotent Process Call keyed by file name plus content digest for critical flows</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Problem 5: mail rejected or not delivered</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Symptom</td><td>MPL Failed with an SMTP error (5xx authentication or relay denied), or Completed but nobody receives the mail</td></tr>
+        <tr><td>Where you see it</td><td>MPL error text; recipient spam folder; relay logs</td></tr>
+        <tr><td>Root cause</td><td>Normal password used instead of Gmail app password; From not allowed for the account; Protection/port mismatch (STARTTLS on 465); recipient domain rejects external mails; SPF/DKIM failure lands mail in spam</td></tr>
+        <tr><td>Fix</td><td>SMTP connectivity test; align port and Protection; use the authorised From; ask the mail team to whitelist</td></tr>
+        <tr><td>Prevention</td><td>Use the company relay with a registered technical sender</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Problem 6: TLS handshake error to the mail server</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Symptom</td><td>Error mentioning PKIX path building or certificate validation</td></tr>
+        <tr><td>Where you see it</td><td>MPL, SMTP connectivity test</td></tr>
+        <tr><td>Root cause</td><td>Relay uses a certificate from an internal CA that the tenant does not trust</td></tr>
+        <tr><td>Fix</td><td>Import the root CA into the Keystore (<a href="30-security-essentials.html">Topic 30</a>)</td></tr>
+        <tr><td>Prevention</td><td>Ask for the CA chain during onboarding</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Problem 7: attachment unreadable</h3>
+    <table>
+      <thead><tr><th>Aspect</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr><td>Symptom</td><td>ZIP "is damaged", CSV shows strange characters, attachment named oddly</td></tr>
+        <tr><td>Where you see it</td><td>Recipient mail client, Mailpit</td></tr>
+        <tr><td>Root cause</td><td>A step converted the binary body to String (for example a Content Modifier setting the body with <code>${in.body}</code> after ZIP), wrong MIME type, double Base64</td></tr>
+        <tr><td>Fix</td><td>ZIP as the last step before the receiver; never touch the body as text afterwards; correct MIME type</td></tr>
+        <tr><td>Prevention</td><td>Trace once: the size after ZIP should equal the attachment size</td></tr>
+      </tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["File flow problem"] --> B{"Is there an MPL"}
+  B -->|"No"| C{"SSH connectivity test OK"}
+  C -->|"No, host key"| D["Fix known_hosts name and key"]
+  C -->|"No, auth"| E["Fix credential or public key"]
+  C -->|"Yes"| F["Check pattern, directory, scheduler, idempotent repo"]
+  B -->|"Yes, Failed"| G{"Which step failed"}
+  G -->|"Mail receiver"| H["SMTP test: port, protection, auth, From"]
+  G -->|"SFTP receiver"| I["Existing file, permissions, directory"]
+  G -->|"Other step"| J["Trace and fix logic"]
+  B -->|"Yes, but duplicates"| K["Lock timeout, move target, repository type"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshooting decision tree for SFTP and Mail flows.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>Poison files loop forever.</strong> A file that always fails (bad data) is retried every poll, flooding the alert mailbox. Pattern: on a data error, move the file to an <code>/error</code> folder yourself (an SFTP receiver in the exception subprocess writes a copy; then end the message successfully so the original is post-processed), and alert once. On a technical error (receiver down), let it fail and retry.</li>
+      <li><strong>The sender is tenant-wide.</strong> Two iFlows (or the same iFlow deployed twice in dev and a copy) polling the same folder steal each other's files. One folder, one poller.</li>
+      <li><strong>Egress IPs.</strong> Internet partners whitelist IP ranges. SAP publishes egress ranges per region; they can change with notice. Prefer Cloud Connector or a managed gateway for partners with strict firewalls.</li>
+      <li><strong>Files are bytes.</strong> CPI does not convert encoding when reading files. ISO-8859-1 files mapped as UTF-8 corrupt characters; set the charset explicitly where converting.</li>
+      <li><strong>Mail is not a guaranteed channel.</strong> A Completed MPL means the relay accepted the mail, not that a human read it. For business-critical documents prefer SFTP or APIs; use mail for notifications.</li>
+      <li><strong>Size limits.</strong> Many mail systems reject mails over 20 to 25 MB (attachments grow by about a third with Base64). Compress, or send a link instead.</li>
+      <li><strong>Alert storms.</strong> The common alert service should de-duplicate (for example one mail per interface per 15 minutes using a Data Store), or support will create a filter and miss the real one.</li>
+      <li><strong>known_hosts is one file per tenant.</strong> Two developers uploading their own version overwrite each other. Keep it in Git and make one person the owner.</li>
+    </ul>
+
+    <h3>Do / Don't</h3>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Use Move File to a dated archive folder</td><td>Use Keep File and Process Again in production</td></tr>
+        <tr><td>Use the Database idempotent repository</td><td>Use In-Memory on a multi-node runtime</td></tr>
+        <tr><td>Write with Use Temporary File</td><td>Let partners read files while CPI is still writing</td></tr>
+        <tr><td>Set Handling for Existing Files to Fail with unique names</td><td>Use Override and lose a previous day's file silently</td></tr>
+        <tr><td>Generate SSH keys in the Keystore</td><td>Mail private keys around</td></tr>
+        <tr><td>STARTTLS Mandatory or SMTPS</td><td>STARTTLS Optional or Off with real passwords</td></tr>
+        <tr><td>Externalize host, folder, credential and recipients</td><td>Hard-code partner hosts and mailbox names</td></tr>
+        <tr><td>One shared alert iFlow via ProcessDirect</td><td>Copy a Mail receiver into every iFlow</td></tr>
+        <tr><td>Agree naming conventions and case in the spec</td><td>Guess patterns and "fix later"</td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn"><span class="c-title">War story: the Monday duplicates</span>A distributor received every Monday's order file twice. Cause: the weekend file was large, processing took 20 minutes because of a slow S/4 call, and the Lock Timeout was the default of a few minutes on a two-node runtime. The second node picked the same file. Raising the lock timeout and making the S/4 posting idempotent by file name fixed it. Lesson: lock timeout follows the worst-case processing time, not the average.</div>
+    <div class="callout warn"><span class="c-title">War story: the silent folder</span>After a partner migrated their SFTP server, no files arrived for two days and nobody noticed: the new server had a new host key, so polling failed before any message existed, and the alert service only fired from exception subprocesses. Lesson: monitor polling errors separately (status checks via the monitoring APIs or an external "files older than N hours" check), and ask partners to send new host keys before a migration.</div>
+    <div class="callout warn"><span class="c-title">War story: 3,000 alert mails</span>A malformed file with a missing column failed every minute for a whole weekend. The alert mailbox got 3,000 mails and support added a rule to delete them. Lesson: data errors must move the file to an error folder and alert once; de-duplicate alerts in the common service.</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What is the difference between SFTP and FTPS, and which CPI adapter handles each?</summary><div class="answer"><p>SFTP is file transfer over SSH (one connection, SSH keys, host keys, usually port 22) and uses the SFTP adapter. FTPS is classic FTP secured with TLS (certificates, control and data channels) and is handled by the FTP adapter with TLS options.</p></div></details>
+    <details class="qa"><summary>Q2. What is known_hosts used for in CPI?</summary><div class="answer"><p>It contains the trusted host keys of SSH servers. The SFTP adapter compares the server's key with this file and refuses to connect if it does not match, protecting against man-in-the-middle attacks. It is uploaded once per tenant under Security Material as Known Hosts (SSH).</p></div></details>
+    <details class="qa"><summary>Q3. Which header carries the file name, and how does the SFTP receiver use it?</summary><div class="answer"><p><code>CamelFileName</code>. The SFTP sender sets it; the SFTP receiver uses it when its File Name field is empty.</p></div></details>
+    <details class="qa"><summary>Q4. Name the Protection options of the Mail receiver and when to use each.</summary><div class="answer"><p>Off (only for local test servers), STARTTLS Optional (avoid: may fall back to plain text), STARTTLS Mandatory (port 587, the usual choice), SMTPS (implicit TLS, port 465).</p></div></details>
+    <details class="qa"><summary>Q5. What is the difference between ZIP and GZIP?</summary><div class="answer"><p>ZIP is an archive that can hold several named files, each compressed. GZIP compresses one stream of bytes without file names or folders; for several files it is combined with TAR (<code>.tar.gz</code>).</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. The partner allows read-only access to their folder. How do you avoid processing files twice?</summary><div class="answer"><p>Post-Processing "Keep File and Mark as Processed in Idempotent Repository" with the Database repository and a persist duration longer than the partner keeps files. Ask for unique file names, because the repository recognises files by name.</p></div></details>
+    <details class="qa"><summary>Q7. A partner needs the file name <code>ABC_ORDERS_YYYYMMDD_HHMMSS.csv</code>. How do you configure it?</summary><div class="answer"><p>SFTP receiver File Name <code>ABC_ORDERS_${date:now:yyyyMMdd_HHmmss}.csv</code>, Append Timestamp unchecked, Handling for Existing Files Fail. If several files can be written in the same second, add a counter or the MPL ID, or use a number range.</p></div></details>
+    <details class="qa"><summary>Q8. Twenty iFlows must send error mails. How do you design it?</summary><div class="answer"><p>One iFlow with a ProcessDirect sender (<code>/abc/common/alert</code>) and a Mail receiver, deployed once. Each iFlow's exception subprocess sets headers (interface, object, error text, MPL ID) and calls it with Send plus a ProcessDirect receiver. Headers travel, properties do not. Recipients are externalized in one place.</p></div></details>
+    <details class="qa"><summary>Q9. The warehouse wants a <code>.tar.gz</code> with several files. What do you do?</summary><div class="answer"><p>First ask whether ZIP is acceptable, because CPI offers ZIP and GZIP compression steps and a Tar Splitter, but no standard TAR-building step as far as current documentation shows. If TAR is mandatory, build it in Groovy (or with a reviewed library added to the iFlow) and then GZIP it with the GZIP Compression step.</p></div></details>
+    <details class="qa"><summary>Q10. How would you practise an on-premise SFTP integration without a partner?</summary><div class="answer"><p>Run SFTPGo (or OpenSSH) locally, expose it through Cloud Connector with a TCP mapping (virtual host and port), set Proxy Type On-Premise and the Location ID in the adapter, upload the host key in known_hosts, and test with the SSH connectivity test.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. Files are on the server but no messages appear. What do you check?</summary><div class="answer"><p>Whether the poll fails before a message exists (Manage Integration Content status, SSH connectivity test for host key and authentication), the directory (chroot), the File Name pattern and case, the scheduler, the idempotent repository, the read lock strategy (Done File missing), and whether another iFlow polls the same folder.</p></div></details>
+    <details class="qa"><summary>Q12. Mails via Gmail fail with an authentication error. Causes?</summary><div class="answer"><p>Normal password instead of an app password, 2-step verification not enabled, app passwords disabled by a Workspace admin, wrong user (must be the full address), or Protection/port mismatch.</p></div></details>
+    <details class="qa"><summary>Q13. The ZIP attachment arrives corrupted. Why?</summary><div class="answer"><p>Typically a step after ZIP treats the body as text (Content Modifier body with <code>${in.body}</code>, a script using <code>getBody(String)</code>), which changes bytes. Or the attachment is Base64-encoded twice. Keep ZIP as the last body change.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. Mail or SFTP for sending invoices to a partner?</summary><div class="answer"><p>SFTP (or an API): it is machine-readable, auditable on both sides, supports large files and exactly-once handling with move and idempotency. Mail has no delivery guarantee, size limits, spam filtering and manual handling. Mail is good for human notifications and reports.</p></div></details>
+    <details class="qa"><summary>Q15. How do you make a file interface restart-safe and duplicate-safe end to end?</summary><div class="answer"><p>Unique file names, read lock strategy that matches how the partner writes, lock timeout above worst-case processing, post-processing Move (or Database idempotent repository), receiver-side idempotency (Idempotent Process Call or business key check), temporary files when writing, poison-file handling to an error folder, and alerting that also covers polling errors.</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw an interface: a bank drops a GZIP-compressed statement file daily; CPI must decompress, post to S/4, archive, and mail a summary to finance. Explain every adapter setting.</summary><div class="answer">
+      <ol>
+        <li>SFTP sender: bank host via Internet or Cloud Connector, public key from Keystore, host key in known_hosts, File Name <code>STMT_*.gz</code>, Read Lock Done File or Content Change, Move to <code>/archive/${date:now:yyyyMMdd}</code>, Lock Timeout 30, schedule hourly in the bank's delivery window.</li>
+        <li>GZIP Decompression, then conversion/mapping to the S/4 format, Request Reply to S/4 (OData or IDoc).</li>
+        <li>Content Modifier builds a summary (count, totals) into properties; Mail receiver via company relay, STARTTLS Mandatory, To <code>{{FINANCE_MAIL}}</code>.</li>
+        <li>Exception subprocess: data error → write the original to <code>/error</code> with an SFTP receiver and alert once; technical error → Error End so the file is retried.</li>
+        <li>Security: separate credential per bank and environment; the statement is often PGP encrypted, so add a PGP Decryptor first (<a href="30-security-essentials.html">Topic 30</a>).</li>
+      </ol>
+    </div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">H-A-P-P-Y files</div>
+      <p><strong>Memory trick:</strong> a happy file interface needs <strong>H</strong>ost key (known_hosts), <strong>A</strong>uthentication (password or key alias), <strong>P</strong>attern (directory and file name), <strong>P</strong>ost-processing (move, delete, mark) and <strong>Y</strong>esterday-proof uniqueness (dated names, idempotency, lock timeout).</p>
+      <p><strong>One-line trick:</strong> "Mail: Port matches Protection; From matches Login."</p>
+      <p><strong>Real-life analogy:</strong> SFTP is a locked letterbox you check on a schedule; the host key is the house number you verify before opening it; the archive folder is the "done" tray; ZIP is the padded envelope.</p>
+      <div class="flow-line"><span>Schedule</span><i>→</i><span>Host key</span><i>→</i><span>Login</span><i>→</i><span>List and filter</span><i>→</i><span>Lock and read</span><i>→</i><span>Process</span><i>→</i><span>Post-process</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Item</th><th>Remember</th></tr></thead>
+      <tbody>
+        <tr><td>Ports</td><td>SFTP 22, SMTP 587 STARTTLS, 465 SMTPS, IMAPS 993, POP3S 995</td></tr>
+        <tr><td>known_hosts</td><td>One per tenant, upload replaces, host name must equal Address host</td></tr>
+        <tr><td>Post-processing</td><td>Delete, Move, Keep and Mark (Database), Keep and Process Again (test only)</td></tr>
+        <tr><td>Existing files</td><td>Append, Fail, Ignore, Override</td></tr>
+        <tr><td>File name header</td><td><code>CamelFileName</code></td></tr>
+        <tr><td>Date in names</td><td><code>${date:now:yyyyMMdd}</code></td></tr>
+        <tr><td>Compression</td><td>Encoder ZIP/GZIP, Decoder ZIP/GZIP, Zip and Tar splitters</td></tr>
+        <tr><td>Reuse</td><td>ProcessDirect <code>/abc/common/alert</code>, headers travel</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>Mail, SFTP &amp; Compression: 3-minute revision</span><span>Topic 29</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>SFTP sender polls files, receiver writes files; Mail receiver sends via SMTP, sender reads via IMAP/POP3; Encoder/Decoder compress; ProcessDirect reuses shared logic.</td></tr>
+          <tr><td>Why it exists</td><td>Partners, banks and legacy systems exchange files and mails; humans need notifications.</td></tr>
+          <tr><td>Key settings</td><td>Directory, File Name, Address, Proxy Type, Location ID, Authentication, Read Lock, Lock Timeout, Max. Messages per Poll, Post-Processing; Protection, Authentication, From/To/Subject, Body MIME-Type, Attachments.</td></tr>
+          <tr><td>Expressions to remember</td><td><code>${header.CamelFileName}</code>, <code>${date:now:yyyyMMdd}</code>, <code>${property.SAP_MessageProcessingLogID}</code>, <code>${exception.message}</code>.</td></tr>
+          <tr><td>Typical errors</td><td>Host key rejected, auth fail, no pickup due to pattern, duplicates due to lock timeout, SMTP auth/port mismatch, PKIX trust error, corrupted ZIP.</td></tr>
+          <tr><td>Performance tip</td><td>Limit Max. Messages per Poll for big files; compress early; split archives with streaming.</td></tr>
+          <tr><td>Security tip</td><td>Public key from Keystore, verified known_hosts, STARTTLS Mandatory, no test servers on the internet.</td></tr>
+          <tr><td>Interview one-liner</td><td>"Host key, auth, pattern, post-processing, uniqueness: then file interfaces never surprise you."</td></tr>
+          <tr><td>Memory trick</td><td>H-A-P-P-Y files; Port matches Protection, From matches Login.</td></tr>
+          <tr><td>Senior tip</td><td>Separate data errors (move to error folder, alert once) from technical errors (fail and retry), and monitor polling errors that never create an MPL.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. Where do you upload the SSH host key of a partner?</summary><div class="answer"><p>Monitor → Integrations and APIs → Security Material → Upload → Known Hosts (SSH). Download the existing file first and merge, because the upload replaces it.</p></div></details>
+    <details class="qa"><summary>2. Which Post-Processing option should you avoid in production and why?</summary><div class="answer"><p>Keep File and Process Again, because the same file is processed in every poll.</p></div></details>
+    <details class="qa"><summary>3. Which port and Protection do you use for Gmail SMTP?</summary><div class="answer"><p><code>smtp.gmail.com:587</code> with STARTTLS Mandatory, or port 465 with SMTPS; authentication with an app password.</p></div></details>
+    <details class="qa"><summary>4. How do you mail the processed payload as a ZIP attachment?</summary><div class="answer"><p>ZIP Compression step before the Mail receiver, then an attachment in the Mail receiver with Source Body, a name such as <code>${property.ZipName}</code> and MIME type application/zip.</p></div></details>
+    <details class="qa"><summary>5. Why must Lock Timeout be larger than the processing time?</summary><div class="answer"><p>After it expires another worker node may lock and process the same file, creating duplicates.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Daily dispatch file</span>
+      <p><strong>Goal:</strong> Build <code>ABC_SFTP_to_SFTP_DispatchArchive</code> that picks up dispatch files from the warehouse, writes a GZIP-compressed dated copy into an ABC archive folder, and mails a short notice.</p>
+      <p><strong>Input file:</strong></p>
+      <div class="code"><div class="code-head"><span>CSV · /inbound/dispatch/dispatch_20261202.csv</span></div><pre><code>OrderID,Material,Qty,Truck,DispatchTime
+4500000104,FG100,3,MH12AB1234,2026-12-02T08:15:00
+4500000105,RAW001,20,MH12AB1234,2026-12-02T08:15:00
+4500000106,PACK01,250,MH14CD5678,2026-12-02T10:40:00</code></pre></div>
+      <p><strong>Requirements:</strong></p>
+      <ul>
+        <li>SFTP sender on <code>sftp.abc-warehouse.example.com</code>, folder <code>/inbound/dispatch</code>, pattern <code>dispatch_*.csv</code>, public key authentication with Keystore alias <code>abc_sftp_key</code>.</li>
+        <li>Post-processing: Keep File and Mark as Processed in Idempotent Repository (Database, 30 days).</li>
+        <li>GZIP Compression, then SFTP receiver to <code>/abc-archive/dispatch/${date:now:yyyy}</code>, file name <code>${header.CamelFileName}.gz</code>, Create Directories, Use Temporary File, Handling for Existing Files Fail.</li>
+        <li>Multicast (<a href="13-multicast-join-gather.html">Topic 13</a>) or a second branch sends a plain-text mail "Dispatch file archived" to Mailpit.</li>
+        <li>Errors call <code>/abc/common/alert</code>.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> the archive contains <code>2026/dispatch_20261202.csv.gz</code>; <code>gunzip -c</code> returns the original content; the source file stays in <code>/inbound/dispatch</code> and is not processed again on the next poll; one notice mail per file; deleting the archive folder's write permission produces an alert mail.</p>
+      <p><strong>Stretch goal:</strong> add a Data Store-based de-duplication in <code>ABC_Common_Alert_Mail</code> so that the same interface alerts at most once every 15 minutes.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Keystore → create RSA key pair <code>abc_sftp_key</code> → Download Public OpenSSH Key → add to SFTPGo user <code>abcwh</code> → Public keys.</li>
+          <li>SSH connectivity test with Public Key, user <code>abcwh</code>, alias <code>abc_sftp_key</code>.</li>
+          <li>iFlow: SFTP sender as required; Multicast with branch 1: GZIP Compression → SFTP receiver; branch 2: Content Modifier body text → Mail receiver to <code>mailpit-virtual:25</code>.</li>
+          <li>Because the receiver uses <code>${header.CamelFileName}</code> in File Name, ensure no step removes the header; the GZIP step does not.</li>
+          <li>Exception subprocess: alert headers → Send via ProcessDirect → Error End.</li>
+          <li>Verify: <code>sftp -P 2022 abcwh@localhost</code>, <code>get abc-archive/dispatch/2026/dispatch_20261202.csv.gz</code>, <code>gunzip -c dispatch_20261202.csv.gz</code>.</li>
+          <li>Stretch: in the alert iFlow, Get from Data Store <code>ABC_ALERT_THROTTLE</code> with entry ID = interface name; Router: if found, End without mail; else Write with expiry 15 minutes (<a href="24-data-stores-variables.html">Topic 24</a>) and send.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

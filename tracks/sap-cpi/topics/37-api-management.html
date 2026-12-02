@@ -1,0 +1,1204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API Management · SAP CPI Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="sap-cpi" data-topic="37-api-management.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <!-- ============ HERO ============ -->
+  <header class="topic-hero">
+    <div class="hero-kicker">Topic 37 · Phase 3 · Mastery &amp; Architecture</div>
+    <h1>API Management</h1>
+    <p>Put a managed, secured and metered API layer in front of your iFlows and S/4HANA services: API providers, API proxies, policies such as Verify API Key, Spike Arrest, Quota and Assign Message, products, applications and the Developer Hub, then protect the Topic 7 iFlow behind a proxy and test it with curl and Bruno.</p>
+    <div class="hero-chips"><span>API Provider</span><span>API Proxy</span><span>Policies</span><span>Verify API Key</span><span>Spike Arrest</span><span>Quota</span><span>Assign Message</span><span>Key Value Map</span><span>Product</span><span>Developer Hub</span></div>
+  </header>
+
+  <!-- ============ CHAPTER 1 ============ -->
+  <section class="chapter" id="ch1">
+    <h2><span class="ch-num">Chapter 1</span>Concept &amp; Mental Model</h2>
+    <p>Until now every consumer called your iFlows directly: the partner got a service key, fetched an OAuth token from the BTP token service and posted to <code>https://&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com/http/abc/order/ack</code> (<a href="07-first-iflow.html">Topic 7</a>). That works for one partner. It does not work well for fifty partners, three mobile apps and an external marketplace, because you cannot easily tell who called how often, cannot throttle one noisy caller, cannot change the back end without breaking everyone, and you hand out technical credentials of your integration tenant to the outside world.</p>
+    <p><strong>API Management</strong> is the capability of SAP Integration Suite that solves this. It places an <strong>API proxy</strong> between consumers and your back ends (iFlows, S/4HANA OData services, any REST or SOAP service). The proxy has its own public URL, its own security (API keys, OAuth), its own traffic rules (spike arrest, quota), and it can rewrite requests and responses on the way through using <strong>policies</strong>. Consumers discover APIs in a portal (the <strong>Developer Hub</strong>), subscribe to <strong>products</strong> and receive their own key. You see every call in <strong>analytics</strong>.</p>
+
+    <h3>Why this matters</h3>
+    <div class="card-grid">
+      <div class="card"><h4>Decoupling</h4><p>The partner calls <code>/abc/orderack/v1</code>. Whether that goes to an iFlow, a new iFlow version or straight to S/4HANA is your decision, and you can change it without telling the partner.</p></div>
+      <div class="card"><h4>Security at the edge</h4><p>Partners get an API key from the Developer Hub. Your CPI OAuth client secret never leaves the API layer: the proxy fetches the CPI token itself.</p></div>
+      <div class="card"><h4>Traffic control</h4><p>Spike Arrest smooths bursts, Quota enforces a contract (for example 10,000 calls a day for a Gold partner). The iFlow is protected from overload.</p></div>
+      <div class="card"><h4>Visibility and monetisation</h4><p>Analytics show calls per app, errors and latency. Products and rate plans let you package APIs for different consumer groups.</p></div>
+    </div>
+
+    <div class="callout info"><span class="c-title">In simple words</span>Think of ABC Manufacturing's factory gate. The <strong>API proxy</strong> is the security cabin at the gate. Visitors (consumers) never walk straight into the plant (the iFlow or S/4HANA). They show a visitor pass (the <strong>API key</strong>) that the front office (<strong>Developer Hub</strong>) issued when they registered for a visit package (<strong>product</strong>). The guard follows written rules (<strong>policies</strong>): check the pass, let only so many people through per minute (<strong>Spike Arrest</strong>), count visits per day against the contract (<strong>Quota</strong>), and attach an internal escort badge (<strong>Assign Message</strong> injecting the CPI token) before waving the visitor in. The logbook at the cabin is <strong>analytics</strong>.</div>
+
+    <h3>Where API Management sits</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  P["Partner app with API key"] -->|"HTTPS call to proxy URL"| GW["API Management runtime: API proxy"]
+  M["Mobile app with OAuth token"] --> GW
+  subgraph APIM["Integration Suite: API Management"]
+    GW --> POL["Policies: key check, spike arrest, quota, assign message"]
+    DP["Design APIs: API portal"]
+    DH["Developer Hub"]
+    AN["Analytics"]
+  end
+  POL -->|"Bearer CPI token"| CPI["Cloud Integration iFlow ABC_Partner_to_CPI_OrderAck"]
+  POL -->|"Cloud Connector"| S4["S/4HANA S4D OData"]
+  POL -->|"APIKey header"| SB["SAP API sandbox"]
+  DH -.->|"issues keys"| P
+</pre>
+      <div class="diagram-caption">Figure: Consumers only see the proxy URL. Policies run in the API runtime, then the call is forwarded to Cloud Integration, an on-premise S/4HANA through Cloud Connector, or the SAP sandbox.</div>
+    </div>
+
+    <h3>The three parts of the capability</h3>
+    <table>
+      <thead><tr><th>Part</th><th>Who uses it</th><th>What you do there</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td><strong>API portal / Design APIs</strong></td><td>API developers, administrators</td><td>Create API providers, API proxies, policies, key value maps, certificates, products; deploy; debug; view analytics</td><td>In the Integration Suite launchpad the areas are split into Design, Configure, Monitor and Engage for APIs (labels may differ by release; check SAP Help). Older tenants open a separate "API Portal" application.</td></tr>
+        <tr><td><strong>Developer Hub</strong> (formerly API business hub enterprise, earlier "developer portal")</td><td>Application developers inside or outside the company</td><td>Browse published products, read API documentation, try APIs, create applications, receive API key and secret</td><td>Products must be published from the API portal to appear here. The rename happened in recent releases, so you will meet all three names.</td></tr>
+        <tr><td><strong>API runtime (gateway)</strong></td><td>Nobody logs in; it serves traffic</td><td>Executes deployed proxies and their policies, enforces quotas, collects analytics</td><td>Proxy URLs use the runtime host plus the proxy base path. The exact host is shown on the proxy's overview after deployment.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Terminology you will meet in this topic</h3>
+    <table>
+      <thead><tr><th>Term</th><th>Simple meaning</th></tr></thead>
+      <tbody>
+        <tr><td>API provider</td><td>A reusable connection definition to a back-end system: host, port, path prefix, connectivity type (Internet, On Premise, Cloud Integration, Open Connectors). Several proxies can point to one provider.</td></tr>
+        <tr><td>API proxy (API)</td><td>The managed facade consumers call. It has a proxy endpoint (what consumers see) and a target endpoint (where it forwards).</td></tr>
+        <tr><td>Proxy endpoint</td><td>The consumer-facing side: base path, virtual host, resources, and the request and response flows that run there.</td></tr>
+        <tr><td>Target endpoint</td><td>The back-end side: the URL or provider the proxy calls, plus flows that run just before and after that call.</td></tr>
+        <tr><td>Base path</td><td>The first part of the proxy URL path, for example <code>/abc/orderack/v1</code>. Must be unique per virtual host.</td></tr>
+        <tr><td>Virtual host (host alias)</td><td>The host name under which the proxy is reachable. Every tenant has a default; custom domains are possible.</td></tr>
+        <tr><td>Resource</td><td>An operation path inside the proxy, for example <code>POST /orders</code>. Resources can carry their own conditional flows and documentation.</td></tr>
+        <tr><td>Policy</td><td>A small, configurable XML step (Verify API Key, Quota, Assign Message) attached to a flow. Policies are the "integration steps" of API Management.</td></tr>
+        <tr><td>Flow</td><td>An ordered list of policy steps: PreFlow (always first), conditional flows (only when a condition matches), PostFlow (always last). Each flow has a request part and a response part.</td></tr>
+        <tr><td>Flow variable</td><td>A named value available while a call is processed, for example <code>request.header.APIKey</code>, <code>proxy.pathsuffix</code>, <code>response.status.code</code>.</td></tr>
+        <tr><td>Key value map (KVM)</td><td>A small encrypted or plain key/value store in API Management, used for credentials and configuration that policies read at runtime.</td></tr>
+        <tr><td>Product</td><td>A bundle of one or more API proxies offered to consumers with a quota and scopes. Consumers subscribe to products, not to single proxies.</td></tr>
+        <tr><td>Application</td><td>A consumer's registration in the Developer Hub. Subscribing an application to a product generates an <strong>API key</strong> (also called application key or consumer key) and a <strong>secret</strong>.</td></tr>
+        <tr><td>API key</td><td>A long random string the consumer sends (here in header <code>APIKey</code>) to identify the application. It identifies; on its own it is not strong authentication.</td></tr>
+        <tr><td>Spike Arrest</td><td>Smooths bursts: allows a rate such as 30 per minute, spread evenly, and rejects the excess.</td></tr>
+        <tr><td>Quota</td><td>Counts calls over a longer interval (hour, day, month) per application or other identifier and blocks above the limit.</td></tr>
+        <tr><td>Service Callout</td><td>A policy that makes an extra HTTP call from inside the proxy flow, for example to fetch an OAuth token.</td></tr>
+        <tr><td>Fault rule</td><td>Error handling for a proxy: when a policy raises a fault, matching fault rules run policies (for example Raise Fault or Assign Message) to shape the error response.</td></tr>
+        <tr><td>Revision / version</td><td>A revision is a saved state of the same proxy you can roll back to; a version is a new API (usually a new base path such as <code>/v2</code>) for breaking changes.</td></tr>
+        <tr><td>Policy template</td><td>A saved, reusable set of policies that you can apply to other proxies.</td></tr>
+        <tr><td>Debug</td><td>A tool in the proxy editor that records live calls and shows each policy, variable and timing.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ABC Manufacturing example</h3>
+    <p>The warehouse partner tested <code>ABC_Partner_to_CPI_OrderAck</code> with a CPI service key in Topic 7. Before go-live, the security team rejects that: the partner must not hold CPI credentials, calls must be limited to 30 per minute and 5,000 per day, and a second partner (a logistics provider) will join next quarter. The integration team publishes the iFlow as the API <code>ABC_OrderAck_API</code> at base path <code>/abc/orderack/v1</code>, bundled in product <code>ABC_Partner_Orders</code>. Each partner registers an application in the Developer Hub and gets its own key. The proxy fetches a CPI token with credentials stored in an encrypted key value map, so CPI secrets stay inside ABC.</p>
+    <div class="data-grid">
+      <div class="data-card"><div class="k">API provider</div><div class="v">ABC_CPI_DEV</div></div>
+      <div class="data-card"><div class="k">API proxy</div><div class="v">ABC_OrderAck_API</div></div>
+      <div class="data-card"><div class="k">Base path</div><div class="v">/abc/orderack/v1</div></div>
+      <div class="data-card"><div class="k">Key value map</div><div class="v">ABC_CPI_Credentials</div></div>
+      <div class="data-card"><div class="k">Product</div><div class="v">ABC_Partner_Orders</div></div>
+      <div class="data-card"><div class="k">Application</div><div class="v">ABC_Warehouse_App</div></div>
+      <div class="data-card"><div class="k">Back end</div><div class="v">/http/abc/order/ack</div></div>
+      <div class="data-card"><div class="k">Subaccount</div><div class="v">abc-dev (cf-eu10)</div></div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 2 ============ -->
+  <section class="chapter" id="ch2">
+    <h2><span class="ch-num">Chapter 2</span>Prerequisites, Software &amp; Setup</h2>
+    <p>You need an Integration Suite tenant with the API Management capability activated, a deployed Topic 7 iFlow, a service key for it, and an HTTP client. API Management itself is an SAP cloud service with no open-source substitute, but the gateway concepts can be practised locally with open-source gateways (see Chapter 5, Variation 6).</p>
+
+    <h3>1. Software &amp; accounts you need</h3>
+    <table>
+      <thead><tr><th>Tool / account</th><th>Why you need it here</th><th>Where to get it</th><th>Cost / license</th><th>Open-source alternative</th><th>Setup notes</th></tr></thead>
+      <tbody>
+        <tr><td>SAP BTP trial account</td><td>Hosts Integration Suite with the API Management capability</td><td><a href="https://www.sap.com/products/technology-platform/trial.html" target="_blank" rel="noopener">sap.com BTP trial</a></td><td>Free trial (SAP service)</td><td>None: SAP service</td><td>Activate the API Management capability in Integration Suite (Topic 5). Trial tenants have limits on proxies and traffic; check SAP Help.</td></tr>
+        <tr><td>SAP BTP free tier / enterprise</td><td>Productive-style API Management with your own Developer Hub</td><td><a href="https://www.sap.com/products/technology-platform/pricing.html" target="_blank" rel="noopener">BTP pricing</a></td><td>Free tier / paid</td><td>None: SAP service</td><td>Plans and quotas differ; check entitlements for Integration Suite</td></tr>
+        <tr><td>Integration Suite, API Management capability</td><td>Design and run API proxies</td><td><span class="path">Integration Suite → Manage Capabilities → Add Capabilities</span></td><td>SAP service</td><td>Concept practice: <a href="https://github.com/Kong/kong" target="_blank" rel="noopener">Kong Gateway OSS</a>, <a href="https://apisix.apache.org" target="_blank" rel="noopener">Apache APISIX</a>, <a href="https://github.com/TykTechnologies/tyk" target="_blank" rel="noopener">Tyk OSS</a></td><td>Activation takes several minutes; option to enable the Developer Hub during activation (label may differ by release)</td></tr>
+        <tr><td>Cloud Integration tenant with Topic 7 iFlow</td><td>The back end you will protect</td><td><a href="07-first-iflow.html">Topic 7</a></td><td>SAP service</td><td><a href="https://wiremock.org" target="_blank" rel="noopener">WireMock</a> as a stand-in back end for local gateway practice</td><td><code>ABC_Partner_to_CPI_OrderAck</code> deployed, endpoint <code>/http/abc/order/ack</code></td></tr>
+        <tr><td>Process Integration Runtime service key (plan integration-flow)</td><td>Credentials the proxy uses to get a CPI token</td><td>BTP cockpit, Topic 7 Chapter 4</td><td>SAP service</td><td>None</td><td>Need <code>clientid</code>, <code>clientsecret</code>, <code>tokenurl</code></td></tr>
+        <tr><td>SAP Business Accelerator Hub account</td><td>Sandbox key for the S/4HANA proxy variation</td><td><a href="https://api.sap.com" target="_blank" rel="noopener">api.sap.com</a></td><td>Free with SAP account</td><td><a href="https://wiremock.org" target="_blank" rel="noopener">WireMock</a> to mock the API</td><td>Log on, open any API, <strong>Show API Key</strong> (label may differ)</td></tr>
+        <tr><td>Bruno</td><td>Open-source API client used for the lab</td><td><a href="https://www.usebruno.com" target="_blank" rel="noopener">usebruno.com</a></td><td>Open source (core)</td><td>Itself open source; also <a href="https://hoppscotch.io" target="_blank" rel="noopener">Hoppscotch</a></td><td>Store the API key as a secret environment variable</td></tr>
+        <tr><td>Postman</td><td>Alternative graphical client</td><td><a href="https://www.postman.com/downloads/" target="_blank" rel="noopener">postman.com/downloads</a></td><td>Freemium</td><td>Bruno, Hoppscotch</td><td>Optional</td></tr>
+        <tr><td>curl</td><td>Every call on this page has a curl line</td><td><a href="https://curl.se" target="_blank" rel="noopener">curl.se</a></td><td>Open source</td><td>Itself open source</td><td>Windows: <code>curl.exe</code></td></tr>
+        <tr><td>Docker or Podman</td><td>Run Kong, APISIX or WireMock locally (Variation 6)</td><td><a href="https://docs.docker.com/get-docker/" target="_blank" rel="noopener">Docker</a></td><td>Docker Desktop: free for personal use, paid for larger companies</td><td><a href="https://podman.io" target="_blank" rel="noopener">Podman</a> (open source)</td><td>Optional</td></tr>
+        <tr><td>Code editor</td><td>Edit policy XML, JavaScript and payloads</td><td><a href="https://code.visualstudio.com" target="_blank" rel="noopener">Visual Studio Code</a></td><td>Free (Microsoft build)</td><td><a href="https://vscodium.com" target="_blank" rel="noopener">VSCodium</a></td><td>XML extension helps to validate policy XML before pasting</td></tr>
+        <tr><td>SAP Help Portal: API Management</td><td>Reference for every policy and setting</td><td><a href="https://help.sap.com/docs/sap-api-management" target="_blank" rel="noopener">help.sap.com/docs/sap-api-management</a></td><td>Free</td><td>None needed</td><td>Search "policy types" for the full policy list</td></tr>
+      </tbody>
+    </table>
+
+    <h3>2. Roles and tenant capabilities</h3>
+    <table>
+      <thead><tr><th>Role collection (typical name)</th><th>What it allows</th><th>Who gets it</th></tr></thead>
+      <tbody>
+        <tr><td><code>APIPortal.Administrator</code></td><td>Full API portal access: providers, proxies, products, KVMs, certificates</td><td>API administrator, you in the lab</td></tr>
+        <tr><td><code>APIPortal.Service.CatalogIntegration</code> or similar</td><td>Technical access used for catalog/discovery scenarios</td><td>Technical users only (check SAP Help)</td></tr>
+        <tr><td><code>AuthGroup.API.Admin</code></td><td>Manage the Developer Hub: approve developers, manage applications</td><td>Developer Hub administrator</td></tr>
+        <tr><td><code>AuthGroup.API.ApplicationDeveloper</code></td><td>Create applications and subscribe to products in the Developer Hub</td><td>Internal application developers, you for the lab</td></tr>
+        <tr><td><code>AuthGroup.Content.Admin</code></td><td>Manage Developer Hub content (categories, pages)</td><td>Portal content owner</td></tr>
+        <tr><td><code>AuthGroup.SelfService.Admin</code></td><td>Self-service administration such as Developer Hub settings</td><td>Administrator</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Role names change</span>The role collections above are the ones commonly created when API Management is activated in Integration Suite. Exact names and which ones are generated depend on the release and on whether the Developer Hub was enabled. After activation, open <span class="path">BTP cockpit → Security → Role Collections</span>, filter for <code>API</code> and <code>AuthGroup</code>, and assign what you see (label may differ by release; check SAP Help).</div>
+
+    <h3>3. Activate the capability (once per tenant)</h3>
+    <ol class="steps">
+      <li><strong>Open Integration Suite</strong> <span class="path">BTP cockpit → abc-dev → Instances and Subscriptions → Integration Suite → Go to Application</span>.</li>
+      <li><strong>Add the capability</strong> <span class="path">Settings (or home page) → Manage Capabilities → Add Capabilities</span>. Select <strong>Design, Develop, and Manage APIs</strong> (label may differ by release). Click <strong>Next</strong>.</li>
+      <li><strong>Choose the Developer Hub option</strong> If offered, enable the Developer Hub (API business hub enterprise). Click <strong>Activate</strong>.</li>
+      <li><strong>Wait for provisioning</strong> Status shows in progress, then active. This can take 10 to 30 minutes.</li>
+      <li><strong>Assign roles</strong> Assign the role collections listed above to your user, log out, log in again. New menu entries for APIs appear under Design, Configure, Monitor and Engage.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>In the Integration Suite left navigation, <strong>Design → APIs</strong> (API proxies), <strong>Configure → APIs</strong> (API Providers, Key Value Maps, Certificate Stores), <strong>Engage</strong> (products and Developer Hub link) and <strong>Monitor → APIs</strong> (analytics). Names vary slightly between releases.</div>
+
+    <h3>4. Knowledge prerequisites</h3>
+    <ul>
+      <li><a href="07-first-iflow.html">Topic 7</a>: the iFlow you will protect, service keys and OAuth client credentials.</li>
+      <li><a href="30-security-essentials.html">Topic 30</a>: inbound authentication, OAuth, secrets handling.</li>
+      <li><a href="10-converters.html">Topic 10</a>: XML and JSON conversion, useful for JSON to XML policies.</li>
+      <li><a href="15-request-reply-enrichers.html">Topic 15</a>: OData basics used in the S/4HANA proxy variation.</li>
+      <li><a href="08-monitoring-debugging.html">Topic 8</a>: monitoring the CPI side of each call.</li>
+    </ul>
+
+    <h3>5. Sample files you will use</h3>
+    <div class="code"><div class="code-head"><span>XML · order-4500000101.xml (request to the proxy)</span></div><pre><code>&lt;Orders&gt;
+  &lt;Order&gt;
+    &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+    &lt;Customer&gt;500000&lt;/Customer&gt;
+    &lt;Country&gt;IN&lt;/Country&gt;
+    &lt;Item&gt;&lt;Material&gt;FG100&lt;/Material&gt;&lt;Quantity&gt;2&lt;/Quantity&gt;&lt;Price&gt;15000&lt;/Price&gt;&lt;/Item&gt;
+  &lt;/Order&gt;
+&lt;/Orders&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · order-4500000102.json (for the JSON to XML variation)</span></div><pre><code>{
+  "Orders": {
+    "Order": {
+      "OrderID": "4500000102",
+      "Customer": "500000",
+      "Country": "NZ",
+      "Item": { "Material": "PACK01", "Quantity": "50", "Price": "120" }
+    }
+  }
+}</code></pre></div>
+
+    <h3>6. Checklist</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Status</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>API Management capability active</td><td><span class="badge mandatory">Mandatory</span></td><td>Design → APIs is visible</td></tr>
+        <tr><td>Role collections assigned</td><td><span class="badge mandatory">Mandatory</span></td><td>You can open Configure → APIs → API Providers</td></tr>
+        <tr><td><code>ABC_Partner_to_CPI_OrderAck</code> deployed and callable with curl</td><td><span class="badge mandatory">Mandatory</span></td><td>Topic 7 curl returns the acknowledgement XML</td></tr>
+        <tr><td>Service key values at hand (clientid, clientsecret, tokenurl)</td><td><span class="badge mandatory">Mandatory</span></td><td>Stored locally, not in Git</td></tr>
+        <tr><td>Developer Hub enabled</td><td><span class="badge optional">Optional</span></td><td>Engage → Developer Hub opens</td></tr>
+        <tr><td>Business Accelerator Hub API key</td><td><span class="badge optional">Optional</span></td><td>Only for Variation 1</td></tr>
+        <tr><td>Docker or Podman</td><td><span class="badge optional">Optional</span></td><td>Only for the open-source gateway variation</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 3 ============ -->
+  <section class="chapter" id="ch3">
+    <h2><span class="ch-num">Chapter 3</span>How It Works: Every Setting Explained</h2>
+    <p>SAP API Management's runtime is built on the same proxy-and-policy model as Apigee Edge, which is why policy names and XML look alike. A call passes through a fixed pipeline. Knowing the order is the key to every design decision: a policy placed in the wrong flow either never runs or runs too late.</p>
+
+    <h3>3.1 The request and response pipeline</h3>
+    <ol>
+      <li><strong>Routing to a proxy.</strong> The runtime matches the virtual host and the base path (<code>/abc/orderack/v1</code>) to a deployed proxy. No match means HTTP 404 from the gateway; your proxy never runs.</li>
+      <li><strong>Proxy endpoint, request side.</strong> PreFlow runs first (put security and traffic policies here). Then the first conditional flow whose condition matches (for example <code>proxy.pathsuffix MatchesPath "/orders" and request.verb = "POST"</code>). Then PostFlow.</li>
+      <li><strong>Route rule.</strong> Decides which target endpoint is used (usually one, called <code>default</code>). A route rule without a target means "no back-end call", useful for mock responses.</li>
+      <li><strong>Target endpoint, request side.</strong> PreFlow, conditional flows, PostFlow. Policies here are close to the back end: inject back-end credentials, rewrite the path.</li>
+      <li><strong>Back-end call.</strong> The runtime calls the target URL or API provider. Timeouts and TLS apply here.</li>
+      <li><strong>Target endpoint, response side.</strong> PreFlow, conditional, PostFlow on the response.</li>
+      <li><strong>Proxy endpoint, response side.</strong> PreFlow, conditional, PostFlow on the response, then the response is sent to the consumer.</li>
+      <li><strong>Errors.</strong> If any policy raises a fault (and <code>continueOnError</code> is false), normal processing stops and the error flow starts: fault rules of the endpoint where the fault occurred, then the default fault rule if defined.</li>
+    </ol>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Consumer request"] --> B["Proxy endpoint PreFlow request"]
+  B --> C["Proxy conditional flow request"]
+  C --> D["Proxy PostFlow request"]
+  D --> E["Route rule"]
+  E --> F["Target endpoint PreFlow request"]
+  F --> G["Target PostFlow request"]
+  G --> H["Backend: CPI or S4 or sandbox"]
+  H --> I["Target PreFlow and PostFlow response"]
+  I --> J["Proxy PreFlow, conditional, PostFlow response"]
+  J --> K["Response to consumer"]
+  B -. "fault" .-> X["Fault rules then default fault rule"]
+  F -. "fault" .-> X
+  X --> K
+</pre>
+      <div class="diagram-caption">Figure: Order of execution. Security and traffic policies go in the proxy endpoint PreFlow so a bad caller is rejected before any back-end work. Back-end credentials go in the target endpoint request side.</div>
+    </div>
+
+    <h3>3.2 API provider settings</h3>
+    <p>Open <span class="path">Integration Suite → Configure → APIs → API Providers → Create</span> (label may differ by release; check SAP Help).</p>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Overview</td><td><strong>Name</strong></td><td>Letters, digits, underscore</td><td>Technical name, referenced by proxies</td><td><code>ABC_CPI_DEV</code></td><td>Cannot be renamed later; include the environment</td></tr>
+        <tr><td>Overview</td><td><strong>Description</strong></td><td>Free text</td><td>Documentation</td><td>Cloud Integration runtime abc-dev</td><td>None</td></tr>
+        <tr><td>Connection</td><td><strong>Type</strong></td><td>Internet, On Premise, Cloud Integration, Open Connectors</td><td>How the runtime reaches the back end</td><td>Cloud Integration</td><td>On Premise goes through Cloud Connector; Internet is for public hosts</td></tr>
+        <tr><td>Connection</td><td><strong>Host</strong></td><td>Host name without protocol</td><td>Back-end host</td><td><code>&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com</code></td><td>For Cloud Integration type this is the runtime host, not the design host</td></tr>
+        <tr><td>Connection</td><td><strong>Port</strong></td><td>Number</td><td>Back-end port</td><td>443</td><td>On Premise: the virtual port from Cloud Connector, for example 44300</td></tr>
+        <tr><td>Connection</td><td><strong>Use SSL</strong></td><td>On / off</td><td>Use HTTPS to the back end</td><td>On</td><td>Turn off only for on-premise HTTP behind Cloud Connector</td></tr>
+        <tr><td>Connection</td><td><strong>Trust Store</strong></td><td>Certificate store</td><td>Trusted CA certificates for the back end</td><td>Default</td><td>Needed for private CAs</td></tr>
+        <tr><td>Connection</td><td><strong>Key Store Certificate</strong></td><td>Certificate store entry</td><td>Client certificate for mutual TLS</td><td>Empty</td><td>Only for certificate-based back ends</td></tr>
+        <tr><td>Connection (On Premise)</td><td><strong>Location ID</strong></td><td>Cloud Connector location ID</td><td>Selects which Cloud Connector serves the call</td><td><code>ABC_PUNE</code></td><td>Must match the Cloud Connector exactly (Topic 31)</td></tr>
+        <tr><td>Catalog Service Settings</td><td><strong>Path Prefix</strong></td><td>Path</td><td>Path where the provider exposes its service catalog, used by <strong>Discover</strong></td><td>For S/4HANA: <code>/sap/opu/odata/IWFND/CATALOGSERVICE;v=2</code></td><td>For Cloud Integration type, discovery lists deployed HTTP-based iFlows (hedge: depends on release and credentials)</td></tr>
+        <tr><td>Catalog Service Settings</td><td><strong>Service Collection URL</strong></td><td>URL</td><td>Collection that lists services</td><td><code>/ServiceCollection</code></td><td>S/4HANA catalog only</td></tr>
+        <tr><td>Catalog Service Settings</td><td><strong>Authentication Type</strong></td><td>None, Basic, OAuth (varies)</td><td>Credentials used <em>only for discovery</em></td><td>OAuth with the CPI <code>api</code> plan key</td><td>Discovery credentials are not automatically sent on runtime calls; runtime auth is a policy job</td></tr>
+        <tr><td>Catalog Service Settings</td><td><strong>Trust All</strong></td><td>On / off</td><td>Skip TLS validation for discovery</td><td>Off</td><td>Never on in production</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">Cloud Integration provider type</span>The <strong>Cloud Integration</strong> provider type exists so that the Create API dialog can <strong>Discover</strong> deployed iFlows and propose proxies for them. The exact fields (for example whether you enter a token URL and client credentials, and which service plan the key must come from) vary by release. Treat it as a discovery helper; you still decide how runtime calls authenticate against CPI (Chapter 4 uses a Service Callout). Check SAP Help for your release.</div>
+
+    <h3>3.3 API proxy settings (Create API dialog and Overview)</h3>
+    <table>
+      <thead><tr><th>Tab</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Create dialog</td><td><strong>Select</strong></td><td>API Provider, URL (and import from file in some releases)</td><td>Where the target comes from</td><td>API Provider</td><td>URL creates a hard-coded target; provider is easier to transport</td></tr>
+        <tr><td>Create dialog</td><td><strong>API Provider</strong> + <strong>Discover</strong></td><td>Provider list</td><td>Lists services from the provider catalog</td><td><code>ABC_CPI_DEV</code></td><td>Empty list: discovery credentials or path prefix wrong</td></tr>
+        <tr><td>Create dialog</td><td><strong>Link API Provider</strong></td><td>On / off</td><td>Keep the provider as a reference (on) or copy its URL (off)</td><td>On</td><td>On lets you swap hosts per environment by changing the provider</td></tr>
+        <tr><td>Create dialog</td><td><strong>URL</strong></td><td>Path or full URL</td><td>Target path appended to the provider host</td><td><code>/http/abc/order/ack</code></td><td>Do not include the host when linked to a provider</td></tr>
+        <tr><td>Create dialog</td><td><strong>Name</strong></td><td>Letters, digits, underscore</td><td>Technical name</td><td><code>ABC_OrderAck_API</code></td><td>Cannot be changed later</td></tr>
+        <tr><td>Create dialog</td><td><strong>Title</strong></td><td>Free text</td><td>Display name in portal and Developer Hub</td><td>ABC Order Acknowledgement</td><td>Consumers see this</td></tr>
+        <tr><td>Create dialog</td><td><strong>Description</strong></td><td>Free text</td><td>Documentation</td><td>Submit partner orders and receive an acknowledgement</td><td>Shown in Developer Hub</td></tr>
+        <tr><td>Create dialog</td><td><strong>Host Alias</strong></td><td>Virtual hosts of the tenant</td><td>Host name of the proxy URL</td><td>Default host</td><td>Custom domains need a configured virtual host</td></tr>
+        <tr><td>Create dialog</td><td><strong>API Base Path</strong></td><td>Path starting with <code>/</code></td><td>Unique prefix of the proxy URL</td><td><code>/abc/orderack/v1</code></td><td>Put the major version in the path from day one</td></tr>
+        <tr><td>Create dialog</td><td><strong>Service Type</strong></td><td>REST, OData, SOAP</td><td>Affects documentation and some defaults</td><td>REST</td><td>OData proxies can generate resources from metadata</td></tr>
+        <tr><td>Create dialog</td><td><strong>Version</strong></td><td>Free text</td><td>Version label</td><td>1</td><td>Label only; routing uses the base path</td></tr>
+        <tr><td>Overview</td><td><strong>API State</strong></td><td>Active, Deprecated, Decommissioned (varies)</td><td>Lifecycle signal for consumers</td><td>Active</td><td>Deprecated APIs remain callable</td></tr>
+        <tr><td>Overview</td><td><strong>API Proxy URL</strong></td><td>Read only</td><td>The URL consumers call</td><td><code>https://&lt;apim-runtime-host&gt;/abc/orderack/v1</code></td><td>Exact host shown in your tenant</td></tr>
+        <tr><td>Resources</td><td><strong>Add</strong> resource</td><td>Path + operation (GET, POST ...)</td><td>Documents operations, creates conditional flows</td><td><code>POST /orders</code></td><td>Undocumented paths are still forwarded unless you block them</td></tr>
+        <tr><td>Proxy Endpoint</td><td><strong>Route Rules</strong></td><td>Name, Condition, Target Endpoint</td><td>Choose the target per request</td><td><code>default</code></td><td>First matching rule wins; keep a rule without condition last</td></tr>
+        <tr><td>Proxy Endpoint</td><td><strong>Properties</strong></td><td>Key/value</td><td>Runtime properties of the endpoint</td><td>None</td><td>Advanced; check SAP Help before changing</td></tr>
+        <tr><td>Target Endpoint</td><td><strong>URL / API Provider</strong></td><td>URL or provider</td><td>Back-end address</td><td>Provider <code>ABC_CPI_DEV</code>, path <code>/http/abc/order/ack</code></td><td>Path suffix of the consumer call is appended by default</td></tr>
+        <tr><td>Target Endpoint</td><td><strong>Load Balancing</strong></td><td>Several providers or servers</td><td>Distribute calls</td><td>Off</td><td>Rare for CPI</td></tr>
+        <tr><td>Target Endpoint</td><td><strong>Properties</strong></td><td>For example <code>connect.timeout.millis</code>, <code>io.timeout.millis</code> (names as in SAP Help)</td><td>Timeouts and connection behaviour</td><td><code>io.timeout.millis</code> 60000</td><td>Keep the proxy timeout longer than the iFlow's worst case</td></tr>
+        <tr><td>Policies</td><td>Policy editor</td><td>Flows and policy list</td><td>Attach policies to flows</td><td>See below</td><td>Edit mode must be on; Update, then Save</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.4 Policy reference: what each important policy does and where it goes</h3>
+    <p>Every SAP API Management policy is an XML document in the namespace <code>http://www.sap.com/apimgmt</code>. Common attributes: <code>async</code> (leave false unless SAP Help says otherwise), <code>continueOnError</code> (false = raise a fault and stop; true = continue and let you inspect variables), <code>enabled</code> (true/false to switch off without deleting).</p>
+    <table>
+      <thead><tr><th>Policy</th><th>Purpose</th><th>Typical flow</th><th>Key elements</th><th>Variables it sets</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Verify API Key</td><td>Check the application key</td><td>Proxy PreFlow request, first</td><td><code>APIKey ref</code></td><td><code>verifyapikey.&lt;policy&gt;.client_id</code>, app and product attributes</td><td>Key must belong to an app subscribed to a product that contains this proxy</td></tr>
+        <tr><td>OAuth v2.0</td><td>Issue or verify OAuth tokens issued by API Management</td><td>Verify: proxy PreFlow request. Generate: a dedicated token proxy</td><td><code>Operation</code>, <code>SupportedGrantTypes</code>, <code>ExpiresIn</code></td><td>Token attributes, client_id</td><td>Tokens from XSUAA are not verified by this policy; it verifies tokens it issued</td></tr>
+        <tr><td>Basic Authentication</td><td>Encode user and password into a Basic header, or decode an incoming one</td><td>Target request (Encode)</td><td><code>Operation</code>, <code>User</code>, <code>Password</code>, <code>AssignTo</code></td><td>The assigned variable</td><td>Read the password from an encrypted KVM, never hard-code</td></tr>
+        <tr><td>Spike Arrest</td><td>Smooth bursts</td><td>Proxy PreFlow request after key check</td><td><code>Rate</code> (<code>30pm</code>, <code>10ps</code>), <code>Identifier</code></td><td>Counters</td><td>30pm means about 1 call every 2 seconds, not "30 at once"</td></tr>
+        <tr><td>Quota</td><td>Enforce call limits over time</td><td>Proxy PreFlow request after key check</td><td><code>Allow</code>, <code>Interval</code>, <code>TimeUnit</code>, <code>Identifier</code>, <code>Distributed</code></td><td><code>ratelimit.&lt;policy&gt;.used.count</code>, <code>.available.count</code></td><td>Without Identifier all apps share one counter</td></tr>
+        <tr><td>Assign Message</td><td>Create or change headers, query params, payload, verb, path, variables</td><td>Anywhere</td><td><code>Set</code>, <code>Add</code>, <code>Remove</code>, <code>Copy</code>, <code>AssignVariable</code>, <code>AssignTo</code></td><td>Whatever you assign</td><td>Remove the consumer's <code>APIKey</code> header before calling the back end</td></tr>
+        <tr><td>Extract Variables</td><td>Pull values from JSON, XML, headers, URI into variables</td><td>Request or response</td><td><code>JSONPayload</code>, <code>XMLPayload</code>, <code>Header</code>, <code>Source</code></td><td>Prefixed variables</td><td>Source must be the right message (request, response or a callout response)</td></tr>
+        <tr><td>Key Value Map Operations</td><td>Read or write KVM entries</td><td>Request side before use</td><td><code>mapIdentifier</code>, <code>Get</code>, <code>Put</code>, <code>Scope</code></td><td>Assigned variables</td><td>Values from encrypted maps should go to variables prefixed <code>private.</code> so they are masked in Debug</td></tr>
+        <tr><td>Service Callout</td><td>Extra HTTP call inside the flow</td><td>Proxy or target request</td><td><code>Request</code>, <code>Response</code>, <code>HTTPTargetConnection</code>, <code>Timeout</code></td><td>The response variable</td><td>Adds latency to every call unless you cache the result</td></tr>
+        <tr><td>Raise Fault</td><td>Stop and return a custom error</td><td>Conditional step or fault rule</td><td><code>FaultResponse</code>, <code>StatusCode</code>, <code>Payload</code></td><td>Fault variables</td><td>Use a condition, otherwise it always fires</td></tr>
+        <tr><td>JSON to XML / XML to JSON</td><td>Convert payloads</td><td>Request (JSON to XML) or response (XML to JSON)</td><td><code>Source</code>, <code>OutputVariable</code>, <code>Options</code></td><td>Converted message</td><td>Also set the Content-Type header with Assign Message</td></tr>
+        <tr><td>Access Control</td><td>Allow or deny by client IP</td><td>Proxy PreFlow request, very first</td><td><code>IPRules</code>, <code>MatchRule</code>, <code>SourceAddress</code></td><td>None</td><td>Client IP may be a NAT address; agree ranges with the partner</td></tr>
+        <tr><td>Response Cache</td><td>Cache whole back-end responses</td><td>Same policy attached to request (lookup) and response (populate)</td><td><code>CacheKey</code>, <code>ExpirySettings</code></td><td>Cache hit flags</td><td>Only for idempotent GETs, never for order posts</td></tr>
+        <tr><td>Lookup Cache / Populate Cache</td><td>Cache any variable, for example a token</td><td>Request side</td><td><code>CacheKey</code>, <code>AssignTo</code>, <code>Source</code>, <code>ExpirySettings</code></td><td><code>lookupcache.&lt;policy&gt;.cachehit</code></td><td>Expiry must be shorter than the token lifetime</td></tr>
+        <tr><td>JavaScript</td><td>Custom logic</td><td>Anywhere</td><td><code>ResourceURL jsc://file.js</code>, <code>timeLimit</code></td><td>Whatever the script sets</td><td>Keep small; no heavy libraries; prefer built-in policies</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.5 Flow variables you will use constantly</h3>
+    <table>
+      <thead><tr><th>Variable</th><th>Contains</th><th>Example value</th></tr></thead>
+      <tbody>
+        <tr><td><code>request.header.&lt;name&gt;</code></td><td>Incoming header</td><td><code>request.header.APIKey</code></td></tr>
+        <tr><td><code>request.queryparam.&lt;name&gt;</code></td><td>Query parameter</td><td><code>request.queryparam.apikey</code></td></tr>
+        <tr><td><code>request.verb</code></td><td>HTTP method</td><td><code>POST</code></td></tr>
+        <tr><td><code>proxy.pathsuffix</code></td><td>Path after the base path</td><td><code>/orders</code></td></tr>
+        <tr><td><code>request.content</code> / <code>response.content</code></td><td>Payload</td><td>Order XML</td></tr>
+        <tr><td><code>response.status.code</code></td><td>Back-end status</td><td><code>200</code></td></tr>
+        <tr><td><code>client.ip</code></td><td>Caller IP as seen by the gateway</td><td><code>203.0.113.10</code></td></tr>
+        <tr><td><code>verifyapikey.&lt;policy&gt;.client_id</code></td><td>Application key after successful check</td><td>Long random string</td></tr>
+        <tr><td><code>verifyapikey.&lt;policy&gt;.developer.app.name</code></td><td>Application name</td><td><code>ABC_Warehouse_App</code></td></tr>
+        <tr><td><code>fault.name</code></td><td>Name of the raised fault, used in fault rule conditions</td><td><code>InvalidApiKey</code> (names vary; check Debug)</td></tr>
+        <tr><td><code>private.*</code></td><td>Your own masked variables</td><td><code>private.cpi.clientsecret</code></td></tr>
+      </tbody>
+    </table>
+    <p>Conditions use operators such as <code>=</code>, <code>!=</code>, <code>and</code>, <code>or</code>, <code>MatchesPath</code>, <code>Matches</code>, <code>JavaRegex</code>, and <code>null</code> checks. Inside XML, <code>&lt;</code> and <code>&gt;</code> in conditions must be written as entities.</p>
+
+    <h3>3.6 Products and applications</h3>
+    <table>
+      <thead><tr><th>Object</th><th>Field</th><th>Allowed values</th><th>What it does</th><th>Example</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td>Product</td><td><strong>Name / Title</strong></td><td>Text</td><td>Identifies the bundle</td><td><code>ABC_Partner_Orders</code></td><td>Name is technical and fixed</td></tr>
+        <tr><td>Product</td><td><strong>APIs</strong></td><td>One or more proxies</td><td>Which proxies the key unlocks</td><td><code>ABC_OrderAck_API</code></td><td>Verify API Key fails for proxies not in the product</td></tr>
+        <tr><td>Product</td><td><strong>Quota</strong> (requests, interval, unit)</td><td>Number, number, minute/hour/day/month</td><td>Default limit exposed to a Quota policy that references the product</td><td>5000 per 1 day</td><td>Only enforced if a Quota policy reads these values</td></tr>
+        <tr><td>Product</td><td><strong>Scope</strong></td><td>Comma-separated strings</td><td>OAuth scopes granted to apps</td><td><code>orders.write</code></td><td>Used with OAuth v2.0 policies</td></tr>
+        <tr><td>Product</td><td><strong>Permissions</strong></td><td>User groups (varies)</td><td>Who may see and subscribe in Developer Hub</td><td>Partners group</td><td>Check SAP Help for your release</td></tr>
+        <tr><td>Product</td><td><strong>Publish</strong></td><td>Action</td><td>Makes it visible in the Developer Hub</td><td>Publish</td><td>Unpublished products are invisible to developers</td></tr>
+        <tr><td>Application</td><td><strong>Name</strong></td><td>Text</td><td>Consumer registration</td><td><code>ABC_Warehouse_App</code></td><td>One app per partner system makes analytics clear</td></tr>
+        <tr><td>Application</td><td><strong>Products</strong></td><td>Published products</td><td>Subscription</td><td><code>ABC_Partner_Orders</code></td><td>Approval may be required</td></tr>
+        <tr><td>Application</td><td><strong>Application Key / Secret</strong></td><td>Generated</td><td>Key for Verify API Key, key+secret for OAuth client credentials</td><td>Shown once on the app page</td><td>Treat the secret like a password; keys can be regenerated</td></tr>
+        <tr><td>Application</td><td><strong>Callback URL</strong></td><td>URL</td><td>For authorization code flows</td><td>Empty</td><td>Not needed for client credentials</td></tr>
+        <tr><td>Application</td><td><strong>Custom attributes</strong></td><td>Key/value</td><td>Extra data readable by policies</td><td><code>partnerId=WH01</code></td><td>Great for routing or per-partner limits</td></tr>
+      </tbody>
+    </table>
+    <div class="callout s4"><span class="c-title">Neo vs Cloud Foundry and release differences</span>SAP API Management started on the Neo environment with a separate API Portal and Developer Portal application. On Cloud Foundry it is a capability of Integration Suite, and the Developer Portal became API business hub enterprise and later the Developer Hub. A newer "API Management, API runtime" model with additional runtimes (for example customer-managed or edge runtimes) also exists in some offerings. The policy XML model in this topic is common to all of them, but menu labels, role names and which features are available (for example revisions or graph-based APIs) depend on your release. Check SAP Help.</div>
+  </section>
+
+  <!-- ============ CHAPTER 4 ============ -->
+  <section class="chapter" id="ch4">
+    <h2><span class="ch-num">Chapter 4</span>Step-by-Step Build Guide</h2>
+    <p><strong>Lab goal:</strong> protect the Topic 7 iFlow <code>ABC_Partner_to_CPI_OrderAck</code> behind the proxy <code>ABC_OrderAck_API</code>. Consumers send an <code>APIKey</code> header. The proxy verifies the key, applies Spike Arrest (30 per minute) and Quota (5,000 per day per application), reads the CPI client credentials from an encrypted key value map, fetches a CPI OAuth token with a Service Callout (cached), injects it with Assign Message and removes the consumer key before forwarding.</p>
+    <div class="callout warn"><span class="c-title">About the token approach</span>There are several valid ways to authenticate the proxy against CPI: (a) the approach in this lab (KVM + Service Callout + cache + Assign Message), which works on any release; (b) the simpler <strong>Basic Authentication</strong> policy with clientid and clientsecret, because the CPI runtime also accepts basic authentication with the service key values (Variation 4); (c) a policy template or provider-level setting that SAP offers for Cloud Integration targets in some releases. Check SAP Help and the Business Accelerator Hub for templates available to you. The lab uses (a) because it teaches the most policies.</div>
+
+    <h3>Design of the policy chain</h3>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  C["Consumer with APIKey"] --> V["Verify API Key VAK_CheckKey"]
+  V --> S["Spike Arrest SA_30pm"]
+  S --> Q["Quota Q_DailyPerApp"]
+  Q --> K["KVM Get KVM_GetCpiCreds"]
+  K --> L["Lookup Cache LC_CpiToken"]
+  L -->|"cache miss"| B["Basic Auth BA_EncodeCpi"]
+  B --> SC["Service Callout SC_GetCpiToken"]
+  SC --> EV["Extract Variables EV_Token"]
+  EV --> PC["Populate Cache PC_CpiToken"]
+  L -->|"cache hit"| AM["Assign Message AM_SetBearer"]
+  PC --> AM
+  AM --> T["Target: CPI /http/abc/order/ack"]
+</pre>
+      <div class="diagram-caption">Figure: Proxy PreFlow (consumer checks) on the left, Target PreFlow (CPI token handling) on the right. The token is fetched once and cached for most of its lifetime.</div>
+    </div>
+
+    <h3>Part A: back-end facts and the key value map</h3>
+    <ol class="steps">
+      <li><strong>Confirm the iFlow works</strong> Run the Topic 7 curl command (token, then POST to <code>/http/abc/order/ack</code>). You must get HTTP 200 and the <code>OrderAck</code> XML. If this fails, fix it first: the proxy cannot fix a broken back end.</li>
+      <li><strong>Note the values</strong> From the <code>integration-flow</code> service key: <code>clientid</code>, <code>clientsecret</code>, <code>tokenurl</code>. From Monitor, the runtime host of the endpoint (<code>&lt;tenant&gt;.it-cpi0XX-rt.cfapps.eu10.hana.ondemand.com</code>).</li>
+      <li><strong>Open key value maps</strong> <span class="path">Integration Suite → Configure → APIs → Key Value Maps → Create</span> (label may differ by release).</li>
+      <li><strong>Create the encrypted map</strong> Name <code>ABC_CPI_Credentials</code>. Select <strong>Encrypt Key Value Map</strong>. Add three entries: <code>clientid</code> = your clientid, <code>clientsecret</code> = your clientsecret, <code>tokenurl</code> = your tokenurl. Click <strong>Save</strong>.
+        <div class="callout tip"><span class="c-title">What you should see</span>The map appears in the list. Encrypted values are shown masked; you cannot read them back in the UI, only overwrite them. Keep your local copy safe.</div></li>
+    </ol>
+
+    <h3>Part B: API provider and proxy</h3>
+    <ol class="steps" start="5">
+      <li><strong>Create the provider</strong> <span class="path">Configure → APIs → API Providers → Create</span>. Name <code>ABC_CPI_DEV</code>, Description <code>Cloud Integration runtime abc-dev</code>.</li>
+      <li><strong>Connection tab</strong> Type <strong>Internet</strong> (simplest and works on every release) or <strong>Cloud Integration</strong> if you want discovery. Host = runtime host, Port <code>443</code>, Use SSL on. Click <strong>Save</strong>.
+        <div class="callout tip"><span class="c-title">What you should see</span>A provider with status saved. If you chose Cloud Integration and entered discovery credentials, <strong>Test Connection</strong> (where offered) should succeed.</div></li>
+      <li><strong>Create the API</strong> <span class="path">Design → APIs → Create</span> (in some releases <strong>Create → API Proxy</strong>). Select <strong>API Provider</strong>, choose <code>ABC_CPI_DEV</code>, keep <strong>Link API Provider</strong> on.</li>
+      <li><strong>Target path</strong> In <strong>URL</strong> enter <code>/http/abc/order/ack</code>. If you used the Cloud Integration type, click <strong>Discover</strong> and pick the iFlow endpoint instead.</li>
+      <li><strong>Names and base path</strong> Name <code>ABC_OrderAck_API</code>, Title <code>ABC Order Acknowledgement</code>, Description <code>Submit partner orders and receive an acknowledgement</code>, Host Alias default, API Base Path <code>/abc/orderack/v1</code>, Service Type <code>REST</code>. Click <strong>Create</strong>.</li>
+      <li><strong>Add a resource</strong> On the <strong>Resources</strong> tab, add <code>POST /</code> with summary <code>Submit order</code>, request body example = <code>order-4500000101.xml</code>, response 200 example = OrderAck XML. Save.</li>
+      <li><strong>Target timeout</strong> On <strong>Target Endpoint</strong>, add property <code>io.timeout.millis</code> = <code>60000</code> if your release offers properties (name as documented in SAP Help).</li>
+      <li><strong>Save and deploy</strong> Click <strong>Save</strong>, then <strong>Deploy</strong>. Copy the <strong>API Proxy URL</strong> from the overview.
+        <div class="callout tip"><span class="c-title">What you should see</span>Status <strong>Deployed</strong> and a URL like <code>https://&lt;apim-runtime-host&gt;/abc/orderack/v1</code>. Calling it now (without policies) returns HTTP 401 from CPI because no CPI credentials are sent. That proves the routing works.</div></li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · smoke test before policies (expect 401 from CPI)</span></div><pre><code>PROXY='https://&lt;apim-runtime-host&gt;/abc/orderack/v1'
+curl -i -X POST "$PROXY" -H "Content-Type: application/xml" --data-binary @order-4500000101.xml</code></pre></div>
+
+    <h3>Part C: proxy endpoint PreFlow (consumer side)</h3>
+    <ol class="steps" start="13">
+      <li><strong>Open the policy editor</strong> In the proxy, click <strong>Policies</strong>, then <strong>Edit</strong>. In <strong>Flows</strong>, select <span class="path">ProxyEndpoint → PreFlow</span> and the <strong>Incoming Request</strong> side.</li>
+      <li><strong>Verify API Key</strong> From the policy list (Security Policies) click <strong>+</strong> on <strong>Verify API Key</strong>. Name <code>VAK_CheckKey</code>, stream incoming request. Replace the XML with the code below. Click <strong>Add</strong>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · policy VAK_CheckKey</span></div><pre><code>&lt;VerifyAPIKey async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;APIKey ref="request.header.APIKey"/&gt;
+&lt;/VerifyAPIKey&gt;</code></pre></div>
+    <ol class="steps" start="15">
+      <li><strong>Spike Arrest</strong> Add <strong>Spike Arrest</strong> (Traffic Management), name <code>SA_30pm</code>, same flow and side, after VAK_CheckKey.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · policy SA_30pm</span></div><pre><code>&lt;SpikeArrest async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Identifier ref="verifyapikey.VAK_CheckKey.client_id"/&gt;
+    &lt;Rate&gt;30pm&lt;/Rate&gt;
+&lt;/SpikeArrest&gt;</code></pre></div>
+    <ol class="steps" start="16">
+      <li><strong>Quota</strong> Add <strong>Quota</strong>, name <code>Q_DailyPerApp</code>, after SA_30pm. The limit comes from the product (with 5000 per day as fallback).</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · policy Q_DailyPerApp</span></div><pre><code>&lt;Quota async="false" continueOnError="false" enabled="true" type="calendar" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Identifier ref="verifyapikey.VAK_CheckKey.client_id"/&gt;
+    &lt;Allow count="5000" countRef="verifyapikey.VAK_CheckKey.apiproduct.developer.quota.limit"/&gt;
+    &lt;Interval ref="verifyapikey.VAK_CheckKey.apiproduct.developer.quota.interval"&gt;1&lt;/Interval&gt;
+    &lt;TimeUnit ref="verifyapikey.VAK_CheckKey.apiproduct.developer.quota.timeunit"&gt;day&lt;/TimeUnit&gt;
+    &lt;StartTime&gt;2026-01-01 00:00:00&lt;/StartTime&gt;
+    &lt;Distributed&gt;true&lt;/Distributed&gt;
+    &lt;Synchronous&gt;true&lt;/Synchronous&gt;
+&lt;/Quota&gt;</code></pre></div>
+    <div class="callout tip"><span class="c-title">What you should see</span>Three policy icons in ProxyEndpoint PreFlow, in the order VAK_CheckKey, SA_30pm, Q_DailyPerApp. If the editor shows a red marker, the XML is not well formed: check quotes and closing tags.</div>
+
+    <h3>Part D: target endpoint PreFlow (CPI token)</h3>
+    <ol class="steps" start="17">
+      <li><strong>Switch flow</strong> Select <span class="path">TargetEndpoint → PreFlow</span>, side <strong>Incoming Request</strong>.</li>
+      <li><strong>Read credentials</strong> Add <strong>Key Value Map Operations</strong>, name <code>KVM_GetCpiCreds</code>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · policy KVM_GetCpiCreds</span></div><pre><code>&lt;KeyValueMapOperations mapIdentifier="ABC_CPI_Credentials" async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Get assignTo="private.cpi.clientid" index="1"&gt;
+        &lt;Key&gt;&lt;Parameter&gt;clientid&lt;/Parameter&gt;&lt;/Key&gt;
+    &lt;/Get&gt;
+    &lt;Get assignTo="private.cpi.clientsecret" index="1"&gt;
+        &lt;Key&gt;&lt;Parameter&gt;clientsecret&lt;/Parameter&gt;&lt;/Key&gt;
+    &lt;/Get&gt;
+    &lt;Get assignTo="private.cpi.tokenurl" index="1"&gt;
+        &lt;Key&gt;&lt;Parameter&gt;tokenurl&lt;/Parameter&gt;&lt;/Key&gt;
+    &lt;/Get&gt;
+    &lt;Scope&gt;environment&lt;/Scope&gt;
+&lt;/KeyValueMapOperations&gt;</code></pre></div>
+    <ol class="steps" start="19">
+      <li><strong>Look up a cached token</strong> Add <strong>Lookup Cache</strong>, name <code>LC_CpiToken</code>.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · policy LC_CpiToken</span></div><pre><code>&lt;LookupCache async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;CacheKey&gt;
+        &lt;KeyFragment&gt;abc_cpi_token&lt;/KeyFragment&gt;
+    &lt;/CacheKey&gt;
+    &lt;Scope&gt;Exclusive&lt;/Scope&gt;
+    &lt;AssignTo&gt;cpi.token&lt;/AssignTo&gt;
+&lt;/LookupCache&gt;</code></pre></div>
+    <ol class="steps" start="20">
+      <li><strong>Build the Basic header for the token call</strong> Add <strong>Basic Authentication</strong>, name <code>BA_EncodeCpi</code>, with condition <code>lookupcache.LC_CpiToken.cachehit = false</code> (set the condition in the step's condition field).</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · policy BA_EncodeCpi</span></div><pre><code>&lt;BasicAuthentication async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Operation&gt;Encode&lt;/Operation&gt;
+    &lt;IgnoreUnresolvedVariables&gt;false&lt;/IgnoreUnresolvedVariables&gt;
+    &lt;User ref="private.cpi.clientid"/&gt;
+    &lt;Password ref="private.cpi.clientsecret"/&gt;
+    &lt;AssignTo createNew="true"&gt;private.cpi.basicheader&lt;/AssignTo&gt;
+&lt;/BasicAuthentication&gt;</code></pre></div>
+    <ol class="steps" start="21">
+      <li><strong>Fetch the token</strong> Add <strong>Service Callout</strong>, name <code>SC_GetCpiToken</code>, same condition (cache miss). The example puts the token URL literally in <code>HTTPTargetConnection</code>, which is the most portable form. Whether the URL element accepts a variable such as <code>{private.cpi.tokenurl}</code> depends on the release (check SAP Help); if it does, you can keep the URL in the KVM too and the policy becomes identical in dev, QA and prod.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · policy SC_GetCpiToken</span></div><pre><code>&lt;ServiceCallout async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Request clearPayload="true" variable="cpiTokenRequest"&gt;
+        &lt;IgnoreUnresolvedVariables&gt;false&lt;/IgnoreUnresolvedVariables&gt;
+        &lt;Set&gt;
+            &lt;Headers&gt;
+                &lt;Header name="Authorization"&gt;{private.cpi.basicheader}&lt;/Header&gt;
+                &lt;Header name="Content-Type"&gt;application/x-www-form-urlencoded&lt;/Header&gt;
+            &lt;/Headers&gt;
+            &lt;FormParams&gt;
+                &lt;FormParam name="grant_type"&gt;client_credentials&lt;/FormParam&gt;
+            &lt;/FormParams&gt;
+            &lt;Verb&gt;POST&lt;/Verb&gt;
+        &lt;/Set&gt;
+    &lt;/Request&gt;
+    &lt;Response&gt;cpiTokenResponse&lt;/Response&gt;
+    &lt;Timeout&gt;10000&lt;/Timeout&gt;
+    &lt;HTTPTargetConnection&gt;
+        &lt;URL&gt;https://&lt;subdomain&gt;.authentication.eu10.hana.ondemand.com/oauth/token&lt;/URL&gt;
+    &lt;/HTTPTargetConnection&gt;
+&lt;/ServiceCallout&gt;</code></pre></div>
+    <ol class="steps" start="22">
+      <li><strong>Extract the token</strong> Add <strong>Extract Variables</strong>, name <code>EV_Token</code>, condition cache miss.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · policy EV_Token</span></div><pre><code>&lt;ExtractVariables async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Source&gt;cpiTokenResponse&lt;/Source&gt;
+    &lt;JSONPayload&gt;
+        &lt;Variable name="token" type="string"&gt;
+            &lt;JSONPath&gt;$.access_token&lt;/JSONPath&gt;
+        &lt;/Variable&gt;
+    &lt;/JSONPayload&gt;
+    &lt;VariablePrefix&gt;cpi&lt;/VariablePrefix&gt;
+&lt;/ExtractVariables&gt;</code></pre></div>
+    <ol class="steps" start="23">
+      <li><strong>Cache it</strong> Add <strong>Populate Cache</strong>, name <code>PC_CpiToken</code>, condition cache miss. Expiry 3000 seconds, comfortably below a typical token lifetime (check <code>expires_in</code> in your token response).</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · policy PC_CpiToken</span></div><pre><code>&lt;PopulateCache async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;CacheKey&gt;
+        &lt;KeyFragment&gt;abc_cpi_token&lt;/KeyFragment&gt;
+    &lt;/CacheKey&gt;
+    &lt;Scope&gt;Exclusive&lt;/Scope&gt;
+    &lt;ExpirySettings&gt;
+        &lt;TimeoutInSec&gt;3000&lt;/TimeoutInSec&gt;
+    &lt;/ExpirySettings&gt;
+    &lt;Source&gt;cpi.token&lt;/Source&gt;
+&lt;/PopulateCache&gt;</code></pre></div>
+    <ol class="steps" start="24">
+      <li><strong>Inject the token, remove the consumer key</strong> Add <strong>Assign Message</strong>, name <code>AM_SetBearer</code>, no condition (runs on hit and miss).</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · policy AM_SetBearer</span></div><pre><code>&lt;AssignMessage async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Remove&gt;
+        &lt;Headers&gt;
+            &lt;Header name="APIKey"/&gt;
+        &lt;/Headers&gt;
+    &lt;/Remove&gt;
+    &lt;Set&gt;
+        &lt;Headers&gt;
+            &lt;Header name="Authorization"&gt;Bearer {cpi.token}&lt;/Header&gt;
+            &lt;Header name="X-ABC-Partner-App"&gt;{verifyapikey.VAK_CheckKey.developer.app.name}&lt;/Header&gt;
+        &lt;/Headers&gt;
+    &lt;/Set&gt;
+    &lt;IgnoreUnresolvedVariables&gt;false&lt;/IgnoreUnresolvedVariables&gt;
+    &lt;AssignTo createNew="false" type="request"&gt;request&lt;/AssignTo&gt;
+&lt;/AssignMessage&gt;</code></pre></div>
+    <div class="callout warn"><span class="c-title">Cache-hit variable and conditions</span>The variable <code>lookupcache.LC_CpiToken.cachehit</code> follows the Apigee naming that SAP API Management inherits. If the condition does not behave as expected in your release, use <code>cpi.token = null</code> as the condition instead, and confirm the variable names in the Debug view (Chapter 7).</div>
+
+    <h3>Part E: save, deploy, product and application</h3>
+    <ol class="steps" start="25">
+      <li><strong>Update, Save, Deploy</strong> Click <strong>Update</strong> in the policy editor, then <strong>Save</strong>, then <strong>Deploy</strong> on the proxy.</li>
+      <li><strong>Create the product</strong> <span class="path">Engage → Products → Create</span> (in older UIs <span class="path">Publish → Products</span>). Name <code>ABC_Partner_Orders</code>, Title <code>ABC Partner Orders</code>, Quota <code>5000</code> requests per <code>1</code> <code>Day</code>. On <strong>APIs</strong> add <code>ABC_OrderAck_API</code>. Click <strong>Publish</strong>.</li>
+      <li><strong>Create the application</strong> Open the <strong>Developer Hub</strong>, find <strong>ABC Partner Orders</strong>, click <strong>Subscribe</strong> → <strong>Create New Application</strong>. Name <code>ABC_Warehouse_App</code>. Save. (Administrators can also create apps in the API portal under <span class="path">Engage → Applications</span>, label may differ.)
+        <div class="callout tip"><span class="c-title">What you should see</span>The application page shows an <strong>Application Key</strong> and an <strong>Application Secret</strong>. Copy the key. If approval is required, an administrator must approve it first.</div></li>
+      <li><strong>Call with curl</strong> Use the key in the <code>APIKey</code> header (commands below).</li>
+      <li><strong>Check CPI</strong> In <span class="path">Monitor → Integrations and APIs → Monitor Message Processing</span> you see one Completed message per successful proxy call, with header <code>X-ABC-Partner-App</code> visible in trace if allowed.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>Bash · call the protected API</span></div><pre><code>PROXY='https://&lt;apim-runtime-host&gt;/abc/orderack/v1'
+APIKEY='&lt;application key from Developer Hub&gt;'
+
+curl -i -X POST "$PROXY" \
+  -H "APIKey: $APIKEY" \
+  -H "Content-Type: application/xml" \
+  --data-binary @order-4500000101.xml</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · expected response (HTTP 200)</span></div><pre><code>&lt;OrderAck&gt;
+  &lt;OrderID&gt;4500000101&lt;/OrderID&gt;
+  &lt;Status&gt;RECEIVED&lt;/Status&gt;
+  &lt;ReceivedAt&gt;2026-12-02T10:15:42&lt;/ReceivedAt&gt;
+  &lt;MessageId&gt;AGb3...cpi-message-id...&lt;/MessageId&gt;
+&lt;/OrderAck&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · negative tests</span></div><pre><code># 1. no key: expect HTTP 401 with a "Failed to resolve API Key variable" style fault
+curl -i -X POST "$PROXY" -H "Content-Type: application/xml" --data-binary @order-4500000101.xml
+
+# 2. wrong key: expect HTTP 401 with an "Invalid ApiKey" style fault
+curl -i -X POST "$PROXY" -H "APIKey: wrong-key" -H "Content-Type: application/xml" --data-binary @order-4500000101.xml
+
+# 3. burst: 10 calls in a loop, expect spike arrest rejections after the first ones
+for i in $(seq 1 10); do
+  curl -s -o /dev/null -w "%{http_code}\n" -X POST "$PROXY" -H "APIKey: $APIKEY" \
+    -H "Content-Type: application/xml" --data-binary @order-4500000101.xml
+done</code></pre></div>
+    <div class="callout info"><span class="c-title">Status codes for traffic faults</span>Spike Arrest and Quota violations return an error with a fault code such as a spike arrest or quota violation. Depending on the runtime release the HTTP status is 429 or 500. Note what your tenant returns and document it for consumers, or override it with a fault rule (Chapter 5).</div>
+
+    <h3>Part F: the same calls in Bruno</h3>
+    <ol class="steps" start="30">
+      <li><strong>Environment</strong> In Bruno create collection <code>ABC APIM</code>, environment <code>abc-dev</code> with variables <code>proxy</code> and <code>apikey</code> (mark <code>apikey</code> as secret).</li>
+      <li><strong>Request</strong> New request <code>Submit order</code>: POST <code>{{proxy}}</code>, header <code>APIKey: {{apikey}}</code>, header <code>Content-Type: application/xml</code>, body XML = <code>order-4500000101.xml</code>. Send: HTTP 200 and the OrderAck.</li>
+    </ol>
+  </section>
+
+  <!-- ============ CHAPTER 5 ============ -->
+  <section class="chapter" id="ch5">
+    <h2><span class="ch-num">Chapter 5</span>Code, Expressions &amp; Variations</h2>
+    <p>This chapter is your policy cookbook. Each block is a complete, paste-ready policy with a line-by-line explanation. Element names follow SAP Help for SAP API Management; optional elements and defaults can vary by release, so validate in the editor and in Debug.</p>
+
+    <h3>5.1 Verify API Key from header or query</h3>
+    <div class="code"><div class="code-head"><span>XML · Verify API Key reading the key from a query parameter (one ref per policy)</span></div><pre><code>&lt;VerifyAPIKey async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;APIKey ref="request.queryparam.apikey"/&gt;
+&lt;/VerifyAPIKey&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>Line</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>APIKey ref</code></td><td>Flow variable that holds the key. Header (<code>request.header.APIKey</code>) is preferred because query strings end up in access logs.</td></tr>
+        <tr><td><code>continueOnError="false"</code></td><td>A missing or invalid key stops processing with HTTP 401.</td></tr>
+        <tr><td>After success</td><td>Variables such as <code>verifyapikey.&lt;policy&gt;.client_id</code>, app name and product quota values become available to later policies.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 OAuth v2.0: token endpoint and verification</h3>
+    <p>For consumers that prefer OAuth, build a small second proxy <code>ABC_OAuth_Token</code> with base path <code>/abc/oauth</code> and no target (route rule without target endpoint). Its PreFlow contains the GenerateAccessToken policy. Consumers send their application key and secret as Basic authentication and get a token issued by API Management.</p>
+    <div class="code"><div class="code-head"><span>XML · OA_GenerateToken (in proxy ABC_OAuth_Token)</span></div><pre><code>&lt;OAuthV2 async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Operation&gt;GenerateAccessToken&lt;/Operation&gt;
+    &lt;ExpiresIn&gt;3600000&lt;/ExpiresIn&gt;
+    &lt;SupportedGrantTypes&gt;
+        &lt;GrantType&gt;client_credentials&lt;/GrantType&gt;
+    &lt;/SupportedGrantTypes&gt;
+    &lt;GrantType&gt;request.formparam.grant_type&lt;/GrantType&gt;
+    &lt;GenerateResponse enabled="true"/&gt;
+&lt;/OAuthV2&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · OA_VerifyToken (replaces VAK_CheckKey in ABC_OrderAck_API)</span></div><pre><code>&lt;OAuthV2 async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Operation&gt;VerifyAccessToken&lt;/Operation&gt;
+&lt;/OAuthV2&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · get a token from API Management, then call</span></div><pre><code>TOKEN=$(curl -s -X POST "https://&lt;apim-runtime-host&gt;/abc/oauth" \
+  -u "$APP_KEY:$APP_SECRET" \
+  -d "grant_type=client_credentials" | jq -r .access_token)
+
+curl -i -X POST "$PROXY" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/xml" --data-binary @order-4500000101.xml</code></pre></div>
+    <table>
+      <thead><tr><th>Element</th><th>Meaning</th><th>Gotcha</th></tr></thead>
+      <tbody>
+        <tr><td><code>ExpiresIn</code></td><td>Token lifetime in milliseconds (3600000 = 1 hour)</td><td>Milliseconds, not seconds: a classic mistake</td></tr>
+        <tr><td><code>GrantType</code></td><td>Where to read the grant type from the request</td><td>Must be one of SupportedGrantTypes</td></tr>
+        <tr><td><code>GenerateResponse</code></td><td>Return the token JSON directly to the caller</td><td>Without it you must build the response yourself</td></tr>
+        <tr><td><code>VerifyAccessToken</code></td><td>Reads <code>Authorization: Bearer</code>, checks validity and product</td><td>Verifies only tokens issued by API Management, not XSUAA tokens</td></tr>
+      </tbody>
+    </table>
+    <p>To use scopes, add <code>&lt;Scope&gt;orders.write&lt;/Scope&gt;</code> to the VerifyAccessToken policy; the token's product must grant that scope.</p>
+
+    <h3>5.3 Basic Authentication: decode incoming credentials</h3>
+    <div class="code"><div class="code-head"><span>XML · BA_DecodeIncoming (read user and password sent by a legacy client)</span></div><pre><code>&lt;BasicAuthentication async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Operation&gt;Decode&lt;/Operation&gt;
+    &lt;IgnoreUnresolvedVariables&gt;false&lt;/IgnoreUnresolvedVariables&gt;
+    &lt;User ref="legacy.user"/&gt;
+    &lt;Password ref="private.legacy.password"/&gt;
+    &lt;Source&gt;request.header.Authorization&lt;/Source&gt;
+&lt;/BasicAuthentication&gt;</code></pre></div>
+    <p><strong>Encode</strong> (Chapter 4) builds a header from variables; <strong>Decode</strong> splits an incoming header into two variables, which you can then compare with KVM values or a Raise Fault condition.</p>
+
+    <h3>5.4 Spike Arrest and Quota variants</h3>
+    <div class="code"><div class="code-head"><span>XML · SA_PerSecond: 5 per second per client IP</span></div><pre><code>&lt;SpikeArrest async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Identifier ref="client.ip"/&gt;
+    &lt;Rate&gt;5ps&lt;/Rate&gt;
+&lt;/SpikeArrest&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · Q_Hourly: fixed 100 calls per hour for everyone</span></div><pre><code>&lt;Quota async="false" continueOnError="false" enabled="true" type="rollingwindow" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Allow count="100"/&gt;
+    &lt;Interval&gt;1&lt;/Interval&gt;
+    &lt;TimeUnit&gt;hour&lt;/TimeUnit&gt;
+    &lt;Distributed&gt;true&lt;/Distributed&gt;
+    &lt;Synchronous&gt;true&lt;/Synchronous&gt;
+&lt;/Quota&gt;</code></pre></div>
+    <table>
+      <thead><tr><th>Setting</th><th>Values</th><th>Effect</th></tr></thead>
+      <tbody>
+        <tr><td><code>Rate</code></td><td><code>Nps</code> or <code>Npm</code></td><td>Calls are spread evenly: <code>30pm</code> allows roughly one call every 2 seconds per runtime node</td></tr>
+        <tr><td><code>Identifier</code></td><td>Any variable</td><td>Separate counters per value (app, IP, partner)</td></tr>
+        <tr><td>Quota <code>type</code></td><td>Default, <code>calendar</code>, <code>rollingwindow</code>, <code>flexi</code> (check SAP Help)</td><td>Calendar needs StartTime and resets on fixed boundaries; rolling window looks back over the interval</td></tr>
+        <tr><td><code>Distributed</code></td><td>true / false</td><td>Shared counter across runtime nodes; use true for contractual limits</td></tr>
+        <tr><td><code>Synchronous</code></td><td>true / false</td><td>Update the shared counter immediately; slightly slower but exact</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.5 Assign Message: more patterns</h3>
+    <div class="code"><div class="code-head"><span>XML · AM_MockResponse: return a fixed answer without calling the back end</span></div><pre><code>&lt;AssignMessage async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Set&gt;
+        &lt;Payload contentType="application/json"&gt;{"status":"UP","api":"ABC_OrderAck_API","version":"1"}&lt;/Payload&gt;
+        &lt;StatusCode&gt;200&lt;/StatusCode&gt;
+    &lt;/Set&gt;
+    &lt;AssignVariable&gt;
+        &lt;Name&gt;abc.mock&lt;/Name&gt;
+        &lt;Value&gt;true&lt;/Value&gt;
+    &lt;/AssignVariable&gt;
+    &lt;IgnoreUnresolvedVariables&gt;true&lt;/IgnoreUnresolvedVariables&gt;
+    &lt;AssignTo createNew="false" type="response"&gt;response&lt;/AssignTo&gt;
+&lt;/AssignMessage&gt;</code></pre></div>
+    <p>Attach it to a conditional flow <code>proxy.pathsuffix MatchesPath "/health" and request.verb = "GET"</code> together with a route rule that has no target endpoint for that condition. You get a health endpoint that never touches CPI.</p>
+    <div class="code"><div class="code-head"><span>XML · AM_CopyCorrelation: copy a consumer header to the CPI call under the SAP name</span></div><pre><code>&lt;AssignMessage async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Set&gt;
+        &lt;Headers&gt;
+            &lt;Header name="SAP_ApplicationID"&gt;{request.header.X-Partner-Order-Ref}&lt;/Header&gt;
+        &lt;/Headers&gt;
+    &lt;/Set&gt;
+    &lt;IgnoreUnresolvedVariables&gt;true&lt;/IgnoreUnresolvedVariables&gt;
+    &lt;AssignTo createNew="false" type="request"&gt;request&lt;/AssignTo&gt;
+&lt;/AssignMessage&gt;</code></pre></div>
+    <p>CPI searches messages by the application ID (Topic 8), so the partner's own reference becomes searchable in Monitor. Remember to allow the header in the iFlow's runtime configuration if you read it there.</p>
+
+    <h3>5.6 Extract Variables from XML</h3>
+    <div class="code"><div class="code-head"><span>XML · EV_OrderId: read OrderID from the incoming order</span></div><pre><code>&lt;ExtractVariables async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Source&gt;request&lt;/Source&gt;
+    &lt;XMLPayload&gt;
+        &lt;Variable name="orderId" type="string"&gt;
+            &lt;XPath&gt;/Orders/Order/OrderID&lt;/XPath&gt;
+        &lt;/Variable&gt;
+    &lt;/XMLPayload&gt;
+    &lt;VariablePrefix&gt;abc&lt;/VariablePrefix&gt;
+&lt;/ExtractVariables&gt;</code></pre></div>
+    <p>Result: <code>abc.orderId</code> = <code>4500000101</code>. Namespaced payloads need a <code>&lt;Namespaces&gt;</code> element with prefixes (as in Topic 9 Namespace Mapping).</p>
+
+    <h3>5.7 Raise Fault for validation</h3>
+    <div class="code"><div class="code-head"><span>XML · RF_MissingOrderId (condition: abc.orderId = null or abc.orderId = "")</span></div><pre><code>&lt;RaiseFault async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;FaultResponse&gt;
+        &lt;Set&gt;
+            &lt;Payload contentType="application/json"&gt;{"error":"ORDER_ID_MISSING","message":"OrderID is mandatory"}&lt;/Payload&gt;
+            &lt;StatusCode&gt;400&lt;/StatusCode&gt;
+            &lt;ReasonPhrase&gt;Bad Request&lt;/ReasonPhrase&gt;
+        &lt;/Set&gt;
+    &lt;/FaultResponse&gt;
+    &lt;IgnoreUnresolvedVariables&gt;true&lt;/IgnoreUnresolvedVariables&gt;
+&lt;/RaiseFault&gt;</code></pre></div>
+
+    <h3>5.8 JSON to XML and XML to JSON</h3>
+    <div class="code"><div class="code-head"><span>XML · J2X_Request: accept JSON from mobile apps, send XML to CPI</span></div><pre><code>&lt;JSONToXML async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Options&gt;
+        &lt;NullValue&gt;NULL&lt;/NullValue&gt;
+    &lt;/Options&gt;
+    &lt;OutputVariable&gt;request&lt;/OutputVariable&gt;
+    &lt;Source&gt;request&lt;/Source&gt;
+&lt;/JSONToXML&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · X2J_Response: return JSON to the mobile app</span></div><pre><code>&lt;XMLToJSON async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Options&gt;
+        &lt;RecognizeNumber&gt;true&lt;/RecognizeNumber&gt;
+        &lt;RecognizeBoolean&gt;true&lt;/RecognizeBoolean&gt;
+    &lt;/Options&gt;
+    &lt;OutputVariable&gt;response&lt;/OutputVariable&gt;
+    &lt;Source&gt;response&lt;/Source&gt;
+&lt;/XMLToJSON&gt;</code></pre></div>
+    <p>Condition the request conversion on <code>request.header.Content-Type = "application/json"</code> and the response conversion on <code>request.header.Accept = "application/json"</code>, so XML clients keep working. With <code>order-4500000102.json</code> the iFlow receives <code>&lt;Orders&gt;&lt;Order&gt;&lt;OrderID&gt;4500000102&lt;/OrderID&gt;...</code>. Root element handling of the converter can differ from CPI's own converter (Topic 10); check the result in Debug.</p>
+
+    <h3>5.9 Access Control, Response Cache and JavaScript</h3>
+    <div class="code"><div class="code-head"><span>XML · AC_PartnerIPs: allow only the warehouse partner network</span></div><pre><code>&lt;AccessControl async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;IPRules noRuleMatchAction="DENY"&gt;
+        &lt;MatchRule action="ALLOW"&gt;
+            &lt;SourceAddress mask="24"&gt;203.0.113.0&lt;/SourceAddress&gt;
+        &lt;/MatchRule&gt;
+    &lt;/IPRules&gt;
+&lt;/AccessControl&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · RC_Materials: cache GET responses of a material lookup API for 10 minutes</span></div><pre><code>&lt;ResponseCache async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;CacheKey&gt;
+        &lt;KeyFragment ref="request.uri" type="string"/&gt;
+    &lt;/CacheKey&gt;
+    &lt;Scope&gt;Exclusive&lt;/Scope&gt;
+    &lt;ExpirySettings&gt;
+        &lt;TimeoutInSec&gt;600&lt;/TimeoutInSec&gt;
+    &lt;/ExpirySettings&gt;
+    &lt;SkipCacheLookup&gt;request.verb != "GET"&lt;/SkipCacheLookup&gt;
+    &lt;SkipCachePopulation&gt;response.status.code != 200&lt;/SkipCachePopulation&gt;
+&lt;/ResponseCache&gt;</code></pre></div>
+    <p>Response Cache is one policy attached twice: on the proxy endpoint request (lookup; on a hit the back end is skipped) and on the response side (populate). Never use it on the order POST.</p>
+    <div class="code"><div class="code-head"><span>XML · JS_AddTrace policy</span></div><pre><code>&lt;Javascript async="false" continueOnError="false" enabled="true" timeLimit="200" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;ResourceURL&gt;jsc://addTrace.js&lt;/ResourceURL&gt;
+&lt;/Javascript&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>JavaScript · addTrace.js (script resource of the proxy)</span></div><pre><code>// Add a trace ID and the calling app to the request sent to CPI
+var app = context.getVariable("verifyapikey.VAK_CheckKey.developer.app.name") || "unknown";
+var traceId = context.getVariable("messageid");            // gateway message ID
+context.setVariable("request.header.X-ABC-Trace-Id", traceId);
+context.setVariable("abc.caller", app);
+if (app === "unknown") {
+    print("No application name found");                     // visible in Debug output
+}</code></pre></div>
+    <table>
+      <thead><tr><th>Line</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>context.getVariable</code></td><td>Reads any flow variable</td></tr>
+        <tr><td><code>messageid</code></td><td>Gateway-generated unique ID of the call (variable name from the Apigee model; confirm in Debug)</td></tr>
+        <tr><td><code>context.setVariable("request.header.X")</code></td><td>Sets a header on the request</td></tr>
+        <tr><td><code>print</code></td><td>Writes to the Debug output, not to the response</td></tr>
+        <tr><td><code>timeLimit</code></td><td>Milliseconds the script may run before it is aborted</td></tr>
+      </tbody>
+    </table>
+
+    <h3>5.10 Fault rules: shape your error contract</h3>
+    <div class="code"><div class="code-head"><span>XML · proxy endpoint fault rules (excerpt of the proxy endpoint definition)</span></div><pre><code>&lt;FaultRules&gt;
+    &lt;FaultRule name="invalid_key"&gt;
+        &lt;Step&gt;&lt;Name&gt;AM_Error401&lt;/Name&gt;&lt;/Step&gt;
+        &lt;Condition&gt;(fault.name = "InvalidApiKey") or (fault.name = "FailedToResolveAPIKey")&lt;/Condition&gt;
+    &lt;/FaultRule&gt;
+    &lt;FaultRule name="too_many"&gt;
+        &lt;Step&gt;&lt;Name&gt;AM_Error429&lt;/Name&gt;&lt;/Step&gt;
+        &lt;Condition&gt;(fault.name = "SpikeArrestViolation") or (fault.name = "QuotaViolation")&lt;/Condition&gt;
+    &lt;/FaultRule&gt;
+&lt;/FaultRules&gt;
+&lt;DefaultFaultRule name="default"&gt;
+    &lt;Step&gt;&lt;Name&gt;AM_ErrorGeneric&lt;/Name&gt;&lt;/Step&gt;
+    &lt;AlwaysEnforce&gt;false&lt;/AlwaysEnforce&gt;
+&lt;/DefaultFaultRule&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>XML · AM_Error429</span></div><pre><code>&lt;AssignMessage async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Set&gt;
+        &lt;Payload contentType="application/json"&gt;{"error":"RATE_LIMIT","message":"Too many requests, retry later"}&lt;/Payload&gt;
+        &lt;StatusCode&gt;429&lt;/StatusCode&gt;
+        &lt;ReasonPhrase&gt;Too Many Requests&lt;/ReasonPhrase&gt;
+        &lt;Headers&gt;&lt;Header name="Retry-After"&gt;60&lt;/Header&gt;&lt;/Headers&gt;
+    &lt;/Set&gt;
+    &lt;IgnoreUnresolvedVariables&gt;true&lt;/IgnoreUnresolvedVariables&gt;
+    &lt;AssignTo createNew="false" type="response"&gt;response&lt;/AssignTo&gt;
+&lt;/AssignMessage&gt;</code></pre></div>
+    <div class="callout warn"><span class="c-title">Fault names</span>The fault names above follow the Apigee model. Before relying on them, trigger each error once with Debug running and read the exact <code>fault.name</code> value. Fault rules are edited in the proxy endpoint definition; some releases offer a UI for them, others require editing the exported proxy XML and re-importing it (check SAP Help).</div>
+
+    <h3>Variation 1: proxy for the S/4HANA Cloud sandbox</h3>
+    <p>The Business Accelerator Hub sandbox requires your personal key in a header named <code>APIKey</code>. You want internal teams to call a proxy with <em>their own</em> key while the sandbox key stays hidden.</p>
+    <ol class="steps">
+      <li><strong>Provider</strong> Create <code>SAP_SANDBOX</code>, type Internet, host <code>sandbox.api.sap.com</code>, port 443, SSL on.</li>
+      <li><strong>KVM</strong> Create encrypted map <code>ABC_Sandbox</code> with entry <code>apikey</code> = your sandbox key.</li>
+      <li><strong>Proxy</strong> Create <code>ABC_S4_BusinessPartner_API</code>, provider <code>SAP_SANDBOX</code>, URL <code>/s4hanacloud/sap/opu/odata/sap/API_BUSINESS_PARTNER</code>, base path <code>/abc/s4/bp/v1</code>, Service Type OData.</li>
+      <li><strong>Policies</strong> Proxy PreFlow: Verify API Key on <code>request.header.X-ABC-Key</code>. Target PreFlow: KVM Get into <code>private.sandbox.key</code>, then Assign Message below.</li>
+    </ol>
+    <div class="code"><div class="code-head"><span>XML · AM_SandboxKey</span></div><pre><code>&lt;AssignMessage async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Remove&gt;&lt;Headers&gt;&lt;Header name="X-ABC-Key"/&gt;&lt;/Headers&gt;&lt;/Remove&gt;
+    &lt;Set&gt;&lt;Headers&gt;&lt;Header name="APIKey"&gt;{private.sandbox.key}&lt;/Header&gt;&lt;/Headers&gt;&lt;/Set&gt;
+    &lt;IgnoreUnresolvedVariables&gt;false&lt;/IgnoreUnresolvedVariables&gt;
+    &lt;AssignTo createNew="false" type="request"&gt;request&lt;/AssignTo&gt;
+&lt;/AssignMessage&gt;</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · read three business partners through the proxy</span></div><pre><code>curl -s "https://&lt;apim-runtime-host&gt;/abc/s4/bp/v1/A_BusinessPartner?\$top=3&amp;\$format=json" \
+  -H "X-ABC-Key: $APIKEY" | jq '.d.results[].BusinessPartner'</code></pre></div>
+
+    <h3>Variation 2: on-premise S/4HANA S4D through Cloud Connector</h3>
+    <p>Create provider <code>ABC_S4D_ONPREM</code> with type <strong>On Premise</strong>, host <code>s4d-virtual</code>, port <code>44300</code>, Location ID <code>ABC_PUNE</code>, and the catalog path prefix <code>/sap/opu/odata/IWFND/CATALOGSERVICE;v=2</code> for discovery. In Cloud Connector (<a href="31-cloud-connector.html">Topic 31</a>) expose <code>/sap/opu/odata/sap/</code> on that virtual host to the subaccount. Back-end authentication is again a policy: Basic Authentication Encode with a technical S/4 user from an encrypted KVM, or principal propagation for user-specific calls (advanced; check SAP Help). The S/4 OData specifics such as CSRF tokens for writes are in <a href="32-s4hana-odata-adapter.html">Topic 32</a>.</p>
+
+    <h3>Variation 3: OAuth for consumers instead of API keys</h3>
+    <p>Replace <code>VAK_CheckKey</code> with <code>OA_VerifyToken</code> (5.2) and change the Quota and Spike Arrest identifiers to <code>client_id</code> (the OAuth variable name; confirm in Debug). Consumers first call <code>/abc/oauth</code> with application key and secret. This is stronger than an API key alone because tokens expire and the secret never travels on business calls.</p>
+
+    <h3>Variation 4: simplest CPI authentication with Basic Authentication</h3>
+    <p>If you do not want a token call, encode clientid and clientsecret straight into the request to CPI. CPI's runtime accepts basic authentication with service key credentials (Topic 7). Fewer moving parts, but the secret travels on every call.</p>
+    <div class="code"><div class="code-head"><span>XML · BA_CpiDirect (target PreFlow, after KVM_GetCpiCreds)</span></div><pre><code>&lt;BasicAuthentication async="false" continueOnError="false" enabled="true" xmlns="http://www.sap.com/apimgmt"&gt;
+    &lt;Operation&gt;Encode&lt;/Operation&gt;
+    &lt;IgnoreUnresolvedVariables&gt;false&lt;/IgnoreUnresolvedVariables&gt;
+    &lt;User ref="private.cpi.clientid"/&gt;
+    &lt;Password ref="private.cpi.clientsecret"/&gt;
+    &lt;AssignTo createNew="false"&gt;request.header.Authorization&lt;/AssignTo&gt;
+&lt;/BasicAuthentication&gt;</code></pre></div>
+
+    <h3>Variation 5: policy template for every CPI-backed proxy</h3>
+    <ol class="steps">
+      <li><strong>Save as template</strong> In <code>ABC_OrderAck_API</code> open <strong>Policies</strong>, choose <span class="path">Policy Template → Save as</span>, name <code>ABC_CPI_Backend_Auth</code> (label may differ by release).</li>
+      <li><strong>Apply</strong> In a new proxy, <span class="path">Policies → Policy Template → Apply</span>, select the template. The policies are copied into the same flows.</li>
+      <li><strong>Check names</strong> Policy names must be unique per proxy; conflicts are reported on apply.</li>
+    </ol>
+    <p>SAP also publishes ready-made policy templates on the Business Accelerator Hub (search for "policy template"). Availability changes over time, so treat any SAP template as a starting point and review every policy before use.</p>
+
+    <h3>Variation 6: practise the concepts locally with open-source gateways</h3>
+    <p>No open-source product runs SAP policy XML, but the ideas (proxy, key auth, rate limiting, header injection) are identical in open-source gateways. The example uses <strong>Kong Gateway OSS</strong> in DB-less mode with WireMock as the back end.</p>
+    <div class="code"><div class="code-head"><span>YAML · kong.yml (declarative config)</span></div><pre><code>_format_version: "3.0"
+services:
+  - name: orderack
+    url: http://wiremock:8080/http/abc/order/ack
+    routes:
+      - name: orderack-route
+        paths: ["/abc/orderack/v1"]
+        strip_path: true
+    plugins:
+      - name: key-auth
+        config: { key_names: ["APIKey"], hide_credentials: true }
+      - name: rate-limiting
+        config: { minute: 30, day: 5000, policy: local }
+      - name: request-transformer
+        config:
+          add:
+            headers: ["Authorization:Bearer demo-cpi-token"]
+consumers:
+  - username: abc-warehouse
+    keyauth_credentials:
+      - key: wh-demo-key-123</code></pre></div>
+    <div class="code"><div class="code-head"><span>Bash · run WireMock and Kong, then test</span></div><pre><code>docker network create apilab
+docker run -d --name wiremock --network apilab -v "$PWD/mappings:/home/wiremock/mappings" wiremock/wiremock:3.5.4
+docker run -d --name kong --network apilab -p 8000:8000 \
+  -e KONG_DATABASE=off -e KONG_DECLARATIVE_CONFIG=/kong/kong.yml \
+  -e KONG_PROXY_LISTEN=0.0.0.0:8000 -v "$PWD:/kong" kong:3.6
+
+curl -i -X POST http://localhost:8000/abc/orderack/v1 -H "APIKey: wh-demo-key-123" \
+  -H "Content-Type: application/xml" --data-binary @order-4500000101.xml</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · mappings/orderack.json (WireMock stub)</span></div><pre><code>{
+  "request": { "method": "POST", "url": "/http/abc/order/ack" },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/xml" },
+    "body": "&lt;OrderAck&gt;&lt;OrderID&gt;4500000101&lt;/OrderID&gt;&lt;Status&gt;RECEIVED&lt;/Status&gt;&lt;/OrderAck&gt;"
+  }
+}</code></pre></div>
+    <table>
+      <thead><tr><th>SAP API Management</th><th>Kong Gateway OSS</th><th>Apache APISIX</th><th>Tyk OSS</th></tr></thead>
+      <tbody>
+        <tr><td>API proxy</td><td>Service + Route</td><td>Route + Upstream</td><td>API definition</td></tr>
+        <tr><td>Verify API Key</td><td><code>key-auth</code> plugin</td><td><code>key-auth</code> plugin</td><td>Auth token / key</td></tr>
+        <tr><td>Spike Arrest / Quota</td><td><code>rate-limiting</code></td><td><code>limit-req</code>, <code>limit-count</code></td><td>Rate limit and quota on keys/policies</td></tr>
+        <tr><td>Assign Message</td><td><code>request-transformer</code></td><td><code>proxy-rewrite</code></td><td>Header injection middleware</td></tr>
+        <tr><td>Application / product</td><td>Consumer</td><td>Consumer</td><td>Key + policy</td></tr>
+        <tr><td>Developer Hub</td><td>Not in OSS core</td><td>Not in core</td><td>Separate portal (commercial)</td></tr>
+      </tbody>
+    </table>
+    <p>Links: <a href="https://github.com/Kong/kong" target="_blank" rel="noopener">Kong Gateway OSS</a>, <a href="https://apisix.apache.org" target="_blank" rel="noopener">Apache APISIX</a>, <a href="https://github.com/TykTechnologies/tyk" target="_blank" rel="noopener">Tyk OSS gateway</a>. Plugin names are from the projects' documentation; check the docs of the version you run.</p>
+  </section>
+
+  <!-- ============ CHAPTER 6 ============ -->
+  <section class="chapter" id="ch6">
+    <h2><span class="ch-num">Chapter 6</span>Real-World Scenario (ABC Manufacturing)</h2>
+    <h3>Business requirement</h3>
+    <p>ABC Manufacturing opens order submission to two partners: the warehouse partner (high volume, XML) and a new logistics provider (low volume, JSON). Requirements: no CPI credentials outside ABC; Gold tier 5,000 calls per day, Silver tier 500; bursts above 30 per minute rejected with a clear 429 JSON; every call traceable in CPI by the partner's order reference; the warehouse partner only from its fixed IP range; a single URL that survives the planned move of the back end from the Topic 7 stub to the full Topic 40 integration.</p>
+
+    <h3>Integration design</h3>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant WH as Warehouse partner
+  participant GW as APIM proxy ABC_OrderAck_API
+  participant XS as XSUAA token service
+  participant CPI as CPI iFlow
+  WH->>GW: POST /abc/orderack/v1 with APIKey
+  GW->>GW: Access Control, Verify API Key, Spike Arrest, Quota
+  GW->>GW: Lookup cached CPI token
+  GW->>XS: client credentials, only on cache miss
+  XS-->>GW: access token
+  GW->>CPI: POST with Bearer token and SAP_ApplicationID
+  CPI-->>GW: 200 OrderAck XML
+  GW-->>WH: 200 OrderAck XML or JSON
+</pre>
+      <div class="diagram-caption">Figure: One proxy, two consumer types, one cached CPI token.</div>
+    </div>
+
+    <h3>Configuration decisions</h3>
+    <table>
+      <thead><tr><th>Decision</th><th>Choice</th><th>Reason</th></tr></thead>
+      <tbody>
+        <tr><td>Consumer authentication</td><td>API key (warehouse), OAuth via API Management (logistics)</td><td>Warehouse system only supports static headers; logistics provider's platform supports OAuth</td></tr>
+        <tr><td>Tiers</td><td>Products <code>ABC_Partner_Orders_Gold</code> (5000/day) and <code>ABC_Partner_Orders_Silver</code> (500/day)</td><td>Quota reads limits from the product, so one proxy serves both tiers</td></tr>
+        <tr><td>CPI authentication</td><td>Cached OAuth token via Service Callout</td><td>Secret stays in encrypted KVM; one token call per ~50 minutes</td></tr>
+        <tr><td>JSON support</td><td>Conditional JSON to XML / XML to JSON</td><td>The iFlow stays XML-only</td></tr>
+        <tr><td>Traceability</td><td>Assign Message copies <code>X-Partner-Order-Ref</code> to <code>SAP_ApplicationID</code></td><td>Support finds messages in CPI by the partner's reference</td></tr>
+        <tr><td>IP restriction</td><td>Access Control conditioned on the warehouse app name</td><td>Only the partner with a fixed range is restricted</td></tr>
+        <tr><td>Versioning</td><td>Base path <code>/v1</code>; future breaking change goes to <code>/v2</code></td><td>Partners migrate on their own schedule</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Test data in, result out</h3>
+    <div class="code"><div class="code-head"><span>Bash · logistics provider sends JSON and asks for JSON</span></div><pre><code>curl -i -X POST "$PROXY" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -H "Accept: application/json" \
+  -H "X-Partner-Order-Ref: LOG-2026-0042" --data-binary @order-4500000102.json</code></pre></div>
+    <div class="code"><div class="code-head"><span>JSON · expected response</span></div><pre><code>{
+  "OrderAck": {
+    "OrderID": 4500000102,
+    "Status": "RECEIVED",
+    "ReceivedAt": "2026-12-02T10:20:05",
+    "MessageId": "AGb3...cpi-message-id..."
+  }
+}</code></pre></div>
+    <p>Note <code>RecognizeNumber</code> turned the order ID into a number. If partners need it as a string (leading zeros in other IDs), set <code>RecognizeNumber</code> to false.</p>
+
+    <h3>How it is monitored in production</h3>
+    <ul>
+      <li><strong>API analytics</strong> (<span class="path">Monitor → APIs</span> or Analyze in older UIs): calls per application, error rates, response time split into proxy and target time. A weekly report goes to the partner managers.</li>
+      <li><strong>CPI monitoring</strong>: messages by application ID (Topic 8), alerts from exception subprocesses (Topic 27).</li>
+      <li><strong>Quota approaching limit</strong>: the response headers or variables from Quota can be logged; many teams add a Message Logging policy to an external log server (check SAP Help for the policy and syslog options).</li>
+    </ul>
+  </section>
+
+  <!-- ============ CHAPTER 7 ============ -->
+  <section class="chapter" id="ch7">
+    <h2><span class="ch-num">Chapter 7</span>Testing, Monitoring &amp; Validation</h2>
+    <h3>7.1 Test console</h3>
+    <p>The API portal has a <strong>Test</strong> area (<span class="path">Test → APIs</span> or a test console inside the proxy, label may differ by release). Choose the proxy, method POST, add header <code>APIKey</code>, paste the order XML and click <strong>Send</strong>. It calls the real runtime, so quotas count.</p>
+
+    <h3>7.2 Debug tool, click by click</h3>
+    <ol class="steps">
+      <li><strong>Open the proxy</strong> <span class="path">Design → APIs → ABC_OrderAck_API</span>.</li>
+      <li><strong>Start debugging</strong> Click <strong>Debug</strong>, then <strong>Start Debug</strong>. The session records live calls for a limited time (a few minutes; check SAP Help for the exact duration).</li>
+      <li><strong>Send a call</strong> Run the curl command from Chapter 4.</li>
+      <li><strong>Select the call</strong> The call appears in the list with its status code. Click it.</li>
+      <li><strong>Walk the flow</strong> Each policy is shown in order with a status icon. Click <code>LC_CpiToken</code>: on the first call the cache hit flag is false, on the second it is true.</li>
+      <li><strong>Inspect variables</strong> Check <code>verifyapikey.VAK_CheckKey.developer.app.name</code>, <code>ratelimit.Q_DailyPerApp.used.count</code>, and the outgoing request headers. Variables prefixed <code>private.</code> are masked.</li>
+      <li><strong>Stop</strong> Click <strong>Stop Debug</strong> when done.</li>
+    </ol>
+    <div class="callout tip"><span class="c-title">What you should see</span>Green markers on every policy and a target call with status 200. On the second call, BA_EncodeCpi, SC_GetCpiToken, EV_Token and PC_CpiToken are skipped (condition false), proving the cache works.</div>
+
+    <h3>7.3 Analytics</h3>
+    <p>Open <span class="path">Monitor → APIs</span> (or <strong>Analyze</strong> in the API portal). Typical dashboards show API traffic, error count, response time (total, target), top APIs and top applications. Data appears with a delay of several minutes. Filter by <code>ABC_OrderAck_API</code> and by application <code>ABC_Warehouse_App</code>. Custom reports with your own dimensions are possible in some releases (check SAP Help).</p>
+
+    <h3>7.4 Expected results</h3>
+    <table>
+      <thead><tr><th>Test case</th><th>Input</th><th>Expected result</th><th>How to verify</th></tr></thead>
+      <tbody>
+        <tr><td>1. Happy path</td><td>Valid key, order 4500000101 XML</td><td>200, OrderAck XML</td><td>curl output, CPI message Completed</td></tr>
+        <tr><td>2. Missing key</td><td>No APIKey header</td><td>401, fault about unresolved API key</td><td>Debug: VAK_CheckKey red; no CPI message</td></tr>
+        <tr><td>3. Wrong key</td><td><code>APIKey: wrong-key</code></td><td>401, invalid API key fault</td><td>Debug, analytics error count</td></tr>
+        <tr><td>4. Key of app not subscribed to this product</td><td>Key from another product</td><td>401, key not valid for this resource</td><td>Debug fault name</td></tr>
+        <tr><td>5. Burst</td><td>10 calls within a few seconds</td><td>Some 429 (or 500 by release) with spike arrest fault</td><td>Loop output, Debug</td></tr>
+        <tr><td>6. Quota exhausted</td><td>Set product quota to 3, send 4 calls</td><td>4th call rejected with quota fault</td><td><code>ratelimit.*.available.count</code> in Debug</td></tr>
+        <tr><td>7. Token caching</td><td>Two calls 10 s apart</td><td>Only first call runs SC_GetCpiToken</td><td>Debug skipped steps</td></tr>
+        <tr><td>8. Wrong KVM secret</td><td>Overwrite clientsecret with garbage, clear cache or wait</td><td>Error from token endpoint, then 401 from CPI or failed Extract Variables</td><td>Debug: SC_GetCpiToken response 401</td></tr>
+        <tr><td>9. Consumer key not leaked</td><td>Valid call with trace on in CPI</td><td>No <code>APIKey</code> header arrives in CPI</td><td>CPI trace of the message (Topic 8)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ CHAPTER 8 ============ -->
+  <section class="chapter" id="ch8">
+    <h2><span class="ch-num">Chapter 8</span>Errors &amp; Troubleshooting</h2>
+
+    <h3>Problem 1: 401 from the proxy even with a key</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>HTTP 401 with an invalid API key style fault</td><td>curl, Debug on VAK_CheckKey</td><td>Proxy not in the product the app is subscribed to; app not approved; key copied with a space; product changed but not republished</td><td><span class="path">Engage → Products → ABC_Partner_Orders</span>: confirm the API is listed; check app status in Developer Hub; retest</td><td>One product per contract; test every new key with curl before sending to the partner</td></tr></tbody>
+    </table>
+
+    <h3>Problem 2: 401 from CPI behind the proxy</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Proxy passes, target response 401, no message in CPI</td><td>Debug: target response</td><td>Authorization header not set (Assign Message condition false, empty token), wrong KVM values, service key deleted or regenerated</td><td>Check <code>cpi.token</code> in Debug; update KVM; invalidate the cache (wait for expiry or change the cache key)</td><td>Document which service key the KVM uses; rotate KVM and key together</td></tr></tbody>
+    </table>
+
+    <h3>Problem 3: 404 from the gateway</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>404 and the call does not appear in Debug</td><td>curl</td><td>Wrong host or base path, proxy not deployed, different virtual host</td><td>Copy the API Proxy URL from the overview; redeploy</td><td>Publish the URL in the Developer Hub docs, not by email</td></tr></tbody>
+    </table>
+
+    <h3>Problem 4: 404 or 405 from CPI</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Target returns 404</td><td>Debug target request URL</td><td>Path suffix appended (<code>/abc/orderack/v1/orders</code> becomes <code>/http/abc/order/ack/orders</code>), or iFlow undeployed</td><td>Call the proxy without suffix, or rewrite the path; check the iFlow is Started</td><td>Design resources to match iFlow addresses, or use one iFlow address per resource</td></tr></tbody>
+    </table>
+
+    <h3>Problem 5: policy will not save</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>Editor shows an XML error, Update disabled</td><td>Policy editor</td><td>Malformed XML, wrong namespace, unescaped <code>&lt;</code> in a condition, unknown element</td><td>Validate in VS Code/VSCodium; compare with SAP Help sample</td><td>Keep policies in Git as files (export the proxy)</td></tr></tbody>
+    </table>
+
+    <h3>Problem 6: timeouts on long iFlows</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>504 or gateway timeout fault, but CPI message Completed later</td><td>Analytics, CPI Monitor</td><td>Proxy target timeout shorter than iFlow processing</td><td>Increase target timeout properties within the documented maximum, or make the API asynchronous (202 plus JMS in CPI, Topic 27)</td><td>Never expose long-running synchronous iFlows</td></tr></tbody>
+    </table>
+
+    <h3>Problem 7: everyone hits the quota at once</h3>
+    <table>
+      <thead><tr><th>Symptom</th><th>Where you see it</th><th>Root cause</th><th>Fix</th><th>Prevention</th></tr></thead>
+      <tbody><tr><td>All partners rejected after 5,000 total calls</td><td>Analytics, complaints</td><td>Quota without <code>Identifier</code> shares one counter</td><td>Add <code>Identifier ref="verifyapikey.VAK_CheckKey.client_id"</code></td><td>Review every Quota for an identifier</td></tr></tbody>
+    </table>
+
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["Call fails"] --> B{"Visible in Debug?"}
+  B -->|"No"| C["Check host, base path, deployment"]
+  B -->|"Yes"| D{"Which step is red?"}
+  D -->|"Verify API Key"| E["Check product, app, key"]
+  D -->|"Spike Arrest or Quota"| F["Check rate, identifier, product quota"]
+  D -->|"Service Callout"| G["Check KVM values and token URL"]
+  D -->|"Target call"| H{"Status from CPI?"}
+  H -->|"401"| I["Check Authorization header and token"]
+  H -->|"404"| J["Check path suffix and iFlow status"]
+  H -->|"500"| K["Open CPI Monitor message"]
+</pre>
+      <div class="diagram-caption">Figure: Troubleshooting decision tree. Start with Debug: if the call is not there, the problem is before the proxy.</div>
+    </div>
+  </section>
+
+  <!-- ============ CHAPTER 9 ============ -->
+  <section class="chapter" id="ch9">
+    <h2><span class="ch-num">Chapter 9</span>In the Trenches: 5-Year Nuance</h2>
+    <ul>
+      <li><strong>An API key is identification, not strong authentication.</strong> For partners on the internet combine it with IP restriction, mutual TLS, or move to OAuth. Keys leak through logs and screenshots.</li>
+      <li><strong>Spike Arrest is per node and smoothed.</strong> <code>30pm</code> does not allow 30 calls in the first second. Batch-sending partners get rejected unexpectedly; agree a rate or use <code>Npm</code> with a higher value plus Quota for the contract.</li>
+      <li><strong>Token caching matters at scale.</strong> Without caching, each business call costs two HTTP calls and the token service may throttle you.</li>
+      <li><strong>Environment differences belong in KVMs and providers.</strong> Policies identical in dev, QA and prod; only the provider host and KVM values differ. That makes transport (Topic 38) painless.</li>
+      <li><strong>Path suffix forwarding</strong> is a silent default. Decide explicitly whether the proxy is a 1:1 pass-through or a facade.</li>
+      <li><strong>Don't build business logic in JavaScript policies.</strong> Mapping and orchestration belong in CPI, where they are monitored and transported with the iFlow.</li>
+      <li><strong>Error contract first.</strong> Define the JSON error format and status codes for consumers before go-live, implement them with fault rules, and keep them stable.</li>
+      <li><strong>Analytics is not an audit log.</strong> Retention is limited. For regulatory audit, log to your own store.</li>
+    </ul>
+    <table>
+      <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+      <tbody>
+        <tr><td>Put <code>/v1</code> in every base path from day one</td><td>Change response structures in place</td></tr>
+        <tr><td>Store secrets in encrypted KVMs, read into <code>private.</code> variables</td><td>Hard-code client secrets in Assign Message</td></tr>
+        <tr><td>Remove consumer credentials before calling the back end</td><td>Forward <code>APIKey</code> or partner tokens into CPI</td></tr>
+        <tr><td>Use Quota with an Identifier and product-driven limits</td><td>Use one global Quota for all partners</td></tr>
+        <tr><td>Cache back-end tokens with expiry below token lifetime</td><td>Call the token endpoint on every request</td></tr>
+        <tr><td>Name policies by type prefix (VAK_, SA_, Q_, AM_, SC_)</td><td>Keep default names like "Verify-API-Key-1"</td></tr>
+        <tr><td>Export proxies and keep them in Git</td><td>Rely on the portal as the only copy</td></tr>
+        <tr><td>Use Response Cache only for idempotent reads</td><td>Cache POST responses</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn"><span class="c-title">War story: the quota that reset at the wrong time</span>A distributor's daily quota was a calendar quota with StartTime in UTC. The distributor in New Zealand sent its overnight batch shortly after its local midnight, which was still the previous UTC day, and hit the limit every night. Lesson: choose calendar vs rolling window deliberately and document the reset time in the consumer's time zone.</div>
+    <div class="callout warn"><span class="c-title">War story: the rotated service key</span>An administrator deleted "unused" service keys in the CPI subaccount. The proxy's KVM held one of them. All partner calls failed with 401 from CPI, yet the proxy analytics showed "target errors" only. Lesson: give the proxy's service key a telling name (<code>abc-apim-to-cpi</code>), document it in the KVM description, and monitor target 401s with an alert.</div>
+    <div class="callout warn"><span class="c-title">War story: the leaking query parameter</span>A team accepted <code>?apikey=</code> in the URL for convenience. Keys appeared in proxy logs of the partner's corporate network and in a shared screenshot. Lesson: header only, and rotate keys when in doubt (regenerate in the Developer Hub).</div>
+  </section>
+
+  <!-- ============ CHAPTER 10 ============ -->
+  <section class="chapter" id="ch10">
+    <h2><span class="ch-num">Chapter 10</span>Interview &amp; Assessment</h2>
+    <h3>Beginner</h3>
+    <details class="qa"><summary>Q1. What are the three parts of API Management in Integration Suite?</summary><div class="answer"><p>The API portal (Design APIs: providers, proxies, policies, products, analytics), the Developer Hub (formerly API business hub enterprise: consumers discover products and create applications to get keys) and the API runtime (gateway that executes proxies and policies).</p></div></details>
+    <details class="qa"><summary>Q2. What is the difference between an API provider and an API proxy?</summary><div class="answer"><p>The provider is a reusable connection to a back-end system (host, port, connectivity type such as Internet, On Premise via Cloud Connector, or Cloud Integration). The proxy is the managed facade consumers call, with its base path, policies and a target that usually references a provider.</p></div></details>
+    <details class="qa"><summary>Q3. What is the difference between proxy endpoint and target endpoint?</summary><div class="answer"><p>The proxy endpoint faces the consumer (base path, virtual host, consumer-side flows). The target endpoint faces the back end (URL or provider, back-end-side flows). Consumer checks go in the proxy endpoint; back-end credentials in the target endpoint.</p></div></details>
+    <details class="qa"><summary>Q4. Spike Arrest vs Quota?</summary><div class="answer"><p>Spike Arrest protects the back end from bursts by smoothing traffic over short intervals (per second or minute). Quota enforces a business limit over longer periods (hour, day, month), typically per application and from the product.</p></div></details>
+    <details class="qa"><summary>Q5. How does a consumer get an API key?</summary><div class="answer"><p>An administrator publishes a product containing the proxy. The consumer creates an application in the Developer Hub and subscribes it to the product; the application then shows an application key and secret.</p></div></details>
+    <h3>Scenario-based</h3>
+    <details class="qa"><summary>Q6. A partner must call a CPI iFlow without holding CPI credentials. Design it.</summary><div class="answer"><p>Proxy with provider pointing to the CPI runtime host; Verify API Key (or OAuth) in proxy PreFlow; Spike Arrest and Quota; in target PreFlow read CPI client ID and secret from an encrypted KVM, get a token via Service Callout (cached with Lookup/Populate Cache) and set <code>Authorization: Bearer</code> with Assign Message, removing the consumer key. Alternative: Basic Authentication Encode with the same KVM values.</p></div></details>
+    <details class="qa"><summary>Q7. Gold partners get 10,000 calls a day, Silver 1,000, using one proxy. How?</summary><div class="answer"><p>Two products with different quota settings containing the same proxy. One Quota policy with <code>countRef</code>, <code>Interval ref</code> and <code>TimeUnit ref</code> pointing to the product quota variables of the Verify API Key policy, and Identifier = client ID.</p></div></details>
+    <details class="qa"><summary>Q8. A mobile app sends JSON but the iFlow expects XML. Options?</summary><div class="answer"><p>Conditional JSON to XML on the request and XML to JSON on the response in the proxy, based on Content-Type and Accept. Or convert inside CPI (Topic 10). Keep conversion in one place and test edge cases such as arrays with one element.</p></div></details>
+    <details class="qa"><summary>Q9. You need a health check URL that does not touch the back end.</summary><div class="answer"><p>Conditional flow for <code>GET /health</code> with an Assign Message that builds the response, and a route rule without target endpoint for that condition.</p></div></details>
+    <details class="qa"><summary>Q10. You must expose an on-premise S/4HANA OData service to a cloud app.</summary><div class="answer"><p>Cloud Connector with virtual host <code>s4d-virtual:44300</code> and location <code>ABC_PUNE</code>; API provider of type On Premise with that host, port and location ID; proxy discovered from the catalog; consumer auth with key or OAuth; back-end auth with a technical user (Basic Authentication from KVM) or principal propagation.</p></div></details>
+    <h3>Troubleshooting</h3>
+    <details class="qa"><summary>Q11. Debug shows the target returned 401. Proxy policies are green. What do you check?</summary><div class="answer"><p>The outgoing Authorization header in Debug: is the token variable empty, did Assign Message run (condition), are KVM values current, was the service key regenerated, is a stale token cached.</p></div></details>
+    <details class="qa"><summary>Q12. Calls do not appear in Debug at all and return 404.</summary><div class="answer"><p>The request never matched a proxy: wrong host/virtual host, wrong base path, or the proxy is not deployed.</p></div></details>
+    <details class="qa"><summary>Q13. All consumers are blocked after a combined number of calls.</summary><div class="answer"><p>The Quota policy has no Identifier, so all callers share one counter. Add an identifier such as the client ID.</p></div></details>
+    <h3>Design / architecture</h3>
+    <details class="qa"><summary>Q14. When would you NOT put API Management in front of CPI?</summary><div class="answer"><p>For internal system-to-system flows that are not reused and not exposed (for example S/4 to CPI via IDoc or internal ProcessDirect), where it only adds latency and cost. Use it for exposed, reused, metered or partner-facing APIs.</p></div></details>
+    <details class="qa"><summary>Q15. How do you version APIs?</summary><div class="answer"><p>Non-breaking changes: new revision of the same proxy, deployed in place. Breaking changes: new proxy version with a new base path (<code>/v2</code>), both run in parallel, v1 is marked deprecated and decommissioned after an agreed period. Products may contain both during migration.</p></div></details>
+    <h3>Whiteboard case</h3>
+    <details class="qa"><summary>Q16. Draw ABC's partner API landscape for orders, stock and invoices with three partners.</summary><div class="answer"><p>Three proxies (<code>/abc/orders/v1</code>, <code>/abc/stock/v1</code>, <code>/abc/invoices/v1</code>), two products (Partner Basic: stock read; Partner Full: all three), one application per partner, one shared policy template for CPI back-end auth, KVM per environment, provider per environment (<code>ABC_CPI_DEV</code>, <code>ABC_CPI_QA</code>, <code>ABC_CPI_PROD</code>), fault rules with a common JSON error format, Response Cache only on stock GET, analytics reports per partner, and a transport path dev to QA to prod (Topic 38).</p></div></details>
+  </section>
+
+  <!-- ============ MEMORY TECHNIQUES ============ -->
+  <section class="chapter" id="memory">
+    <h2><span class="ch-num">Memory Techniques</span>Remember It Forever</h2>
+    <div class="memory">
+      <div class="mnemonic">K-S-Q-A</div>
+      <p><strong>"Keys, Speed, Quantity, Add-badge"</strong>: Verify API Key, Spike Arrest, Quota, Assign Message. The standard order in the proxy and target PreFlow.</p>
+      <p><strong>One-line trick:</strong> consumer checks at the front door (proxy endpoint), back-end badges at the back door (target endpoint).</p>
+      <p><strong>Real-life analogy:</strong> factory gate cabin: pass check, turnstile speed, daily visitor count, internal escort badge.</p>
+      <div class="flow-line"><span>Provider</span><i>→</i><span>Proxy</span><i>→</i><span>Policies</span><i>→</i><span>Product</span><i>→</i><span>Application</span><i>→</i><span>API key</span></div>
+    </div>
+    <table>
+      <thead><tr><th>Remember</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td>Policy namespace</td><td><code>http://www.sap.com/apimgmt</code></td></tr>
+        <tr><td>Flow order</td><td>PreFlow → conditional → PostFlow, request then response</td></tr>
+        <tr><td>Key header in lab</td><td><code>APIKey</code></td></tr>
+        <tr><td>Spike rate syntax</td><td><code>30pm</code>, <code>5ps</code></td></tr>
+        <tr><td>Quota per app</td><td><code>Identifier ref="verifyapikey.&lt;policy&gt;.client_id"</code></td></tr>
+        <tr><td>Masked variables</td><td><code>private.</code> prefix</td></tr>
+        <tr><td>OAuth ExpiresIn unit</td><td>Milliseconds</td></tr>
+        <tr><td>Provider types</td><td>Internet, On Premise, Cloud Integration, Open Connectors</td></tr>
+        <tr><td>Breaking change</td><td>New base path <code>/v2</code></td></tr>
+        <tr><td>Error shaping</td><td>Fault rules + Assign Message or Raise Fault</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ============ ONE-PAGE SUMMARY ============ -->
+  <section class="chapter" id="summary">
+    <h2><span class="ch-num">Revision Sheet</span>One-Page Summary</h2>
+    <div class="summary-sheet">
+      <div class="ss-head"><span>API Management: 3-minute revision</span><span>Topic 37</span></div>
+      <table>
+        <thead><tr><th>Section</th><th>What to remember</th></tr></thead>
+        <tbody>
+          <tr><td>Concept</td><td>Managed proxy layer with policies in front of iFlows and S/4HANA; products, applications and keys for consumers.</td></tr>
+          <tr><td>Why it exists</td><td>Decoupling, edge security, traffic control, analytics, consumer self-service.</td></tr>
+          <tr><td>Key settings</td><td>Provider type/host/port/location ID; proxy base path, host alias, target; product quota; application key.</td></tr>
+          <tr><td>Code to remember</td><td><code>&lt;APIKey ref="request.header.APIKey"/&gt;</code>, <code>&lt;Rate&gt;30pm&lt;/Rate&gt;</code>, Assign Message <code>Bearer {cpi.token}</code>, KVM Get into <code>private.*</code>.</td></tr>
+          <tr><td>Typical errors</td><td>401 invalid key (product), 401 from CPI (token), 404 base path, path suffix, quota without identifier, timeouts.</td></tr>
+          <tr><td>Performance tip</td><td>Cache back-end tokens; Response Cache for idempotent reads; keep policies lean.</td></tr>
+          <tr><td>Security tip</td><td>Encrypted KVM, remove consumer credentials, header not query, IP rules or OAuth for internet partners.</td></tr>
+          <tr><td>Interview one-liner</td><td>"Consumer checks in the proxy PreFlow, back-end credentials in the target PreFlow, limits from the product."</td></tr>
+          <tr><td>Memory trick</td><td>K-S-Q-A.</td></tr>
+          <tr><td>Senior tip</td><td>Policies identical across environments; only providers and KVM values differ.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ CHECK ============ -->
+  <section class="chapter" id="check">
+    <h2><span class="ch-num">Practice</span>Check Your Understanding &amp; Hands-On Project</h2>
+    <details class="qa"><summary>1. Where do you attach Verify API Key and why there?</summary><div class="answer"><p>Proxy endpoint PreFlow, request side, first (after Access Control): invalid callers are rejected before any other work.</p></div></details>
+    <details class="qa"><summary>2. Why read KVM values into variables starting with private.?</summary><div class="answer"><p>They are masked in Debug and logs, so secrets are not exposed to anyone debugging the proxy.</p></div></details>
+    <details class="qa"><summary>3. What makes a Quota product-driven?</summary><div class="answer"><p>Allow, Interval and TimeUnit reference the product quota variables populated by Verify API Key (or OAuth verification).</p></div></details>
+    <details class="qa"><summary>4. Which policy pair caches a token?</summary><div class="answer"><p>Lookup Cache (before the callout) and Populate Cache (after extraction), with the callout steps conditioned on a cache miss.</p></div></details>
+    <details class="qa"><summary>5. What is a route rule without a target endpoint good for?</summary><div class="answer"><p>Responses built by the proxy itself, such as mocks and health checks.</p></div></details>
+
+    <div class="exercise"><span class="c-title">🛠 Hands-on exercise: Stock lookup API with caching</span>
+      <p><strong>Goal:</strong> publish an iFlow <code>ABC_Partner_to_CPI_StockQuery</code> (or a WireMock stub) as <code>ABC_Stock_API</code> at <code>/abc/stock/v1</code> for GET requests <code>/materials/{id}</code>.</p>
+      <p><strong>Input:</strong> <code>GET /abc/stock/v1/materials/FG100</code> with header <code>APIKey</code>.</p>
+      <ul>
+        <li>Verify API Key, Spike Arrest 60pm per app, product <code>ABC_Partner_Stock</code> with quota 1000 per day.</li>
+        <li>Response Cache 300 seconds keyed by URI, only for 200 responses.</li>
+        <li>Fault rules returning JSON errors with 401 and 429.</li>
+        <li>Remove the <code>APIKey</code> header before the back end; set <code>X-ABC-Trace-Id</code> with a JavaScript policy.</li>
+      </ul>
+      <p><strong>Acceptance criteria:</strong> second identical GET within 5 minutes does not reach the back end (Debug shows cache hit); invalid key returns your JSON 401; burst returns your JSON 429.</p>
+      <p><strong>Stretch goal:</strong> add a <code>/v2</code> proxy returning JSON via XML to JSON and put both in the product; mark v1 deprecated.</p>
+      <details class="qa"><summary>Show solution outline</summary><div class="answer">
+        <ol>
+          <li>Provider <code>ABC_CPI_DEV</code> (or Internet provider to your WireMock via a tunnel), proxy base path <code>/abc/stock/v1</code>, resource <code>GET /materials/{id}</code>.</li>
+          <li>Proxy PreFlow request: VAK_CheckKey, SA_60pm, Q_DailyPerApp (product refs), RC_Stock (lookup side), JS_AddTrace.</li>
+          <li>Proxy PostFlow response: RC_Stock (populate side, <code>SkipCachePopulation response.status.code != 200</code>).</li>
+          <li>Target PreFlow: KVM + token or Basic Authentication, AM removing APIKey.</li>
+          <li>Fault rules on InvalidApiKey/FailedToResolveAPIKey and SpikeArrestViolation/QuotaViolation with Assign Message JSON responses (confirm fault names in Debug).</li>
+          <li>Product, publish, app, key; test with curl and Debug.</li>
+        </ol>
+      </div></details>
+    </div>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>
