@@ -4,7 +4,7 @@ window.ACADEMY_ACCESS = window.ACADEMY_ACCESS || {};
 window.ACADEMY_ACCESS["sap-cpi"] = {
   "algorithm": "PBKDF2-SHA256",
   "iterations": 250000,
-  "salt": "0ad655ebbeb11d05e241fa4085178da0",
-  "hash": "46502d3f6b3e838ddef97e1712eee06e71c9f5c624a4f4c81757c0fde3995960",
+  "salt": "20c9266a067f50e914d41c8945f6738c",
+  "hash": "be4d70dc266fd1fdc198aa4aa7dd548651f1d22c40e6c516ece90751ae788cfc",
   "updated": "2026-12-02"
 };

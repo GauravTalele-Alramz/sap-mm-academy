@@ -4,7 +4,7 @@ window.ACADEMY_ACCESS = window.ACADEMY_ACCESS || {};
 window.ACADEMY_ACCESS["sap-mm"] = {
   "algorithm": "PBKDF2-SHA256",
   "iterations": 250000,
-  "salt": "755f004c2a78937cd277076811e4afd1",
-  "hash": "311f7aec034ab7e7dfcb83cd56814d8e5c5f93c2e51ed969421a96cfe95aa7c0",
+  "salt": "ceed2bf5c9809dfabdc877519f429107",
+  "hash": "6f6cb27519d7fedebca72a8c3845484378196a99c1859dcc6491c4ff1c3091ed",
   "updated": "2026-12-02"
 };
