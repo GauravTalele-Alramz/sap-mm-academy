@@ -1,5 +1,6 @@
 """Create or rotate a track's 6-digit access code (authoring-time helper).
 
+Needs Python 3.10+.
 usage: python new_access_code.py <repo_root> <track_id> [6-digit code]
 Writes tracks/<id>/access.js with a salted PBKDF2-SHA256 hash (same format as tools/set-code.html)
 and prints the code. The code cannot be recovered from the file, so tell the user once.

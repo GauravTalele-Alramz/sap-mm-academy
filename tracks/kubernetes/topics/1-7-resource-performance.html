@@ -1,0 +1,1028 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Resource &amp; Performance Troubleshooting · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="1-7-resource-performance.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 1 · Kubernetes Cluster · 1.7</div>
+    <h1>Resource &amp; Performance Troubleshooting</h1>
+    <p>Utilization, throttling, leaks, OOM, capacity, HPA, VPA, Cluster Autoscaler, API server and etcd performance.</p>
+    <div class="hero-chips"><span>Kubernetes</span><span>Performance</span><span>Capacity</span><span>Troubleshooting</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>Find the saturated resource before changing any limit, replica count or node size. PromQL here needs Prometheus scraping the kubelet, cAdvisor, API server and etcd.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Usage unknown, <code>kubectl top</code> fails</td>
+<td><code>kubectl top node</code></td>
+<td><a href="1-7-resource-performance.html#s1">Measure Consumption</a></td>
+</tr>
+<tr>
+<td>High latency, CPU looks low</td>
+<td><code>cat /sys/fs/cgroup/cpu.stat</code></td>
+<td><a href="1-7-resource-performance.html#s2">CPU Throttling</a></td>
+</tr>
+<tr>
+<td>Memory climbs until restart</td>
+<td><code>kubectl top pod --containers</code></td>
+<td><a href="1-7-resource-performance.html#s3">Memory Leaks</a></td>
+</tr>
+<tr>
+<td>Processes killed across a node</td>
+<td><code>journalctl -k</code></td>
+<td><a href="1-7-resource-performance.html#s4">Node-Level OOM</a></td>
+</tr>
+<tr>
+<td>Is there room for more pods?</td>
+<td><code>kubectl describe nodes</code></td>
+<td><a href="1-7-resource-performance.html#s5">Capacity Planning</a></td>
+</tr>
+<tr>
+<td>Replicas do not follow load</td>
+<td><code>kubectl describe hpa</code></td>
+<td><a href="1-7-resource-performance.html#s6">HPA</a></td>
+</tr>
+<tr>
+<td>Pods evicted or wrongly sized</td>
+<td><code>kubectl get vpa -A</code></td>
+<td><a href="1-7-resource-performance.html#s7">VPA</a></td>
+</tr>
+<tr>
+<td>Node count stuck</td>
+<td>CA status ConfigMap</td>
+<td><a href="1-7-resource-performance.html#s8">Cluster Autoscaler</a></td>
+</tr>
+<tr>
+<td>Slow <code>kubectl</code>, HTTP 429</td>
+<td><code>kubectl get --raw /metrics</code></td>
+<td><a href="1-7-resource-performance.html#s9">API Server</a></td>
+</tr>
+<tr>
+<td>Slow writes, leader changes</td>
+<td>etcd fsync latency</td>
+<td><a href="1-7-resource-performance.html#s10">etcd</a></td>
+</tr>
+<tr>
+<td>High iowait</td>
+<td><code>iostat -xz 1 5</code></td>
+<td><a href="1-7-resource-performance.html#s11">Disk I/O</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Procedure 1.7.1</span>Measure CPU, Memory and Pod Consumption</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 15 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Performance</span> <span class="badge optional">Metrics</span></p>
+<h3>Purpose</h3>
+<p>Compare real usage with requests. The scheduler uses requests only.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>metrics-server must run. It holds recent samples only, no history.</li>
+<li>Use Prometheus for trends. <code>kube_*</code> metrics need kube-state-metrics.</li>
+<li>RKE2 names the Deployment <code>rke2-metrics-server</code>.</li>
+</ul>
+<h3>Procedure</h3>
+<p><strong>1. Read live usage.</strong></p>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl top node --sort-by=cpu
+kubectl top pod -A --sort-by=memory --no-headers | head -20
+kubectl top pod &lt;pod-name&gt; -n &lt;namespace&gt; --containers</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>nodes</code> and <code>pods</code> in <code>metrics.k8s.io</code></li><li><strong>What it does:</strong> Shows node, pod and container usage.</li><li><strong>Why run it:</strong> Finds the heaviest consumers quickly.</li><li><strong>When to use it:</strong> Start of any performance incident.</li><li><strong>Expected output:</strong> Node percentages are relative to allocatable.</li><li><strong>How to interpret:</strong> <code>Metrics API not available</code> means go to step 2. High usage on one node only suggests placement skew.</li></ul>
+<p><strong>2. If metrics are missing, test the aggregated API.</strong></p>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get apiservice v1beta1.metrics.k8s.io
+kubectl -n kube-system logs deployment/metrics-server --tail=50</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>apiservices</code>; <code>get</code> on <code>pods/log</code> in <code>kube-system</code></li><li><strong>What it does:</strong> Shows API availability and scrape errors.</li><li><strong>Why run it:</strong> Separates API path faults from kubelet faults.</li><li><strong>When to use it:</strong> <code>kubectl top</code> fails or HPA shows unknown.</li><li><strong>Expected output:</strong> <code>AVAILABLE</code> is <code>True</code>.</li><li><strong>How to interpret:</strong> <code>False</code> points to service, network or TLS. <code>x509</code> in the log points to kubelet serving certificates, see <a href="1-6-security-access.html#s9">TLS</a>.</li></ul>
+<p><strong>3. Compare requests with usage.</strong></p>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl describe node &lt;node-name&gt; | grep -A 10 "Allocated resources"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>nodes</code> and <code>pods</code></li><li><strong>What it does:</strong> Shows summed requests and limits per node.</li><li><strong>Why run it:</strong> Requests decide scheduling, usage decides contention.</li><li><strong>When to use it:</strong> Pods are Pending while nodes look idle.</li><li><strong>Expected output:</strong> CPU and memory requests below 100 percent.</li><li><strong>How to interpret:</strong> High requests with low usage means oversized requests. High usage with low requests means contention risk.</li></ul>
+<div class="code"><div class="code-head"><span>Usage divided by requests, per container</span></div><pre><code>sum by (namespace, pod, container) (rate(container_cpu_usage_seconds_total{container!=""}[5m]))
+  / sum by (namespace, pod, container) (kube_pod_container_resource_requests{resource="cpu"})
+
+sum by (namespace, pod, container) (container_memory_working_set_bytes{container!=""})
+  / sum by (namespace, pod, container) (kube_pod_container_resource_requests{resource="memory"})</code></pre></div>
+<h3>Verification</h3>
+<ul>
+<li><code>kubectl top</code> returns values for every Ready node.</li>
+</ul>
+<h3>Rollback</h3>
+<p>Not needed: every step is read-only.</p>
+<h3>Production Risk</h3>
+<p><strong>Low Risk.</strong> Do not add <code>--kubelet-insecure-tls</code> in production: upstream marks it for testing only.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Scenario 1.7.2</span>CPU Throttling</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 25 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Performance</span> <span class="badge optional">CPU</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>p99 latency spikes while average CPU stays below the limit.</li>
+<li>Probe timeouts or slow startup under load.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CPU limit too low for bursts</td>
+<td><code>nr_throttled</code> rises</td>
+</tr>
+<tr>
+<td>Too many threads for the quota</td>
+<td>Runtime sized to node cores</td>
+</tr>
+<tr>
+<td>Node contention, not quota</td>
+<td>Pressure high, <code>nr_throttled</code> flat</td>
+</tr>
+</tbody>
+</table></div>
+<p>A 500m limit gives 50 ms of CPU per 100 ms period. Four busy threads use it in 12.5 ms, then wait 87.5 ms.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl exec &lt;pod-name&gt; -n &lt;namespace&gt; -c &lt;container-name&gt; -- cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/cpu.stat /sys/fs/cgroup/cpu.pressure</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>create</code> on <code>pods/exec</code>; <code>cat</code> in the image</li><li><strong>What it does:</strong> Reads quota, throttle counters and CPU pressure.</li><li><strong>Why run it:</strong> Kernel counters prove throttling directly.</li><li><strong>When to use it:</strong> Latency is high but usage looks low.</li><li><strong>Expected output:</strong> <code>cpu.max</code> such as <code>50000 100000</code>; <code>max</code> means no limit.</li><li><strong>How to interpret:</strong> Run twice. Rising <code>nr_throttled</code> and <code>throttled_usec</code> prove throttling. Pressure alone suggests node contention.</li></ul>
+<div class="code"><div class="code-head"><span>Share of periods throttled</span></div><pre><code>sum by (namespace, pod, container) (rate(container_cpu_cfs_throttled_periods_total{container!=""}[5m]))
+  / sum by (namespace, pod, container) (rate(container_cpu_cfs_periods_total{container!=""}[5m]))</code></pre></div>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get deployment &lt;deployment-name&gt; -n &lt;namespace&gt; -o jsonpath='{.spec.template.spec.containers[*].resources}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>deployments</code></li><li><strong>What it does:</strong> Prints requests and limits per container.</li><li><strong>Why run it:</strong> Shows where the quota comes from.</li><li><strong>When to use it:</strong> Throttling is proven.</li><li><strong>Expected output:</strong> CPU requests on every container.</li><li><strong>How to interpret:</strong> No limit here but one in the pod: LimitRange or VPA, see <a href="1-3-pod-workload-troubleshooting.html#s16">Limits and Quota</a>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Confirm the throttle ratio during the incident.</li>
+<li>Identify the container; it may be a sidecar.</li>
+<li>Compare runtime thread count with the CPU limit.</li>
+<li>Check node CPU before raising the limit.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Throttling is the cause only if ratio and latency rise together.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl set resources deployment/&lt;deployment-name&gt; -n &lt;namespace&gt; -c &lt;container-name&gt; --limits=cpu=2 --requests=cpu=500m</code></pre></div>
+<ul>
+<li>Starts a rollout. With GitOps, change Git instead.</li>
+<li>Rollback: <code>kubectl rollout undo deployment/&lt;deployment-name&gt; -n &lt;namespace&gt;</code>.</li>
+</ul>
+<div class="callout s4"><span class="c-title">In-place resize</span>
+<p>Stable since 1.35: <code>kubectl patch pod --subresource resize</code>. The change is lost when the pod is replaced.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl rollout status deployment/&lt;deployment-name&gt; -n &lt;namespace&gt; --timeout=5m</code></pre></div>
+<p>The throttle ratio falls and p99 latency recovers at the same load.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert on sustained throttling above 25 percent together with latency.</li>
+<li>Set thread pools and <code>GOMAXPROCS</code> to match the limit.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> The change restarts pods, and higher limits can starve neighbours with low requests.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Scenario 1.7.3</span>Memory Leaks</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 30 min to several hours</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Performance</span> <span class="badge optional">Memory</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Working set climbs steadily and never returns to baseline.</li>
+<li>Regular <code>OOMKilled</code> restarts, see <a href="1-3-pod-workload-troubleshooting.html#s6">OOMKilled</a>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Pattern</th>
+<th>Likely cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>anon</code> grows at constant load</td>
+<td>Heap or native leak</td>
+</tr>
+<tr>
+<td><code>file</code> grows, <code>anon</code> flat</td>
+<td>Page cache, usually harmless</td>
+</tr>
+<tr>
+<td>Growth follows traffic, then flat</td>
+<td>Cache or pool filling</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl exec &lt;pod-name&gt; -n &lt;namespace&gt; -c &lt;container-name&gt; -- grep -E "^(anon|file|shmem|inactive_file) " /sys/fs/cgroup/memory.stat
+kubectl exec &lt;pod-name&gt; -n &lt;namespace&gt; -c &lt;container-name&gt; -- cat /sys/fs/cgroup/memory.events</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>create</code> on <code>pods/exec</code></li><li><strong>What it does:</strong> Splits memory by type; shows limit events.</li><li><strong>Why run it:</strong> Separates a real leak from page cache.</li><li><strong>When to use it:</strong> Working set keeps rising.</li><li><strong>Expected output:</strong> <code>oom_kill</code> stays 0; <code>anon</code> is stable.</li><li><strong>How to interpret:</strong> Rising <code>anon</code> is a leak candidate. Rising <code>max</code> means the limit is hit.</li></ul>
+<div class="code"><div class="code-head"><span>Hours until the limit</span></div><pre><code>(container_spec_memory_limit_bytes{namespace="payments", container="checkout-api"}
+  - container_memory_working_set_bytes{namespace="payments", container="checkout-api"})
+  / (deriv(container_memory_working_set_bytes{namespace="payments", container="checkout-api"}[6h]) &gt; 0) / 3600</code></pre></div>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl port-forward pod/&lt;pod-name&gt; -n &lt;namespace&gt; 6060:6060 &amp;
+curl -s -o heap.pprof http://127.0.0.1:6060/debug/pprof/heap</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> <code>create</code> on <code>pods/portforward</code>; pprof enabled in the app</li><li><strong>What it does:</strong> Saves a Go heap profile locally.</li><li><strong>Why run it:</strong> Names the code that holds memory.</li><li><strong>When to use it:</strong> <code>anon</code> growth is confirmed.</li><li><strong>Expected output:</strong> A non-empty <code>heap.pprof</code> file.</li><li><strong>How to interpret:</strong> Take two, an hour apart; compare with <code>go tool pprof -base</code>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Plot working set for several restarts at comparable load.</li>
+<li>Split <code>anon</code> from <code>file</code>.</li>
+<li>Compare the start of growth with the release history.</li>
+<li>Capture two heap profiles from one replica.</li>
+</ol>
+<div class="callout warn"><span class="c-title">Heap dumps are intrusive</span>
+<p>A JVM dump (<code>jcmd &lt;pid&gt; GC.heap_dump &lt;file&gt;</code>) pauses the process, can fill the disk and contains secrets. Take the replica out of traffic first.</p>
+</div>
+<h3>5. Root Cause Identification</h3>
+<p>A leak is proven when <code>anon</code> grows at constant load and profiles show the same growing allocation site.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl rollout history deployment/&lt;deployment-name&gt; -n &lt;namespace&gt;
+kubectl rollout undo deployment/&lt;deployment-name&gt; -n &lt;namespace&gt;</code></pre></div>
+<ul>
+<li>Check database schema compatibility before rolling back.</li>
+<li>To buy time, raise the limit or restart; capture the profile first.</li>
+</ul>
+<h3>7. Verification</h3>
+<ul>
+<li>Working set stays flat for two former failure intervals.</li>
+<li><code>memory.events</code> shows no new <code>oom_kill</code>.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert on predicted exhaustion, not only on <code>OOMKilled</code>.</li>
+<li>Keep <code>GOMEMLIMIT</code> or JVM <code>MaxRAMPercentage</code> below the limit.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Rollback and restarts replace pods; heap capture can pause one replica.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Scenario 1.7.4</span>Node-Level OOM Events</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 15 to 45 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Nodes</span> <span class="badge optional">Memory</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Node event <code>SystemOOM</code> with message <code>System OOM encountered</code>.</li>
+<li>Several unrelated pods restart, or the kubelet or containerd dies.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Kernel log</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>constraint=CONSTRAINT_NONE</code></td>
+<td>Whole node ran out of memory</td>
+</tr>
+<tr>
+<td><code>constraint=CONSTRAINT_MEMCG</code></td>
+<td>A cgroup limit was hit</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>Limits overcommitted, or many pods without memory limits.</li>
+<li>Reservations too small for system daemons.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get events -A --field-selector reason=SystemOOM --sort-by=.lastTimestamp</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>events</code> in all namespaces</li><li><strong>What it does:</strong> Lists node OOM events.</li><li><strong>Why run it:</strong> Shows which nodes and when.</li><li><strong>When to use it:</strong> Several pods restart together.</li><li><strong>Expected output:</strong> No events.</li><li><strong>How to interpret:</strong> Many nodes suggest a release or bad sizing. Events expire, so check the kernel log.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>journalctl -k --since "2 hours ago" --no-pager | grep -iE "oom-kill|out of memory|killed process"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root or <code>systemd-journal</code> group</li><li><strong>What it does:</strong> Shows OOM type, victim and memory size.</li><li><strong>Why run it:</strong> The kernel log is the authoritative record.</li><li><strong>When to use it:</strong> After any SystemOOM or unexplained exit 137.</li><li><strong>Expected output:</strong> No matching lines.</li><li><strong>How to interpret:</strong> The victim may not be the culprit. <code>task_memcg</code> gives the pod path.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Separate <code>CONSTRAINT_NONE</code> from <code>CONSTRAINT_MEMCG</code>.</li>
+<li><code>MEMCG</code> on <code>kubepods</code> means total pod memory hit the node pod limit.</li>
+<li>Find the largest consumer: <code>ps -eo pid,rss,comm --sort=-rss</code>.</li>
+<li>Compare its usage with its request.</li>
+<li>Cordon the node if kills continue.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The cause is the consumer that grew before the first kill. Guaranteed pods get <code>-997</code>, BestEffort <code>1000</code>, and Burstable falls between by request size.</p>
+<h3>6. Resolution</h3>
+<p>Stop new placement, then fix the consumer's requests and limits:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl cordon &lt;node-name&gt;</code></pre></div>
+<p>Then reserve system memory, sized from measured use:</p>
+<div class="code"><div class="code-head"><span>KubeletConfiguration excerpt</span></div><pre><code>apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+systemReserved:
+  memory: 1Gi
+kubeReserved:
+  memory: 1Gi
+evictionHard:
+  memory.available: 500Mi
+  nodefs.available: 10%
+  nodefs.inodesFree: 5%
+  imagefs.available: 15%</code></pre></div>
+<div class="callout warn"><span class="c-title">Allocatable shrinks</span>
+<p>Back up the kubelet config and <a href="1-2-node-troubleshooting.html#s8">drain</a> before restarting the kubelet. Rollback: restore the file and restart.</p>
+</div>
+<p>RKE2: <code>kubelet-arg</code> in <code>config.yaml</code>. EKS, AKS, GKE: node pool settings.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get node &lt;node-name&gt; -o jsonpath='{.status.allocatable.memory}{"\n"}'</code></pre></div>
+<p>No new kernel OOM lines at peak load; then <code>kubectl uncordon &lt;node-name&gt;</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Set memory request equal to limit for critical workloads.</li>
+<li>Alert on <code>node_memory_MemAvailable_bytes</code> before eviction starts.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Draining moves load to other nodes, and wrong reservations can strand pods.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Procedure 1.7.5</span>Cluster Capacity Planning</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 30 to 60 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Capacity</span> <span class="badge optional">Planning</span></p>
+<h3>Purpose</h3>
+<p>Calculate how many nodes are needed to survive one node loss with headroom.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>Allocatable is capacity minus reservations and the hard eviction threshold.</li>
+<li>Subtract DaemonSet requests from each node.</li>
+</ul>
+<h3>Procedure</h3>
+<p><strong>1. Collect allocatable and requests.</strong></p>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get nodes -o custom-columns=NAME:.metadata.name,CPU:.status.allocatable.cpu,MEM:.status.allocatable.memory,PODS:.status.allocatable.pods</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>nodes</code></li><li><strong>What it does:</strong> Lists allocatable resources per node.</li><li><strong>Why run it:</strong> This is what the scheduler can use.</li><li><strong>When to use it:</strong> Before each capacity review.</li><li><strong>Expected output:</strong> Similar values within one node pool.</li><li><strong>How to interpret:</strong> Lower values on some nodes mean different reservations or instance sizes. Also check the <code>PODS</code> limit.</li></ul>
+<div class="code"><div class="code-head"><span>Scheduled requests and memory limit overcommit</span></div><pre><code>sum by (resource) (kube_pod_container_resource_requests{resource=~"cpu|memory", node!=""})
+sum(kube_pod_container_resource_limits{resource="memory", node!=""})
+  / sum(kube_node_status_allocatable{resource="memory"})</code></pre></div>
+<p><strong>2. Apply the formula.</strong> Usable = (nodes - 1) x per-node allocatable x target fill.</p>
+<p>Example: <code>prod-apac-01</code>, 10 workers, 80 percent target. Adding 20 replicas of 500m and 2 GiB.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Step</th>
+<th>CPU</th>
+<th>Memory</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Allocatable per node</td>
+<td>15.5</td>
+<td>60 GiB</td>
+</tr>
+<tr>
+<td>Minus DaemonSets</td>
+<td>15.5 - 0.5 = 15</td>
+<td>60 - 2 = 58 GiB</td>
+</tr>
+<tr>
+<td>Usable at N+1</td>
+<td>9 x 15 x 0.8 = 108</td>
+<td>9 x 58 x 0.8 = 417.6 GiB</td>
+</tr>
+<tr>
+<td>Current requests</td>
+<td>96</td>
+<td>380 GiB</td>
+</tr>
+<tr>
+<td>New workload</td>
+<td>20 x 0.5 = 10</td>
+<td>20 x 2 = 40 GiB</td>
+</tr>
+<tr>
+<td>Total</td>
+<td>106: fits</td>
+<td>420 GiB: does not fit</td>
+</tr>
+<tr>
+<td>Nodes needed</td>
+<td>ceil(106 / 12) + 1 = 10</td>
+<td>ceil(420 / 46.4) + 1 = 11</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Result:</strong> memory decides, so add one node for a total of 11.</p>
+<p><strong>3. Set overcommit.</strong> CPU limit overcommit causes slowness. Memory limit overcommit causes OOM kills, so keep it low.</p>
+<h3>Verification</h3>
+<ul>
+<li>The largest pod still fits on one node after losing a node.</li>
+<li>Repeat with a full zone removed.</li>
+</ul>
+<h3>Rollback</h3>
+<p>Nothing to undo. Before removing nodes, recalculate, then follow <a href="1-2-node-troubleshooting.html#s9">Remove Nodes</a>.</p>
+<h3>Production Risk</h3>
+<p><strong>Low Risk</strong> for the calculation. Acting on wrong requests data can cause Pending pods at the next failure.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 1.7.6</span>Horizontal Pod Autoscaler Not Scaling</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Autoscaling</span> <span class="badge optional">HPA</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>TARGETS</code> shows <code>&lt;unknown&gt;</code>.</li>
+<li>Replicas stay flat under load, or stick at <code>maxReplicas</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Condition or reason</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>FailedGetResourceMetric</code></td>
+<td>metrics-server down, or a container has no request</td>
+</tr>
+<tr>
+<td><code>FailedGetPodsMetric</code>, <code>FailedGetExternalMetric</code></td>
+<td>Metrics adapter failing</td>
+</tr>
+<tr>
+<td><code>TooManyReplicas</code></td>
+<td><code>maxReplicas</code> reached</td>
+</tr>
+<tr>
+<td><code>ScaleDownStabilized</code></td>
+<td>Waiting for the stabilization window</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl describe hpa &lt;hpa-name&gt; -n &lt;namespace&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>horizontalpodautoscalers</code>; <code>list</code> on <code>events</code></li><li><strong>What it does:</strong> Shows metrics, conditions and events.</li><li><strong>Why run it:</strong> The condition reason names the blocker.</li><li><strong>When to use it:</strong> First command for any HPA fault.</li><li><strong>Expected output:</strong> <code>ScalingActive</code> and <code>AbleToScale</code> are <code>True</code>.</li><li><strong>How to interpret:</strong> <code>missing request for cpu</code> means fix requests. <code>ScalingLimited</code> <code>True</code> means a replica or rate limit applies.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get apiservices | grep metrics
+kubectl get --raw "/apis/metrics.k8s.io/v1beta1/namespaces/&lt;namespace&gt;/pods"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>apiservices</code>; <code>get</code> on the metrics APIs</li><li><strong>What it does:</strong> Tests the APIs that HPA reads.</li><li><strong>Why run it:</strong> HPA fails if its API is unavailable.</li><li><strong>When to use it:</strong> <code>ScalingActive</code> is <code>False</code>.</li><li><strong>Expected output:</strong> <code>True</code> for each metrics API used.</li><li><strong>How to interpret:</strong> Missing <code>custom</code> or <code>external</code> entries mean no adapter is registered.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read conditions and events.</li>
+<li>Fix the metrics API first, see <a href="1-7-resource-performance.html#s1">Measure Consumption</a>.</li>
+<li>Check requests on every container, including sidecars.</li>
+<li>Calculate the expected replicas.</li>
+<li>If replicas rose but pods are Pending, go to <a href="1-7-resource-performance.html#s8">Cluster Autoscaler</a>.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Formula and worked example</span></div><pre><code>desired = ceil(currentReplicas x currentValue / targetValue)
+
+4 replicas, request 500m, average use 450m = 90%, target 60%
+ceil(4 x 90 / 60) = 6 replicas
+
+At 64%: 64 / 60 = 1.07, inside the default 0.1 tolerance: no change</code></pre></div>
+<h3>5. Root Cause Identification</h3>
+<p>If the formula disagrees, check not-ready pods and <code>behavior</code>. With several metrics, the highest wins.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>HPA that scales on one container</span></div><pre><code>apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: checkout-api
+  namespace: payments
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: checkout-api
+  minReplicas: 4
+  maxReplicas: 20
+  metrics:
+    - type: ContainerResource
+      containerResource:
+        name: cpu
+        container: checkout-api
+        target:
+          type: Utilization
+          averageUtilization: 60
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300</code></pre></div>
+<p>Save the current HPA as YAML first; reapply it to roll back.</p>
+<div class="callout s4"><span class="c-title">Version differences</span>
+<p>Per-HPA <code>tolerance</code> is stable since 1.37. <code>minReplicas: 0</code> is beta and on by default since 1.37, for custom or external metrics only.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get hpa &lt;hpa-name&gt; -n &lt;namespace&gt; --watch</code></pre></div>
+<p><code>TARGETS</code> shows real values and replicas match the formula.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Remove <code>replicas</code> from Git manifests that HPA controls.</li>
+<li>Check that databases can serve <code>maxReplicas</code> pods.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A higher maximum can overload dependencies or exhaust quota.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Scenario 1.7.7</span>Vertical Pod Autoscaler Problems</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Autoscaling</span> <span class="badge optional">VPA</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>PROVIDED</code> is empty or not <code>True</code> in <code>kubectl get vpa</code>.</li>
+<li>Recommendations exist but pods keep old requests.</li>
+<li>Unexpected evictions or Pending pods.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Effect when broken</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>vpa-recommender</code></td>
+<td>No recommendations</td>
+</tr>
+<tr>
+<td><code>vpa-updater</code></td>
+<td>Running pods never change</td>
+</tr>
+<tr>
+<td><code>vpa-admission-controller</code></td>
+<td>New pods keep original requests</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>HPA and VPA both act on CPU or memory.</li>
+<li>Fewer than 2 replicas: the updater skips them by default.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get vpa -A
+kubectl describe vpa &lt;vpa-name&gt; -n &lt;namespace&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>verticalpodautoscalers</code></li><li><strong>What it does:</strong> Shows mode, conditions and recommendations.</li><li><strong>Why run it:</strong> Separates missing advice from unapplied advice.</li><li><strong>When to use it:</strong> First command for any VPA fault.</li><li><strong>Expected output:</strong> <code>RecommendationProvided</code> is <code>True</code>.</li><li><strong>How to interpret:</strong> None: check recommender and metrics. Target not applied: check mode, updater, PDBs.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n kube-system get deployment vpa-recommender vpa-updater vpa-admission-controller
+kubectl get mutatingwebhookconfiguration vpa-webhook-config</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>deployments</code> and <code>mutatingwebhookconfigurations</code></li><li><strong>What it does:</strong> Checks all three components and the webhook.</li><li><strong>Why run it:</strong> Each component fails differently.</li><li><strong>When to use it:</strong> Recommendations exist but are not applied.</li><li><strong>Expected output:</strong> All Deployments available; webhook exists.</li><li><strong>How to interpret:</strong> Names can differ with Helm or managed VPA. Missing webhook: new pods never change.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check <code>updateMode</code> (table below).</li>
+<li>Check all three components.</li>
+<li>Look for an HPA on the same metric.</li>
+<li>Compare the target with node allocatable, quota and PDBs.</li>
+</ol>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Mode (VPA 1.8.1)</th>
+<th>Behaviour</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Off</code></td>
+<td>Recommends only</td>
+</tr>
+<tr>
+<td><code>Initial</code></td>
+<td>Applies at pod creation only</td>
+</tr>
+<tr>
+<td><code>Recreate</code></td>
+<td>Evicts pods to apply; default</td>
+</tr>
+<tr>
+<td><code>InPlaceOrRecreate</code></td>
+<td>Resizes in place, evicts as fallback; GA since 1.6</td>
+</tr>
+<tr>
+<td><code>InPlace</code></td>
+<td>Never evicts; alpha since 1.7, needs feature gate</td>
+</tr>
+<tr>
+<td><code>Auto</code></td>
+<td>Deprecated, currently same as <code>Recreate</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>5. Root Cause Identification</h3>
+<p>The first missing link in recommender, updater, admission is the cause.</p>
+<h3>6. Resolution</h3>
+<p>Stop disruption first:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl patch vpa &lt;vpa-name&gt; -n &lt;namespace&gt; --type=merge -p '{"spec":{"updatePolicy":{"updateMode":"Off"}}}'</code></pre></div>
+<p>Then set bounds and a mode:</p>
+<div class="code"><div class="code-head"><span>Bounded VPA, memory only, safe beside a CPU HPA</span></div><pre><code>apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: checkout-api
+  namespace: payments
+spec:
+  targetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: checkout-api
+  updatePolicy:
+    updateMode: InPlaceOrRecreate
+  resourcePolicy:
+    containerPolicies:
+      - containerName: checkout-api
+        controlledResources: ["memory"]
+        maxAllowed:
+          memory: 4Gi</code></pre></div>
+<p>Rollback: set <code>Off</code>, then <code>kubectl rollout restart</code> to restore manifest requests.</p>
+<div class="callout s4"><span class="c-title">Compatibility</span>
+<p>VPA 1.8 supports Kubernetes 1.36 to 1.38.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get pods -n &lt;namespace&gt; -o custom-columns='NAME:.metadata.name,REQ:.spec.containers[*].resources.requests'</code></pre></div>
+<p>Requests match the target and evictions stop.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Start new VPAs in <code>Off</code> and review first.</li>
+<li>Always set <code>maxAllowed</code> below node allocatable.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk</strong> in evicting modes: single-replica or stateful workloads can lose availability.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Scenario 1.7.8</span>Cluster Autoscaler Not Adding or Removing Nodes</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 45 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Autoscaling</span> <span class="badge optional">Nodes</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Pods stay Pending with event <code>NotTriggerScaleUp</code>.</li>
+<li>Idle nodes remain for hours.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>No scale-up</th>
+<th>No scale-down</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Group at maximum size</td>
+<td>Group at minimum size</td>
+</tr>
+<tr>
+<td>Pod fits no node type</td>
+<td>Utilization above threshold (default 0.5)</td>
+</tr>
+<tr>
+<td>Cloud quota or stock-out, then backoff</td>
+<td>Restrictive PDB</td>
+</tr>
+<tr>
+<td>Volume in another zone</td>
+<td><code>safe-to-evict: &quot;false&quot;</code>, bare pod, local storage</td>
+</tr>
+<tr>
+<td>New node never registers</td>
+<td>Scale-up in the last 10 minutes</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n kube-system get configmap cluster-autoscaler-status -o jsonpath='{.data.status}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>configmaps</code> in <code>kube-system</code></li><li><strong>What it does:</strong> Prints cluster and node group health.</li><li><strong>Why run it:</strong> Shows limits, backoff and last activity.</li><li><strong>When to use it:</strong> First command for any autoscaler fault.</li><li><strong>Expected output:</strong> Recent timestamp; groups healthy.</li><li><strong>How to interpret:</strong> Old timestamp: autoscaler down. Backoff: cloud quota or capacity problem.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get events -A --field-selector reason=NotTriggerScaleUp
+kubectl get events -A --field-selector reason=ScaleDownFailed</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>events</code> in all namespaces</li><li><strong>What it does:</strong> Lists refused scale-ups and failed scale-downs.</li><li><strong>Why run it:</strong> The message gives the reason per group.</li><li><strong>When to use it:</strong> Pods Pending or nodes not removed.</li><li><strong>Expected output:</strong> No recent events.</li><li><strong>How to interpret:</strong> Maximum size reached: raise the maximum. Affinity or taint reasons: fix the pod.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Confirm the autoscaler runs and its status is fresh.</li>
+<li>Read the event reason on the Pending pod.</li>
+<li>Compare group size with its limits.</li>
+<li>Check cloud quota and launch errors.</li>
+<li>Scale-down: check the node's pods and <code>kubectl get pdb -A</code>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>No node is added if the pod would not fit a new one. One unmovable pod blocks scale-down.</p>
+<h3>6. Resolution</h3>
+<ul>
+<li>Raise the group maximum after a quota check.</li>
+<li>Correct oversized requests, selectors or tolerations.</li>
+<li>Allow eviction where local data is disposable:</li>
+</ul>
+<div class="callout danger"><span class="c-title">emptyDir data is lost</span>
+<p><code>safe-to-evict: &quot;true&quot;</code> allows eviction, which deletes <code>emptyDir</code> data permanently. Rollback: remove the annotation; lost data does not return.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl patch deployment &lt;deployment-name&gt; -n &lt;namespace&gt; --type=merge -p '{"spec":{"template":{"metadata":{"annotations":{"cluster-autoscaler.kubernetes.io/safe-to-evict":"true"}}}}}'</code></pre></div>
+<p>This starts a rollout. <code>--expander</code> chooses between groups; default <code>least-waste</code>.</p>
+<div class="callout s4"><span class="c-title">Karpenter and managed clusters</span>
+<p>Karpenter: check <code>kubectl get nodepools,nodeclaims</code>; <code>karpenter.sh/do-not-disrupt</code> blocks disruption. GKE and AKS: use provider logs and settings.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get pods -A --field-selector status.phase=Pending</code></pre></div>
+<p>Pending pods schedule, or idle nodes leave after about 10 minutes.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Match autoscaler and cluster minor versions.</li>
+<li>Use one node group per zone for zonal volumes.</li>
+<li>Alert on <code>cluster_autoscaler_failed_scale_ups_total</code>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Scale-down evicts pods, and a higher maximum increases cost.</p>
+  </section>
+
+  <section class="chapter" id="s9">
+    <h2><span class="ch-num">Scenario 1.7.9</span>API Server Latency and Throttling</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 15 to 45 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Control Plane</span> <span class="badge optional">Performance</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Slow <code>kubectl</code>, or HTTP 429 <code>Too Many Requests</code>.</li>
+<li>Controllers lag.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Client runs large LISTs in a loop</td>
+<td>High <code>LIST</code> rate for one resource</td>
+</tr>
+<tr>
+<td>Priority level saturated</td>
+<td>Rejected requests in APF metrics</td>
+</tr>
+<tr>
+<td>Slow etcd</td>
+<td><code>etcd_request_duration_seconds</code> high</td>
+</tr>
+<tr>
+<td>Slow admission webhook</td>
+<td>Webhook latency high, writes only</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get --raw /metrics | grep -E '^apiserver_flowcontrol_(rejected_requests_total|current_inqueue_requests)' | grep -v ' 0$'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on non-resource URL <code>/metrics</code></li><li><strong>What it does:</strong> Shows rejected and queued requests by level.</li><li><strong>Why run it:</strong> Names the saturated FlowSchema.</li><li><strong>When to use it:</strong> Clients receive 429.</li><li><strong>Expected output:</strong> No <code>rejected_requests_total</code> growth.</li><li><strong>How to interpret:</strong> Shows one API server only. <code>queue-full</code> or <code>time-out</code> means saturation.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get --raw /debug/api_priority_and_fairness/dump_priority_levels
+kubectl get --raw '/debug/api_priority_and_fairness/dump_requests?includeRequestDetails=1'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>/debug/api_priority_and_fairness/*</code></li><li><strong>What it does:</strong> Lists current requests with user and path.</li><li><strong>Why run it:</strong> Identifies the offending client.</li><li><strong>When to use it:</strong> A priority level is saturated.</li><li><strong>Expected output:</strong> Few waiting requests.</li><li><strong>How to interpret:</strong> One repeated user is the offender. <code>InitialSeats</code> above 1 marks expensive LISTs.</li></ul>
+<div class="code"><div class="code-head"><span>API server recipes</span></div><pre><code># p99 latency without long-running requests
+histogram_quantile(0.99, sum by (le, verb, resource, scope) (
+  rate(apiserver_request_duration_seconds_bucket{verb!~"WATCH|CONNECT"}[5m])))
+
+# 429 rate and most frequent LISTs
+sum by (resource, verb) (rate(apiserver_request_total{code="429"}[5m]))
+topk(10, sum by (resource, scope) (rate(apiserver_request_total{verb="LIST"}[5m])))
+
+# APF rejections, queue wait and seat use
+sum by (priority_level, flow_schema, reason) (rate(apiserver_flowcontrol_rejected_requests_total[5m]))
+histogram_quantile(0.99, sum by (le, priority_level) (rate(apiserver_flowcontrol_request_wait_duration_seconds_bucket[5m])))
+sum by (priority_level) (apiserver_flowcontrol_current_executing_seats)
+  / sum by (priority_level) (apiserver_flowcontrol_nominal_limit_seats)
+# watch event load
+topk(10, sum by (resource) (rate(apiserver_watch_events_total[5m])))</code></pre></div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Separate reads, writes and 429 responses.</li>
+<li>Writes only: check webhooks (<a href="1-6-security-access.html#s11">Admission Webhooks</a>) and etcd.</li>
+<li>LIST heavy: identify the client with <code>dump_requests</code> or audit logs.</li>
+<li>Isolate the client before adding capacity.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Compare API latency with etcd and webhook latency for the same minutes. If both are low, clients cause the load.</p>
+<h3>6. Resolution</h3>
+<p>Repair the client: informers, pagination, label selectors. To contain it meanwhile:</p>
+<div class="code"><div class="code-head"><span>Contain one noisy ServiceAccount</span></div><pre><code>apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: PriorityLevelConfiguration
+metadata:
+  name: contain-noisy
+spec:
+  type: Limited
+  limited:
+    nominalConcurrencyShares: 5
+    limitResponse:
+      type: Reject
+---
+apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: FlowSchema
+metadata:
+  name: contain-noisy
+spec:
+  priorityLevelConfiguration:
+    name: contain-noisy
+  matchingPrecedence: 1000
+  distinguisherMethod:
+    type: ByUser
+  rules:
+    - subjects:
+        - kind: ServiceAccount
+          serviceAccount:
+            name: inventory-scanner
+            namespace: tools
+      resourceRules:
+        - verbs: ["list", "watch"]
+          apiGroups: ["*"]
+          resources: ["*"]
+          clusterScope: true
+          namespaces: ["*"]</code></pre></div>
+<div class="callout danger"><span class="c-title">Never match system traffic</span>
+<p>A wrong subject can throttle kubelets or controllers. Do not move clients to <code>exempt</code>. Rollback: delete the FlowSchema, then the PriorityLevelConfiguration.</p>
+</div>
+<p>Managed clusters: APF objects work, API server flags do not.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get --raw='/readyz?verbose'</code></pre></div>
+<p>429 responses stop for other clients and p99 returns to baseline.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert on APF rejections and p99 by verb.</li>
+<li>WatchList (streaming lists) is stable since 1.38 and reduces API server memory.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Wrong flow control rules can block critical controllers.</p>
+  </section>
+
+  <section class="chapter" id="s10">
+    <h2><span class="ch-num">Scenario 1.7.10</span>etcd Performance Degradation</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 15 to 60 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">etcd</span> <span class="badge optional">Performance</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Log lines such as <code>apply request took too long</code> or <code>slow fdatasync</code>.</li>
+<li>Repeated leader changes; API writes slow or time out.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Slow or shared disk</td>
+<td>WAL fsync p99 above 10 ms</td>
+</tr>
+<tr>
+<td>Large or fragmented database</td>
+<td>Total size far above in-use size</td>
+</tr>
+<tr>
+<td>Peer network</td>
+<td>Round trip high, fsync normal</td>
+</tr>
+<tr>
+<td>Object or event flood</td>
+<td>Fast growth in object counts</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node</span></div><pre><code>curl -s http://127.0.0.1:2381/metrics | grep -E '^etcd_(disk_wal_fsync_duration_seconds_(sum|count)|server_leader_changes_seen_total|server_proposals_pending|mvcc_db_total_size)'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root; metrics on <code>127.0.0.1:2381</code> (kubeadm and RKE2 default)</li><li><strong>What it does:</strong> Reads fsync, leader and size metrics.</li><li><strong>Why run it:</strong> Works without Prometheus.</li><li><strong>When to use it:</strong> Any suspected etcd slowness.</li><li><strong>Expected output:</strong> Low pending proposals; stable leader count.</li><li><strong>How to interpret:</strong> Sum divided by count is average fsync. Rising leader changes mean instability.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n kube-system exec etcd-&lt;node-name&gt; -- etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key endpoint status --cluster -w table</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>create</code> on <code>pods/exec</code> in <code>kube-system</code>; kubeadm certificate paths</li><li><strong>What it does:</strong> Shows size, leader and Raft index.</li><li><strong>Why run it:</strong> Compares all members in one view.</li><li><strong>When to use it:</strong> Metrics suggest slowness.</li><li><strong>Expected output:</strong> One leader; similar index on all members.</li><li><strong>How to interpret:</strong> A lagging member is a host fault. RKE2 TLS files: <code>/var/lib/rancher/rke2/server/tls/etcd/</code>.</li></ul>
+<div class="code"><div class="code-head"><span>etcd recipes</span></div><pre><code># target: p99 below 0.010
+histogram_quantile(0.99, sum by (le, instance) (rate(etcd_disk_wal_fsync_duration_seconds_bucket[5m])))
+# target: p99 below 0.025
+histogram_quantile(0.99, sum by (le, instance) (rate(etcd_disk_backend_commit_duration_seconds_bucket[5m])))
+histogram_quantile(0.99, sum by (le, instance) (rate(etcd_network_peer_round_trip_time_seconds_bucket[5m])))
+increase(etcd_server_leader_changes_seen_total[1h])
+# free space inside the database file
+1 - etcd_mvcc_db_total_size_in_use_in_bytes / etcd_mvcc_db_total_size_in_bytes</code></pre></div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check fsync on every member: one slow member is a host issue.</li>
+<li>fsync normal: check peer latency and CPU.</li>
+<li>Check database size and <code>apiserver_storage_objects</code>.</li>
+<li>Take a snapshot before any maintenance (<a href="1-8-maintenance-disaster-recovery.html#s3">Snapshots</a>).</li>
+</ol>
+<div class="callout danger"><span class="c-title">Do not benchmark a struggling cluster</span>
+<p><code>etcdctl check perf</code> writes for 60 seconds, 150 writes/s (<code>s</code>) to 15000 (<code>xl</code>), and adds key history. Use a test cluster, never an incident.</p>
+</div>
+<h3>5. Root Cause Identification</h3>
+<p>High fsync before a leader change means disk. High peer latency with normal fsync means network.</p>
+<h3>6. Resolution</h3>
+<ul>
+<li>Move etcd to dedicated SSD storage, one member at a time.</li>
+<li>Stop other I/O on that disk and any object flood.</li>
+<li>Fragmented: <a href="1-1-cluster-health-control-plane.html#s6">defrag</a> one member at a time, leader last. It blocks that member.</li>
+<li>Raise election timeouts only for proven network latency.</li>
+</ul>
+<div class="callout s4"><span class="c-title">Managed control planes</span>
+<p>EKS, AKS and GKE hide etcd. Reduce writes, then open a provider case.</p>
+</div>
+<h3>7. Verification</h3>
+<ul>
+<li>fsync p99 stays below 10 ms and commit below 25 ms at peak.</li>
+<li>No leader change for 24 hours.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert on fsync p99, leader changes and database size.</li>
+<li>Keep container images and logs off the etcd disk.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Working on two of three members at once loses quorum.</p>
+  </section>
+
+  <section class="chapter" id="s11">
+    <h2><span class="ch-num">Scenario 1.7.11</span>Disk I/O Bottlenecks</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 45 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Storage</span> <span class="badge optional">Performance</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>High load average with idle CPU and high iowait.</li>
+<li>Slow image pulls or probe timeouts.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Noisy neighbour writing logs or <code>emptyDir</code> data.</li>
+<li>Volume or instance IOPS cap reached.</li>
+<li>Memory reclaim that looks like disk load.</li>
+<li>Failing disk.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Any cluster node</span></div><pre><code>iostat -xz 1 5
+cat /proc/pressure/io
+journalctl -k --since "1 hour ago" --no-pager | grep -iE "i/o error|blk_update|nvme.*(timeout|reset)"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>sysstat</code> package; root for kernel log</li><li><strong>What it does:</strong> Shows latency, queue, stall time and errors.</li><li><strong>Why run it:</strong> PSI shows whether tasks really wait.</li><li><strong>When to use it:</strong> iowait or latency is high.</li><li><strong>Expected output:</strong> Low <code>w_await</code>; <code>full avg10</code> near 0.</li><li><strong>How to interpret:</strong> Ignore the first sample. High await at low IOPS suggests a cap or failing disk.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>for f in $(find /sys/fs/cgroup/kubepods.slice -name io.pressure); do echo "$(awk '/^full/{print $2}' $f) $f"; done | sort -t= -k2 -rn | head
+pidstat -d 1 5</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root; cgroup v2</li><li><strong>What it does:</strong> Ranks pods by I/O stall; shows writers.</li><li><strong>Why run it:</strong> Separates victims from the noisy process.</li><li><strong>When to use it:</strong> The disk is proven busy.</li><li><strong>Expected output:</strong> <code>avg10</code> near 0 for most pods.</li><li><strong>How to interpret:</strong> High pressure marks victims, high <code>kB_wr/s</code> the culprit. cgroupfs driver path: <code>/sys/fs/cgroup/kubepods</code>.</li></ul>
+<div class="code"><div class="code-head"><span>I/O recipes</span></div><pre><code>topk(10, sum by (namespace, pod) (rate(container_fs_writes_bytes_total[5m])))
+rate(node_disk_write_time_seconds_total[5m]) / rate(node_disk_writes_completed_total[5m])</code></pre></div>
+<p>cAdvisor may not cover CSI volumes; check provider metrics too.</p>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Identify the device and its mounts.</li>
+<li>Compare IOPS with the provider cap.</li>
+<li>Exclude memory reclaim.</li>
+<li>Find the top writer.</li>
+<li>Benchmark only on an empty test node.</li>
+</ol>
+<div class="callout danger"><span class="c-title">fio adds real load</span>
+<p><code>fio</code> can trigger etcd elections. Never run it on a live etcd or database disk. Writing to a raw device destroys data.</p>
+</div>
+<div class="code"><div class="code-head"><span>Kubernetes worker node <span class="badge config">Diagnostic</span></span></div><pre><code># Drained test node only
+mkdir -p /var/tmp/fio-test
+fio --name=fsync-test --directory=/var/tmp/fio-test --rw=write --ioengine=sync --fdatasync=1 --bs=2300 --size=22m
+rm -r /var/tmp/fio-test</code></pre></div>
+<p>Target for etcd: fdatasync p99 below 10 ms.</p>
+<h3>5. Root Cause Identification</h3>
+<p>The cause is the writer or cap that changed with latency. Victims stall but write little.</p>
+<h3>6. Resolution</h3>
+<ul>
+<li>Scale down or move the noisy workload.</li>
+<li>Raise volume IOPS, or move heavy writes to a dedicated volume.</li>
+<li>Replace the node if the kernel reports disk errors, see <a href="1-8-maintenance-disaster-recovery.html#s7">Replace a Node</a>.</li>
+</ul>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl cordon &lt;node-name&gt;</code></pre></div>
+<p>Rollback: <code>kubectl uncordon &lt;node-name&gt;</code>.</p>
+<h3>7. Verification</h3>
+<ul>
+<li><code>iostat</code> latency and <code>full avg10</code> return to baseline.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Separate disks for etcd, container storage and data.</li>
+<li>Set <code>ephemeral-storage</code> limits; pod specs have no IOPS limit field.</li>
+<li>Alert on kubelet PSI metrics: stable since 1.36, cgroup v2 only.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Moving stateful workloads interrupts them.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://kubernetes.io/docs/tasks/debug/debug-cluster/resource-metrics-pipeline/" target="_blank" rel="noopener">Resource metrics pipeline</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/" target="_blank" rel="noopener">Managing resources for containers</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/configure-pod-container/resize-container-resources/" target="_blank" rel="noopener">Resize container resources</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/administer-cluster/reserve-compute-resources/" target="_blank" rel="noopener">Reserve compute resources</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/" target="_blank" rel="noopener">Node-pressure eviction</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/" target="_blank" rel="noopener">Horizontal Pod Autoscaling</a></li>
+<li><a href="https://github.com/kubernetes/autoscaler/blob/master/vertical-pod-autoscaler/docs/features.md" target="_blank" rel="noopener">Vertical Pod Autoscaler features</a></li>
+<li><a href="https://github.com/kubernetes/autoscaler/blob/master/cluster-autoscaler/FAQ.md" target="_blank" rel="noopener">Cluster Autoscaler FAQ</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/cluster-administration/flow-control/" target="_blank" rel="noopener">API Priority and Fairness</a></li>
+<li><a href="https://kubernetes.io/docs/reference/instrumentation/understand-psi-metrics/" target="_blank" rel="noopener">PSI metrics</a></li>
+<li><a href="https://etcd.io/docs/v3.6/metrics/" target="_blank" rel="noopener">etcd metrics</a></li>
+<li><a href="https://etcd.io/docs/v3.6/op-guide/hardware/" target="_blank" rel="noopener">etcd hardware</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

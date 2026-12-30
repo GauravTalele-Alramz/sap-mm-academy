@@ -20,6 +20,8 @@ tracks/
     AUTHORING_GUIDE.md      Content rules specific to this skill
     resources/              Downloadable files listed in the track's Resources section (PDFs etc.)
     topics/                 One HTML page per topic (+ _TEMPLATE.html)
+  sap-cpi/                  Skill: SAP Cloud Integration (40 topics), same layout
+  kubernetes/               Skill: Kubernetes, Argo CD & Kustomize operations handbook (29 pages, scenario format)
   _starter/                 Copy this to start a new skill
 tools/set-code.html         Browser page that generates a skill's access.js (set or rotate a code)
 ```

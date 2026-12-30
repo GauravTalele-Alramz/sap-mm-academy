@@ -1,0 +1,955 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Storage &amp; Persistent Volumes · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="1-5-storage.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 1 · Kubernetes Cluster · 1.5</div>
+    <h1>Storage &amp; Persistent Volumes</h1>
+    <p>PVC binding, StorageClass, CSI drivers, mounts, attachments, access modes, capacity and expansion.</p>
+    <div class="hero-chips"><span>Kubernetes</span><span>Storage</span><span>Troubleshooting</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>Find the stage that fails: provision, bind, attach, mount or resize. Protect the data before you change any storage object.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PVC <code>Pending</code></td>
+<td><code>kubectl describe pvc &lt;pvc-name&gt;</code></td>
+<td><a href="1-5-storage.html#s1">PVC Pending</a></td>
+</tr>
+<tr>
+<td>PV <code>Released</code>, PVC <code>Lost</code> or <code>Terminating</code></td>
+<td><code>kubectl get pv</code></td>
+<td><a href="1-5-storage.html#s2">Binding Failures</a></td>
+</tr>
+<tr>
+<td>Wrong or missing class</td>
+<td><code>kubectl get storageclass</code></td>
+<td><a href="1-5-storage.html#s3">StorageClass</a></td>
+</tr>
+<tr>
+<td>Driver not registered</td>
+<td><code>kubectl get csinode</code></td>
+<td><a href="1-5-storage.html#s4">CSI Driver</a></td>
+</tr>
+<tr>
+<td><code>FailedMount</code></td>
+<td><code>kubectl describe pod &lt;pod-name&gt;</code></td>
+<td><a href="1-5-storage.html#s5">Mount Failures</a></td>
+</tr>
+<tr>
+<td><code>Multi-Attach error</code></td>
+<td><code>kubectl get volumeattachment</code></td>
+<td><a href="1-5-storage.html#s6">Multi-Attach</a></td>
+</tr>
+<tr>
+<td>Volume held by a dead node</td>
+<td><code>kubectl get nodes</code></td>
+<td><a href="1-5-storage.html#s7">Attachment Stuck</a></td>
+</tr>
+<tr>
+<td>StatefulSet replica lost its volume</td>
+<td><code>kubectl get pvc</code></td>
+<td><a href="1-5-storage.html#s8">Stateful Storage</a></td>
+</tr>
+<tr>
+<td><code>No space left on device</code></td>
+<td><code>df -h</code> and <code>df -i</code></td>
+<td><a href="1-5-storage.html#s9">Capacity</a></td>
+</tr>
+<tr>
+<td>Resize never completes</td>
+<td><code>kubectl describe pvc &lt;pvc-name&gt;</code></td>
+<td><a href="1-5-storage.html#s10">Expansion</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Scenario 1.5.1</span>PVC Stuck in Pending</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 20 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Storage</span> <span class="badge optional">PVC</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>PVC stays <code>Pending</code>, and its pod stays <code>Pending</code> too.</li>
+<li>Or the PVC does not exist at all: quota or admission rejected it.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Normal wait for a pod</td>
+<td>Event reason <code>WaitForFirstConsumer</code></td>
+</tr>
+<tr>
+<td>Provisioner down or misnamed</td>
+<td>Only <code>ExternalProvisioning</code> events</td>
+</tr>
+<tr>
+<td>Backend refuses: quota, credentials, capacity</td>
+<td><code>ProvisioningFailed</code> with the backend error</td>
+</tr>
+<tr>
+<td>No class and no matching PV</td>
+<td><code>no storage class is set</code> in the event</td>
+</tr>
+<tr>
+<td>ResourceQuota</td>
+<td><code>exceeded quota</code> at creation</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;namespace&gt; describe pvc &lt;pvc-name&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>persistentvolumeclaims</code> and <code>events</code></li><li><strong>What it does:</strong> Shows class, status, consumers and recent events.</li><li><strong>Why run it:</strong> Events normally name the failing component.</li><li><strong>When to use it:</strong> First command for any pending claim.</li><li><strong>Expected output:</strong> <code>Bound</code>, or one clear event reason.</li><li><strong>How to interpret:</strong> <code>WaitForFirstConsumer</code> with no consumer is healthy. Only <code>ExternalProvisioning</code> means the provisioner is silent.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get storageclass,csidrivers
+kubectl -n &lt;namespace&gt; describe resourcequota</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>storageclasses</code>, <code>csidrivers</code>, <code>resourcequotas</code></li><li><strong>What it does:</strong> Lists classes, installed drivers and namespace quota use.</li><li><strong>Why run it:</strong> Exposes name mismatches and exhausted quota.</li><li><strong>When to use it:</strong> Events are missing or unclear.</li><li><strong>Expected output:</strong> The class provisioner matches an installed driver.</li><li><strong>How to interpret:</strong> No matching driver: fix the class or install it. <code>requests.storage</code> at its limit: raise quota or clean up.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the PVC events.</li>
+<li>For <code>WaitForFirstConsumer</code>, troubleshoot the pod: <a href="1-3-pod-workload-troubleshooting.html#s3">Pods Pending</a>.</li>
+<li>Check that the class exists: <a href="1-5-storage.html#s3">StorageClass</a>.</li>
+<li>Check the provisioner pod and logs: <a href="1-5-storage.html#s4">CSI Driver</a>.</li>
+<li>Check quota in Kubernetes, then in the storage backend.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The first <code>Warning</code> event is usually the cause. With no PVC, read the StatefulSet events.</p>
+<h3>6. Resolution</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Pod sets <code>nodeName</code></td>
+<td>Use <code>nodeSelector</code> instead</td>
+</tr>
+<tr>
+<td>Backend quota or credentials</td>
+<td>Fix them; the provisioner retries</td>
+</tr>
+<tr>
+<td>Wrong class on an empty, new PVC</td>
+<td>Recreate the PVC; the class is immutable once set</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout danger"><span class="c-title">Deleting a PVC can delete data</span>
+<p>Delete only a claim that was never <code>Bound</code>. Save it first; reapply that file to roll back.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl -n payments get pvc &lt;pvc-name&gt; -o yaml &gt; pvc-backup.yaml
+kubectl -n payments get pvc &lt;pvc-name&gt; -o jsonpath='{.status.phase}{" "}{.spec.volumeName}{"\n"}'   # must print only: Pending
+kubectl -n payments delete pvc &lt;pvc-name&gt;</code></pre></div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl -n payments wait --for=jsonpath='{.status.phase}'=Bound pvc/&lt;pvc-name&gt; --timeout=3m</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert on PVCs <code>Pending</code> for 10 minutes that have a consumer.</li>
+<li>Alert on storage quota above 80 percent.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Low Risk.</strong> Diagnosis is read-only. Deleting a claim that was ever bound is High Risk.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Scenario 1.5.2</span>PV and PVC Binding Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 45 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Storage</span> <span class="badge optional">Data Recovery</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>PV is <code>Released</code> and no new claim binds to it.</li>
+<li>PVC is <code>Lost</code>, or stuck in <code>Terminating</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Old PVC deleted, policy <code>Retain</code></td>
+<td>PV <code>Released</code>, <code>claimRef.uid</code> of the old PVC</td>
+</tr>
+<tr>
+<td>PVC deleted while in use</td>
+<td><code>Terminating</code> with finalizer <code>kubernetes.io/pvc-protection</code></td>
+</tr>
+<tr>
+<td>Mismatch</td>
+<td>Class, access mode, size, <code>volumeMode</code> or selector</td>
+</tr>
+<tr>
+<td>PV object deleted</td>
+<td>PVC <code>Lost</code>, event <code>ClaimLost</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pv -o custom-columns='NAME:.metadata.name,PHASE:.status.phase,POLICY:.spec.persistentVolumeReclaimPolicy,CLASS:.spec.storageClassName,MODES:.spec.accessModes,SIZE:.spec.capacity.storage,NS:.spec.claimRef.namespace,CLAIM:.spec.claimRef.name,UID:.spec.claimRef.uid'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>persistentvolumes</code> (cluster-scoped)</li><li><strong>What it does:</strong> Shows phase, reclaim policy and owning claim per PV.</li><li><strong>Why run it:</strong> Reveals stale claim references and deletion risk.</li><li><strong>When to use it:</strong> Any binding problem, before any change.</li><li><strong>Expected output:</strong> <code>Bound</code> with the UID of the live PVC.</li><li><strong>How to interpret:</strong> <code>Released</code> plus <code>Retain</code>: data is still there. Policy <code>Delete</code>: protect the PV before anything else.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;namespace&gt; get pvc &lt;pvc-name&gt; -o yaml</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>persistentvolumeclaims</code></li><li><strong>What it does:</strong> Prints UID, finalizers, class, modes and <code>volumeName</code>.</li><li><strong>Why run it:</strong> Binding needs every one of these to match.</li><li><strong>When to use it:</strong> The PV looks correct but does not bind.</li><li><strong>Expected output:</strong> Same class, access mode and <code>volumeMode</code>; size fits.</li><li><strong>How to interpret:</strong> <code>deletionTimestamp</code> set means deletion is accepted and cannot be cancelled. Set the PV to <code>Retain</code> now.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Set the PV to <code>Retain</code> (step 1 in Resolution).</li>
+<li>Confirm the disk still exists in the storage backend.</li>
+<li>Take a backend or CSI snapshot.</li>
+<li>Pause GitOps and operators, then scale the workload to 0.</li>
+<li>Rebind.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>A <code>claimRef.uid</code> that differs from the live PVC UID proves a deleted and recreated claim. Audit logs show who deleted it: <a href="1-6-security-access.html#s10">Audit Log</a>.</p>
+<h3>6. Resolution</h3>
+<div class="callout danger"><span class="c-title">Data loss: protect the volume first</span>
+<p>With policy <code>Delete</code>, removing the PVC deletes the disk. Set <code>Retain</code> and save both objects first.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl patch pv &lt;pv-name&gt; -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+kubectl get pv &lt;pv-name&gt; -o yaml &gt; pv-backup.yaml
+kubectl -n payments get pvc &lt;pvc-name&gt; -o yaml &gt; pvc-backup.yaml   # if it still exists</code></pre></div>
+<div class="callout danger"><span class="c-title">Editing claimRef can give the data to the wrong claim</span>
+<p>Continue only when the old PVC is gone and no pod uses the disk. Clearing only the UID keeps the PV reserved for that claim name.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl patch pv &lt;pv-name&gt; --type=merge -p '{"spec":{"claimRef":{"uid":null,"resourceVersion":null}}}'</code></pre></div>
+<p>Recreate the claim with the original name:</p>
+<div class="code"><div class="code-head"><span>pvc-rebind.yaml</span></div><pre><code>apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data-orders-db-0
+  namespace: payments
+spec:
+  storageClassName: fast-ssd   # must equal the PV
+  volumeName: &lt;pv-name&gt;
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 100Gi           # not larger than the PV</code></pre></div>
+<p><strong>Rollback:</strong> keep the workload at 0. With <code>Retain</code> the disk survives, so the PV can be recreated from <code>pv-backup.yaml</code> after removing <code>uid</code>, <code>resourceVersion</code>, <code>claimRef.uid</code> and <code>status</code>.</p>
+<div class="callout danger"><span class="c-title">Never remove PVC or PV protection finalizers</span>
+<p>It can delete a volume in use. Stop the consuming pods instead.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get pv &lt;pv-name&gt;
+kubectl -n payments get pvc data-orders-db-0</code></pre></div>
+<p>Both are <code>Bound</code>. Check the application data before restoring traffic.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Use a <code>Retain</code> class for databases.</li>
+<li>Restrict <code>delete</code> on PVCs and PVs with RBAC.</li>
+<li>Test restores: <a href="1-8-maintenance-disaster-recovery.html#s8">Backup and Recovery</a>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A wrong policy or claim reference can destroy data.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Scenario 1.5.3</span>StorageClass Misconfiguration</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Storage</span> <span class="badge optional">StorageClass</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>PVCs without a class stay <code>Pending</code>, or land on the wrong tier.</li>
+<li>Editing a class fails because the field is immutable.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No default class</td>
+<td>PVC without a class waits</td>
+</tr>
+<tr>
+<td>Several defaults</td>
+<td>The most recently created default wins</td>
+</tr>
+<tr>
+<td><code>storageClassName: &quot;&quot;</code></td>
+<td>Dynamic provisioning is off, never defaulted</td>
+</tr>
+<tr>
+<td>Wrong <code>provisioner</code></td>
+<td>No component answers</td>
+</tr>
+<tr>
+<td><code>Immediate</code> binding</td>
+<td>Volume may land in the wrong zone</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get storageclass --sort-by=.metadata.creationTimestamp
+kubectl get storageclass &lt;class-name&gt; -o yaml</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>storageclasses</code> (cluster-scoped)</li><li><strong>What it does:</strong> Lists classes with default marker, then full settings.</li><li><strong>Why run it:</strong> Shows defaults, provisioner, binding mode and parameters.</li><li><strong>When to use it:</strong> New volumes fail or have the wrong type.</li><li><strong>Expected output:</strong> Exactly one class marked <code>(default)</code>.</li><li><strong>How to interpret:</strong> Zero defaults blocks unclassed PVCs. Two means the newest wins. Compare <code>provisioner</code> with installed drivers.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pvc -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,CLASS:.spec.storageClassName,PHASE:.status.phase'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>persistentvolumeclaims</code> in all namespaces</li><li><strong>What it does:</strong> Lists the class and phase of every claim.</li><li><strong>Why run it:</strong> Shows the impact before you change a class.</li><li><strong>When to use it:</strong> Before any default or class change.</li><li><strong>Expected output:</strong> Every claim names an existing class.</li><li><strong>How to interpret:</strong> <code>&lt;none&gt;</code> means unset or empty string. Check the YAML: only an unset field gets the default later.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Count the defaults.</li>
+<li>Compare <code>provisioner</code> with <code>kubectl get csidrivers</code>.</li>
+<li>Check parameters in the driver documentation.</li>
+<li>Check <code>volumeBindingMode</code> for multi-zone clusters.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Test the class with a small PVC and pod. Success means the original claim is wrong.</p>
+<h3>6. Resolution</h3>
+<p>Set one default. Reverse the two values to roll back.</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl annotate storageclass &lt;old-class&gt; storageclass.kubernetes.io/is-default-class=false --overwrite
+kubectl annotate storageclass &lt;new-class&gt; storageclass.kubernetes.io/is-default-class=true --overwrite</code></pre></div>
+<p>For <code>provisioner</code>, <code>parameters</code>, <code>reclaimPolicy</code> or <code>volumeBindingMode</code>, create a new class with a new name:</p>
+<div class="code"><div class="code-head"><span>storageclass.yaml (EBS example)</span></div><pre><code>apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: fast-ssd-v2
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true</code></pre></div>
+<p>Existing volumes keep their old settings and reclaim policy.</p>
+<div class="callout s4"><span class="c-title">Version and platform differences</span>
+<ul>
+<li>Unset claims get a new default retroactively (stable since 1.28).</li>
+<li><code>VolumeAttributesClass</code> (GA in 1.34) changes IOPS or throughput live, if the driver supports it.</li>
+<li>RKE2 ships no default class. Newer EKS clusters may have none. AKS and GKE provide one.</li>
+</ul>
+</div>
+<h3>7. Verification</h3>
+<p>A test PVC and pod with the class bind and start. Clean up its disk if the policy is <code>Retain</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Name the class explicitly in production manifests.</li>
+<li>Use <code>WaitForFirstConsumer</code> for zonal and local storage.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A changed default affects every new claim without a class.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Scenario 1.5.4</span>CSI Driver Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 40 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Storage</span> <span class="badge optional">CSI</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Pod event: <code>driver name &lt;driver-name&gt; not found in the list of registered CSI drivers</code>.</li>
+<li>Pods stay <code>Pending</code> with <code>node(s) exceed max volume count</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Failing part</th>
+<th>Breaks</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>csi-provisioner</code> sidecar (controller)</td>
+<td>Create and delete</td>
+</tr>
+<tr>
+<td><code>csi-attacher</code> sidecar</td>
+<td>Attach and detach</td>
+</tr>
+<tr>
+<td><code>csi-resizer</code> sidecar</td>
+<td>Expansion</td>
+</tr>
+<tr>
+<td>Node plugin DaemonSet</td>
+<td>Mounts on that node</td>
+</tr>
+<tr>
+<td><code>node-driver-registrar</code></td>
+<td>Driver entry in CSINode</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get csinode &lt;node-name&gt; -o jsonpath='{range .spec.drivers[*]}{.name}{"\t"}{.nodeID}{"\t"}{.allocatable.count}{"\n"}{end}'
+kubectl -n &lt;csi-namespace&gt; get pods -o wide</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>csinodes</code> and <code>pods</code></li><li><strong>What it does:</strong> Lists registered drivers, volume limit and driver pods.</li><li><strong>Why run it:</strong> Separates node registration faults from controller faults.</li><li><strong>When to use it:</strong> Mounts or attaches fail on some nodes.</li><li><strong>Expected output:</strong> Driver listed; node pod fully ready on that node.</li><li><strong>How to interpret:</strong> Missing: fix the node plugin. Present but attach fails: check the controller. Count reached: add nodes.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;csi-namespace&gt; logs &lt;controller-pod&gt; --all-containers --prefix --since=15m | grep -iE "error|denied|deadline|leader"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods/log</code> in the driver namespace</li><li><strong>What it does:</strong> Filters recent errors from the driver and all sidecars.</li><li><strong>Why run it:</strong> Sidecar logs contain the backend error.</li><li><strong>When to use it:</strong> Several volumes fail at the same stage.</li><li><strong>Expected output:</strong> No repeated errors; one replica leads.</li><li><strong>How to interpret:</strong> <code>denied</code> means identity or permissions. <code>DeadlineExceeded</code> means a slow or unreachable backend. The prefix names the sidecar.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Map the failed stage to a component.</li>
+<li>Check whether one node or all are affected.</li>
+<li>Read the log on the leader replica.</li>
+<li>On the node, check for the registration socket:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Kubernetes worker node <span class="badge enduser">Read-only</span></span></div><pre><code>sudo ls -l /var/lib/kubelet/plugins_registry/ /var/lib/kubelet/plugins/</code></pre></div>
+<ol start="5">
+<li>Check backend status, cloud identity and API throttling.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>One node points to the node plugin; all nodes point to the controller or backend.</p>
+<h3>6. Resolution</h3>
+<p>Fix credentials or configuration first, then restart the failed part only:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n &lt;csi-namespace&gt; rollout restart deployment/&lt;csi-controller&gt;</code></pre></div>
+<div class="callout danger"><span class="c-title">Restarting a node plugin can break FUSE mounts</span>
+<p>Kernel mounts survive, but FUSE drivers can drop live mounts. Drain the node first.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl drain &lt;node-name&gt; --ignore-daemonsets --timeout=10m   # stops on emptyDir pods: check them first
+kubectl -n &lt;csi-namespace&gt; delete pod &lt;csi-node-pod&gt;          # the DaemonSet recreates it
+kubectl uncordon &lt;node-name&gt;</code></pre></div>
+<p><strong>Rollback:</strong> after a bad driver upgrade, return to the previous chart or add-on version.</p>
+<h3>7. Verification</h3>
+<p>The driver appears in CSINode. A test PVC mounts and accepts writes.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Run two controller replicas with leader election.</li>
+<li>Alert on <code>csi_operations_seconds</code> errors by <code>driver_name</code> and <code>method_name</code>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk</strong> for node plugin restarts with FUSE drivers. Controller restarts are Low Risk: existing mounts continue.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 1.5.5</span>Volume Mount Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 45 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Storage</span> <span class="badge optional">Mounts</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Pod stuck in <code>ContainerCreating</code> with <code>FailedMount</code> events.</li>
+<li>Kubelet reports <code>unmounted volumes=[...]</code> and a deadline or timeout.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Volume not attached yet</td>
+<td><code>FailedAttachVolume</code> comes first</td>
+</tr>
+<tr>
+<td>NFS unreachable, denied or no client</td>
+<td><code>access denied by server</code>, <code>bad option</code>, timeout</td>
+</tr>
+<tr>
+<td>Damaged filesystem</td>
+<td><code>'fsck' found errors on device</code></td>
+</tr>
+<tr>
+<td>Slow <code>fsGroup</code> ownership change</td>
+<td>Event <code>VolumePermissionChangeInProgress</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;namespace&gt; events --for pod/&lt;pod-name&gt; --types=Warning</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>events</code></li><li><strong>What it does:</strong> Lists warning events for one pod.</li><li><strong>Why run it:</strong> The first event names the failing stage.</li><li><strong>When to use it:</strong> Pod stays in <code>ContainerCreating</code>.</li><li><strong>Expected output:</strong> No <code>FailedMount</code> after the pod starts.</li><li><strong>How to interpret:</strong> <code>FailedAttachVolume</code>: go to <a href="1-5-storage.html#s7">Attachment Stuck</a>. <code>not found in the list of registered CSI drivers</code>: go to <a href="1-5-storage.html#s4">CSI Driver</a>.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>findmnt -t nfs,nfs4,ext4,xfs
+timeout 5 nc -zv &lt;nfs-server&gt; 2049
+dmesg -T | grep -iE "nfs|ext4|xfs|I/O error" | tail -20</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root</li><li><strong>What it does:</strong> Shows mounts, NFS reachability and kernel storage errors.</li><li><strong>Why run it:</strong> Kernel and network faults are missing from pod events.</li><li><strong>When to use it:</strong> Events show timeouts, I/O or filesystem errors.</li><li><strong>Expected output:</strong> Port 2049 open; no kernel errors.</li><li><strong>How to interpret:</strong> Port closed: network or server. <code>I/O error</code>: disk or path. Avoid <code>df</code> on hung NFS mounts.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the oldest warning event.</li>
+<li>Confirm the volume is attached to this node.</li>
+<li>NFS: check port, export rules and client package.</li>
+<li>Permissions: compare <code>fsGroup</code> with file ownership.</li>
+<li>Filesystem errors: stop and take a snapshot.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Match the event time with kubelet and kernel logs. Failure on every node points to the volume or server.</p>
+<h3>6. Resolution</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Missing NFS client</td>
+<td>Install <code>nfs-common</code> (Debian) or <code>nfs-utils</code> (RHEL) in the node image</td>
+</tr>
+<tr>
+<td>Export denied</td>
+<td>Add the node subnet on the NFS server</td>
+</tr>
+<tr>
+<td>Slow ownership change</td>
+<td>Set <code>fsGroupChangePolicy: OnRootMismatch</code> in the pod <code>securityContext</code></td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout danger"><span class="c-title">Filesystem repair can destroy data</span>
+<p>Scale to 0, confirm detachment and take a snapshot. Repair an unmounted clone; rollback is the snapshot.</p>
+</div>
+<div class="code"><div class="code-head"><span>Kubernetes worker node <span class="badge mandatory">Destructive</span></span></div><pre><code># maintenance host only, unmounted clone of the volume
+sudo e2fsck -fn /dev/&lt;device&gt;      # ext4: check only
+sudo e2fsck -fy /dev/&lt;device&gt;      # ext4: repair
+sudo xfs_repair -n /dev/&lt;device&gt;   # XFS: check only, then run without -n</code></pre></div>
+<div class="callout s4"><span class="c-title">SELinux nodes on 1.37</span>
+<p><code>SELinuxMount</code> is GA and on by default since 1.37. Pods with different SELinux labels may fail to share a volume. Audit them on 1.36, or set <code>seLinuxChangePolicy: Recursive</code>.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge config">Diagnostic</span></span></div><pre><code>kubectl -n &lt;namespace&gt; exec &lt;pod-name&gt; -- sh -c 'touch &lt;mount-path&gt;/.rwtest &amp;&amp; rm &lt;mount-path&gt;/.rwtest'</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Bake NFS client packages into node images.</li>
+<li>Snapshot important volumes on a schedule.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk</strong> for filesystem repair. Client, export and policy fixes are Medium Risk.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 1.5.6</span>Multi-Attach Errors and Access Mode Conflicts</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Storage</span> <span class="badge optional">Access Modes</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Event: <code>Multi-Attach error for volume</code> with <code>Volume is already used by pod(s)</code>.</li>
+<li>A rolling update hangs with the new pod in <code>ContainerCreating</code>.</li>
+<li><code>ReadWriteOncePod ... already in-use by another pod</code> on a <code>Pending</code> pod.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>Allows</th>
+<th>Typical conflict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>RWO</td>
+<td>One node, several pods</td>
+<td>Rolling update places the pod elsewhere</td>
+</tr>
+<tr>
+<td>RWOP</td>
+<td>One pod in the cluster</td>
+<td>Any second pod</td>
+</tr>
+<tr>
+<td>RWX</td>
+<td>Many nodes, read and write</td>
+<td>Block driver without shared filesystem</td>
+</tr>
+</tbody>
+</table></div>
+<p>Access modes do not enforce write protection after mounting.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;namespace&gt; get pods -o wide
+kubectl -n &lt;namespace&gt; describe pvc &lt;pvc-name&gt; | grep -A5 "Used By"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code></li><li><strong>What it does:</strong> Shows which pods use the claim, and where.</li><li><strong>Why run it:</strong> The holder must stop before the next attach.</li><li><strong>When to use it:</strong> Any Multi-Attach event.</li><li><strong>Expected output:</strong> One consumer, or all on one node for RWO.</li><li><strong>How to interpret:</strong> Old pod <code>Running</code>: a strategy problem. Old pod <code>Terminating</code>: check its node. No old pod: go to <a href="1-5-storage.html#s7">Attachment Stuck</a>.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;namespace&gt; get deployment &lt;deployment-name&gt; -o jsonpath='{.spec.replicas}{" "}{.spec.strategy}{"\n"}'
+kubectl -n &lt;namespace&gt; get pvc &lt;pvc-name&gt; -o jsonpath='{.spec.accessModes}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>deployments</code> and <code>persistentvolumeclaims</code></li><li><strong>What it does:</strong> Prints replicas, update strategy and access modes.</li><li><strong>Why run it:</strong> <code>RollingUpdate</code> with RWO conflicts across nodes.</li><li><strong>When to use it:</strong> The conflict appears during a rollout or scale-up.</li><li><strong>Expected output:</strong> One replica with <code>Recreate</code> for an RWO claim.</li><li><strong>How to interpret:</strong> More than one replica on RWO needs a StatefulSet or an RWX volume.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Find the pod and node that hold the volume.</li>
+<li>Check that node is <code>Ready</code>.</li>
+<li>Healthy pod: change the strategy.</li>
+<li>Node down: follow <a href="1-5-storage.html#s7">Attachment Stuck</a>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>A live holder is a design fault. A dead holder is a detach fault.</p>
+<h3>6. Resolution</h3>
+<div class="callout warn"><span class="c-title">Recreate causes downtime</span>
+<p>Plan a window. Rollback: restore the previous strategy from Git.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n payments patch deployment &lt;deployment-name&gt; -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'</code></pre></div>
+<p>PVC access modes are immutable. For sharing, create an RWX claim on a shared filesystem and copy the data.</p>
+<div class="callout danger"><span class="c-title">Do not force delete the old pod on an unreachable node</span>
+<p>Two writers on one block volume corrupt the filesystem. Prove the node is off first.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl -n payments rollout status deployment/&lt;deployment-name&gt; --timeout=5m</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Use StatefulSets for one volume per replica.</li>
+<li>Use RWOP when only one writer is safe (CSI only, stable since 1.29).</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk</strong> if a pod is force deleted while its node still runs. The strategy change is Medium Risk.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Scenario 1.5.7</span>Volume Attachment and Detachment Stuck</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 15 to 60 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Storage</span> <span class="badge optional">Node Failure</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>A replacement pod waits, but the VolumeAttachment names a dead node.</li>
+<li>StatefulSet pods stay <code>Terminating</code> on a <code>NotReady</code> node.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Node is down, so kubelet cannot unmount or confirm.</li>
+<li><code>csi-attacher</code> or the storage API fails.</li>
+<li>The backend still lists the attachment.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get volumeattachment -o custom-columns='NAME:.metadata.name,PV:.spec.source.persistentVolumeName,NODE:.spec.nodeName,ATTACHED:.status.attached,DELETING:.metadata.deletionTimestamp,ATTACH_ERR:.status.attachError.message,DETACH_ERR:.status.detachError.message'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>volumeattachments</code> (cluster-scoped)</li><li><strong>What it does:</strong> Maps each volume to its node and errors.</li><li><strong>Why run it:</strong> Shows who holds the volume and what failed.</li><li><strong>When to use it:</strong> Attach or detach takes over two minutes.</li><li><strong>Expected output:</strong> One row per PV on the correct node.</li><li><strong>How to interpret:</strong> <code>DETACH_ERR</code> set: fix driver or backend. Dead node without deletion: kubelet never confirmed the unmount.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get node &lt;node-name&gt; -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}{"\n"}{.status.volumesInUse}{"\n"}{.spec.taints}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>nodes</code> (cluster-scoped)</li><li><strong>What it does:</strong> Prints readiness, volumes in use and taints.</li><li><strong>Why run it:</strong> Detach waits while a volume is in <code>volumesInUse</code>.</li><li><strong>When to use it:</strong> The attachment points to an unhealthy node.</li><li><strong>Expected output:</strong> <code>True</code>, and the volume absent after pod removal.</li><li><strong>How to interpret:</strong> <code>Unknown</code> means no contact, not powered off. Confirm power state with the provider, hypervisor or BMC.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Find the attachment and its node.</li>
+<li>Node <code>Ready</code>: check kubelet and <code>csi-attacher</code> logs.</li>
+<li>Not <code>Ready</code>: confirm the real power state.</li>
+<li>Quick return possible: <a href="1-2-node-troubleshooting.html#s1">recover the node</a>.</li>
+<li>Stays off: use the out-of-service taint.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Timer</th>
+<th>Behaviour</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>About 5 minutes</td>
+<td>Default tolerations expire, pods are marked for deletion</td>
+</tr>
+<tr>
+<td>6 minutes after detach is requested</td>
+<td>Forced detach, only if the node is not <code>Ready</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>The 6 minutes start only after the pod is gone. StatefulSet pods on a dead node stay <code>Terminating</code>, so waiting does not help.</p>
+<h3>6. Resolution</h3>
+<div class="callout danger"><span class="c-title">The node must be powered off, not just NotReady</span>
+<p>The taint force deletes pods and detaches volumes without an unmount. A node that still runs will corrupt data. Power it off, verify it, and snapshot the volumes. There is no rollback for a wrong detach.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl taint nodes worker-03 node.kubernetes.io/out-of-service=nodeshutdown:NoExecute</code></pre></div>
+<p>After the pods run elsewhere and the node is repaired:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl taint nodes worker-03 node.kubernetes.io/out-of-service-</code></pre></div>
+<div class="callout danger"><span class="c-title">Last resort: deleting a VolumeAttachment</span>
+<p>First set the PV to <code>Retain</code> (<a href="1-5-storage.html#s2">step 1</a>) and confirm that no node mounts the volume. Deletion triggers a detach. Never delete it while a pod still uses the volume.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl get volumeattachment &lt;attachment-name&gt; -o yaml &gt; va-backup.yaml
+kubectl delete volumeattachment &lt;attachment-name&gt; --wait=false</code></pre></div>
+<div class="callout danger"><span class="c-title">Finalizer removal hides a real attachment</span>
+<p>Continue only when the backend shows the disk detached. Otherwise two nodes may write. This cannot be undone.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl patch volumeattachment &lt;attachment-name&gt; --type=merge -p '{"metadata":{"finalizers":null}}'</code></pre></div>
+<div class="callout s4"><span class="c-title">Version differences</span>
+<p>The taint is GA since 1.28. <code>--disable-force-detach-on-timeout=true</code> on kube-controller-manager turns off the 6 minute detach.</p>
+</div>
+<h3>7. Verification</h3>
+<p>The VolumeAttachment shows the new node. The pod is <code>Running</code> and passes the application's consistency check.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Configure graceful node shutdown in the kubelet.</li>
+<li>Automate the taint only after proven fencing.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Detaching from a running node can corrupt the filesystem.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Scenario 1.5.8</span>Stateful Application Storage Failures</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 20 to 60 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">StatefulSet</span> <span class="badge optional">Storage</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>A replica stays <code>Pending</code> after a node or zone loss.</li>
+<li>A replica starts with an empty data directory.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Zonal volume, no node in that zone</td>
+<td>Scheduler message about PersistentVolume node affinity</td>
+</tr>
+<tr>
+<td>Local volume on a lost node</td>
+<td>PV <code>nodeAffinity</code> names that host</td>
+</tr>
+<tr>
+<td>Retention policy <code>Delete</code></td>
+<td><code>persistentVolumeClaimRetentionPolicy</code> in the spec</td>
+</tr>
+<tr>
+<td>PVC deleted by hand</td>
+<td>New PVC with a recent creation time</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;namespace&gt; get statefulset &lt;statefulset-name&gt; -o jsonpath='{.spec.persistentVolumeClaimRetentionPolicy}{"\n"}'
+kubectl -n &lt;namespace&gt; get pvc -o custom-columns='NAME:.metadata.name,PV:.spec.volumeName,OWNER:.metadata.ownerReferences[*].kind,CREATED:.metadata.creationTimestamp'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>statefulsets</code> and <code>persistentvolumeclaims</code></li><li><strong>What it does:</strong> Shows retention policy, claim owners and claim age.</li><li><strong>Why run it:</strong> Owner references mean claims can be garbage collected.</li><li><strong>When to use it:</strong> Before any scale-down or deletion.</li><li><strong>Expected output:</strong> Both policies <code>Retain</code>, owner <code>&lt;none&gt;</code>.</li><li><strong>How to interpret:</strong> <code>whenScaled: Delete</code> removes data on scale-down. A claim newer than the StatefulSet may hold an empty volume.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pv &lt;pv-name&gt; -o jsonpath='{.spec.nodeAffinity.required}{"\n"}'
+kubectl get nodes -L topology.kubernetes.io/zone</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>persistentvolumes</code> and <code>nodes</code></li><li><strong>What it does:</strong> Compares volume topology with node zones.</li><li><strong>Why run it:</strong> A zonal disk cannot attach in another zone.</li><li><strong>When to use it:</strong> The pod is <code>Pending</code> with a node affinity message.</li><li><strong>Expected output:</strong> A ready, schedulable node in the volume's zone.</li><li><strong>How to interpret:</strong> No node in the zone: add one. A hostname term means local storage tied to that node.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check application quorum and replication health first.</li>
+<li>Do not scale down or delete anything.</li>
+<li>Map pod, PVC, PV, zone and node.</li>
+<li>Dead node with network storage: <a href="1-5-storage.html#s7">Attachment Stuck</a>.</li>
+<li>Missing PVC with a <code>Released</code> PV: <a href="1-5-storage.html#s2">rebind it</a>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Unreachable or unattached volumes are recoverable. Only a lost volume needs a rebuild.</p>
+<h3>6. Resolution</h3>
+<p>Protect the claims first:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n payments patch statefulset orders-db --type=merge -p '{"spec":{"persistentVolumeClaimRetentionPolicy":{"whenDeleted":"Retain","whenScaled":"Retain"}}}'</code></pre></div>
+<p>For a zone fault, add a node in the volume's zone. Otherwise restore a snapshot into another zone.</p>
+<div class="callout danger"><span class="c-title">Rebuilding a replica abandons its data</span>
+<p>Continue only if the volume is lost, the other replicas hold quorum, and a backup is verified. After resync there is no rollback.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl patch pv &lt;pv-name&gt; -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+kubectl -n payments get pvc data-orders-db-2 -o yaml &gt; data-orders-db-2.yaml
+kubectl -n payments delete pvc data-orders-db-2 --wait=false
+kubectl -n payments delete pod orders-db-2</code></pre></div>
+<p>The controller creates a new PVC. Rebuild one replica at a time, and prefer the database operator's own method.</p>
+<h3>7. Verification</h3>
+<p>The replica is <code>Ready</code>, replication lag is zero, and <code>kubectl get pvc</code> shows the expected PV for each ordinal.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Spread replicas across zones.</li>
+<li>Keep retention at <code>Retain</code> for databases (<code>Retain</code> is the default).</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Rebuilding the wrong replica or losing quorum causes permanent data loss.</p>
+  </section>
+
+  <section class="chapter" id="s9">
+    <h2><span class="ch-num">Scenario 1.5.9</span>Volume Capacity and Inode Exhaustion</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Storage</span> <span class="badge optional">Capacity</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>No space left on device</code> in application logs.</li>
+<li><code>df -h</code> shows free space but writes still fail.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Data, WAL or logs grew past the volume size.</li>
+<li>Millions of small files used all inodes.</li>
+<li>Deleted files are still open.</li>
+<li>The node disk is full, not the PVC: <a href="1-2-node-troubleshooting.html#s3">DiskPressure</a>.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;namespace&gt; exec &lt;pod-name&gt; -- df -h &lt;mount-path&gt;
+kubectl -n &lt;namespace&gt; exec &lt;pod-name&gt; -- df -i &lt;mount-path&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>create</code> on <code>pods/exec</code></li><li><strong>What it does:</strong> Shows block use, then inode use.</li><li><strong>Why run it:</strong> Both limits return the same error.</li><li><strong>When to use it:</strong> First check for any space error.</li><li><strong>Expected output:</strong> Both well below 80 percent.</li><li><strong>How to interpret:</strong> Blocks full: clean or expand. Inodes full: remove small files. Both fine: check limits, project quota or another path.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get --raw "/api/v1/nodes/&lt;node-name&gt;/proxy/stats/summary" | jq -r '.pods[].volume[]? | select(.pvcRef) | [.pvcRef.namespace, .pvcRef.name, .usedBytes, .capacityBytes, .inodesUsed, .inodes] | @tsv'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>nodes/proxy</code> (powerful permission) and <code>jq</code></li><li><strong>What it does:</strong> Lists usage of every PVC on one node.</li><li><strong>Why run it:</strong> Works without a shell in the container.</li><li><strong>When to use it:</strong> Distroless images, or to compare many volumes.</li><li><strong>Expected output:</strong> One row per mounted claim.</li><li><strong>How to interpret:</strong> Compare used with capacity. A missing claim means its driver does not report volume statistics.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Compare blocks and inodes.</li>
+<li>Find the growth: <code>du -xh --max-depth=2 &lt;mount-path&gt; | sort -h | tail</code>.</li>
+<li>Find deleted open files on the node: <code>lsof +L1</code>.</li>
+<li>Decide: application cleanup, or expansion.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Usage history shows the pattern: steady growth is capacity, a sudden jump is a fault such as a stuck replication slot.</p>
+<h3>6. Resolution</h3>
+<p>Prefer <a href="1-5-storage.html#s10">expansion</a>: it is online with many drivers.</p>
+<div class="callout danger"><span class="c-title">Do not delete database files by hand</span>
+<p>Removing WAL or data files corrupts the database. Snapshot first, then use the application's own purge command. Rollback is the snapshot.</p>
+</div>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Deleted open files</td>
+<td>Restart the pod after checking redundancy</td>
+</tr>
+<tr>
+<td>ext4 inodes exhausted</td>
+<td>Expand: inodes grow with the size. The ratio is fixed at format time</td>
+</tr>
+<tr>
+<td>Repeated inode exhaustion</td>
+<td>Migrate to XFS (dynamic inodes)</td>
+</tr>
+</tbody>
+</table></div>
+<h3>7. Verification</h3>
+<p>Run both <code>df</code> commands again. Usage is below 80 percent and the application writes again.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<p>Alert on both limits. Add <code>kubelet_volume_stats_available_bytes</code> with <code>predict_linear</code> for early warning.</p>
+<div class="code"><div class="code-head"><span>PromQL</span></div><pre><code>kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes &gt; 0.80
+kubelet_volume_stats_inodes_used / kubelet_volume_stats_inodes &gt; 0.80</code></pre></div>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk</strong> for manual deletion of data. Measurement is read-only; <code>du</code> adds I/O load on large volumes.</p>
+  </section>
+
+  <section class="chapter" id="s10">
+    <h2><span class="ch-num">Scenario 1.5.10</span>Persistent Volume Expansion Failures</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 20 to 60 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Storage</span> <span class="badge optional">Expansion</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>PVC request is larger than <code>status.capacity</code> for a long time.</li>
+<li>Event <code>VolumeResizeFailed</code>, or condition <code>FileSystemResizePending</code>.</li>
+<li>StatefulSet update is <code>Forbidden</code> after changing <code>volumeClaimTemplates</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>allowVolumeExpansion</code> not true</td>
+<td><code>the storageclass that provisions the pvc must support resize</code></td>
+</tr>
+<tr>
+<td>Backend limit, quota or cooldown</td>
+<td><code>VolumeResizeFailed</code> or <code>ControllerResizeError</code></td>
+</tr>
+<tr>
+<td>No running pod mounts the volume</td>
+<td><code>FileSystemResizePending</code></td>
+</tr>
+<tr>
+<td>Node-side growth fails</td>
+<td><code>NodeResizeError</code></td>
+</tr>
+<tr>
+<td>Template is immutable</td>
+<td><code>updates to statefulset spec ... are forbidden</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;namespace&gt; get pvc &lt;pvc-name&gt; -o jsonpath='{.spec.resources.requests.storage}{" "}{.status.capacity.storage}{" "}{.status.allocatedResourceStatuses.storage}{"\n"}{.status.conditions}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>persistentvolumeclaims</code></li><li><strong>What it does:</strong> Prints requested size, actual size and resize state.</li><li><strong>Why run it:</strong> Separates controller failure from node failure.</li><li><strong>When to use it:</strong> Any expansion that does not finish.</li><li><strong>Expected output:</strong> Equal sizes and no resize status.</li><li><strong>How to interpret:</strong> <code>ControllerResize...</code>: backend or driver. <code>NodeResizePending</code>: start a pod. <code>...Infeasible</code>: request a smaller size.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get storageclass &lt;class-name&gt; -o jsonpath='{.allowVolumeExpansion}{"\n"}'
+kubectl -n &lt;csi-namespace&gt; logs &lt;controller-pod&gt; -c csi-resizer --since=30m</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>storageclasses</code>; <code>get</code> on <code>pods/log</code></li><li><strong>What it does:</strong> Checks class permission and resizer errors.</li><li><strong>Why run it:</strong> The resizer log holds the backend message.</li><li><strong>When to use it:</strong> Condition is <code>Resizing</code> or <code>ControllerResizeError</code>.</li><li><strong>Expected output:</strong> <code>true</code>, and no repeated errors.</li><li><strong>How to interpret:</strong> Empty or <code>false</code>: enable it. Quota or rate errors: fix the backend. Container names vary.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Compare requested and actual size.</li>
+<li>Check the class, then the resizer log.</li>
+<li><code>FileSystemResizePending</code>: a pod must mount it read-write.</li>
+<li>Offline-only driver: plan a pod restart.</li>
+<li>Never edit the PV capacity: it can prevent the resize.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The resize status names the failing side. Its log gives the reason.</p>
+<h3>6. Resolution</h3>
+<p><strong>Single PVC</strong></p>
+<div class="callout danger"><span class="c-title">Expansion cannot be reversed</span>
+<p>A volume never shrinks. Snapshot it and set <code>Retain</code> before you touch the PVC.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl patch storageclass &lt;class-name&gt; -p '{"allowVolumeExpansion":true}'   # mutable, only if needed
+kubectl patch pv &lt;pv-name&gt; -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+kubectl -n payments patch pvc &lt;pvc-name&gt; -p '{"spec":{"resources":{"requests":{"storage":"200Gi"}}}}'</code></pre></div>
+<p><strong>Recover a failed expansion</strong></p>
+<div class="callout danger"><span class="c-title">Confirm the real size first</span>
+<p>Keep the PV on <code>Retain</code>. Request more than <code>status.capacity</code>, and not less than the size the backend already has.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n payments patch pvc &lt;pvc-name&gt; -p '{"spec":{"resources":{"requests":{"storage":"150Gi"}}}}'</code></pre></div>
+<p>Lowering a failed request is GA since 1.34. Otherwise <a href="1-5-storage.html#s2">rebind the PV</a> with a smaller PVC, with downtime.</p>
+<p><strong>Grow a StatefulSet without downtime</strong></p>
+<ol>
+<li>Pause GitOps sync and the operator. Snapshot every volume.</li>
+<li>Set every PV to <code>Retain</code> and both <a href="1-5-storage.html#s8">retention policies</a> to <code>Retain</code>. Confirm the PVCs have no owner.</li>
+<li>Expand each PVC. Wait for the new capacity.</li>
+<li>Set the new size in the Git manifest. Change nothing else.</li>
+<li>Replace only the StatefulSet object:</li>
+</ol>
+<div class="callout danger"><span class="c-title">Without --cascade=orphan all pods are deleted</span>
+<p>Save the object first. Until it is recreated, failed pods are not replaced.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl -n payments get statefulset orders-db -o yaml &gt; orders-db-backup.yaml
+kubectl -n payments delete statefulset orders-db --cascade=orphan
+kubectl -n payments get pods    # all replicas still Running
+kubectl apply --filename=orders-db.yaml</code></pre></div>
+<p><strong>Rollback:</strong> recreate the old StatefulSet from the backup without <code>uid</code>, <code>resourceVersion</code> and <code>status</code>. It adopts the pods by selector. The PVCs keep the larger size.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl -n payments get pvc
+kubectl -n payments exec orders-db-0 -- df -h &lt;mount-path&gt;
+kubectl -n payments rollout status statefulset/orders-db</code></pre></div>
+<p>Pod ages do not change. Resume GitOps last.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Enable expansion on every production class.</li>
+<li>Expand at 70 to 80 percent, before the volume is full.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk</strong> for the StatefulSet replacement. Online expansion is Medium Risk, but permanent.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://kubernetes.io/docs/concepts/storage/persistent-volumes/" target="_blank" rel="noopener">Persistent Volumes</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/storage/storage-classes/" target="_blank" rel="noopener">Storage Classes</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/administer-cluster/change-pv-reclaim-policy/" target="_blank" rel="noopener">Change the Reclaim Policy of a PersistentVolume</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/" target="_blank" rel="noopener">Node Shutdowns and forced detach</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/" target="_blank" rel="noopener">StatefulSets</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/storage/storage-limits/" target="_blank" rel="noopener">Node-specific Volume Limits</a></li>
+<li><a href="https://kubernetes-csi.github.io/docs/" target="_blank" rel="noopener">Kubernetes CSI documentation</a></li>
+<li><a href="https://kubernetes.io/blog/2026/04/22/breaking-changes-in-selinux-volume-labeling/" target="_blank" rel="noopener">SELinux volume labeling changes</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Argo CD Incident Techniques &amp; Command Reference · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="2-9-incident-techniques-command-reference.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 2 · Argo CD · 2.9</div>
+    <h1>Argo CD Incident Techniques &amp; Command Reference</h1>
+    <p>GitOps fault isolation, freezing reconciliation safely, emergency changes and the Argo CD command reference.</p>
+    <div class="hero-chips"><span>Argo CD</span><span>GitOps</span><span>Production</span><span>Incident Response</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>How to isolate, freeze and change production under GitOps, plus the Argo CD command reference.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Need</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Find the failing hop</td>
+<td><a href="2-9-incident-techniques-command-reference.html#s1">Isolate a GitOps Fault</a></td>
+</tr>
+<tr>
+<td>Stop Argo CD from changing things</td>
+<td><a href="2-9-incident-techniques-command-reference.html#s2">Freeze Reconciliation</a></td>
+</tr>
+<tr>
+<td>Hotfix now</td>
+<td><a href="2-9-incident-techniques-command-reference.html#s3">Emergency Change</a></td>
+</tr>
+<tr>
+<td>Look up a command</td>
+<td><a href="2-9-incident-techniques-command-reference.html#s5">argocd CLI</a>, <a href="2-9-incident-techniques-command-reference.html#s6">kubectl</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Procedure 2.9.1</span>Isolate a GitOps Fault: Git to Cluster</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">GitOps</span> <span class="badge optional">Troubleshooting</span></p>
+<h3>Purpose</h3>
+<p>Find the first hop that fails between Git and the cluster.</p>
+<div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["Git repository"] --> B["Repo server renders"]
+  B --> C["Controller compares"]
+  C --> D["Target cluster applies"]
+  D --> E["Health is assessed"]
+</pre>
+<div class="diagram-caption">Each hop has its own evidence</div>
+</div>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Hop</th>
+<th>Evidence of failure</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Git</td>
+<td>Authentication or revision error</td>
+<td><a href="2-3-git-repository-connectivity.html">Repository page</a></td>
+</tr>
+<tr>
+<td>Render</td>
+<td><code>ComparisonError</code> condition</td>
+<td><a href="2-5-controller-repo-server.html#s3">Manifest Generation Errors</a></td>
+</tr>
+<tr>
+<td>Compare</td>
+<td>OutOfSync that never settles</td>
+<td><a href="2-2-application-synchronization.html#s1">Application OutOfSync</a></td>
+</tr>
+<tr>
+<td>Apply</td>
+<td>Sync result with failed resources</td>
+<td><a href="2-2-application-synchronization.html#s2">SyncFailed</a></td>
+</tr>
+<tr>
+<td>Health</td>
+<td>Synced but Degraded</td>
+<td><a href="2-2-application-synchronization.html#s4">Application Degraded</a></td>
+</tr>
+</tbody>
+</table></div>
+<h3>Before You Start</h3>
+<p>Log in with the CLI, or use <code>kubectl</code> read access to the <code>argocd</code> namespace.</p>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Read sync, health and conditions.</li>
+<li>Match the message to a hop.</li>
+<li>Test that hop alone.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment or Administrator workstation</span></div><pre><code>argocd app get checkout-api-prod --show-operation
+kubectl -n argocd get application checkout-api-prod -o json | jq '{sync:.status.sync.status, rev:.status.sync.revision, health:.status.health.status, conditions:.status.conditions, op:.status.operationState.message}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD <code>applications, get</code> or <code>get</code> on <code>applications.argoproj.io</code></li><li><strong>What it does:</strong> Shows status, conditions and the last operation.</li><li><strong>Why run it:</strong> The message names the failing hop.</li><li><strong>When to use it:</strong> Any unhealthy application.</li><li><strong>Expected output:</strong> Synced, Healthy, no conditions.</li><li><strong>How to interpret:</strong> A condition means render or compare failed. An operation message means apply failed.</li></ul>
+<h3>Verification</h3>
+<p>The hop before the failure works when tested alone, for example <code>argocd app manifests checkout-api-prod --source git</code>.</p>
+<h3>Rollback</h3>
+<p>Not needed.</p>
+<h3>Production Risk</h3>
+<p><strong>Low Risk.</strong> Read-only.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Procedure 2.9.2</span>Freeze Reconciliation During an Incident</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 5 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">GitOps</span> <span class="badge optional">Production</span></p>
+<h3>Purpose</h3>
+<p>Stop automatic changes during an incident, from smallest to largest scope.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Scope</th>
+<th>Method</th>
+<th>Side effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>One application</td>
+<td>Disable automated sync</td>
+<td>Drift is reported, not fixed</td>
+</tr>
+<tr>
+<td>One project</td>
+<td>Deny sync window</td>
+<td>Syncs blocked while active</td>
+</tr>
+<tr>
+<td>Everything</td>
+<td>Scale the controller to 0</td>
+<td>No status updates at all</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Before You Start</h3>
+<ul>
+<li>Announce the freeze and name an owner.</li>
+<li>Check whether an ApplicationSet or a parent app will revert your change.</li>
+</ul>
+<h3>Procedure</h3>
+<div class="code"><div class="code-head"><span>One application <span class="badge md">Modifying</span></span></div><pre><code>argocd app set checkout-api-prod --sync-policy none</code></pre></div>
+<div class="code"><div class="code-head"><span>One project, 2 hours <span class="badge md">Modifying</span></span></div><pre><code>argocd proj windows add payments --kind deny --schedule "* * * * *" --duration 2h --applications "*"
+argocd proj windows list payments</code></pre></div>
+<div class="callout danger"><span class="c-title">Last resort: stop the controller</span>
+<p>All applications stop reconciling and their status goes stale. Record the replica count first so that you can restore it.</p>
+</div>
+<div class="code"><div class="code-head"><span>Whole instance <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n argocd get statefulset argocd-application-controller -o jsonpath='{.spec.replicas}{"\n"}'
+kubectl -n argocd scale statefulset argocd-application-controller --replicas=0</code></pre></div>
+<h3>Verification</h3>
+<p>A drifted test application stays OutOfSync and is not corrected.</p>
+<h3>Rollback</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>argocd app diff checkout-api-prod
+argocd app set checkout-api-prod --sync-policy automated --self-heal
+argocd proj windows delete payments &lt;window-id&gt;
+kubectl -n argocd scale statefulset argocd-application-controller --replicas=&lt;previous-replicas&gt;</code></pre></div>
+<p>Add <code>--auto-prune</code> only if it was on before. Always read the diff first.</p>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk.</strong> The danger is unfreezing: every pending change applies at once.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Procedure 2.9.3</span>Emergency Change Under GitOps</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">GitOps</span> <span class="badge optional">Production</span></p>
+<h3>Purpose</h3>
+<p>Fix production fast without losing Git as the source of truth.</p>
+<h3>Before You Start</h3>
+<p>Prefer a fast-tracked commit. Use a direct change only when Git or CI is unavailable.</p>
+<h3>Procedure</h3>
+<ol class="steps">
+<li><strong>Preferred:</strong> revert or fix in Git, then refresh and sync.</li>
+<li><strong>Direct change:</strong> freeze the app, patch, and record it.</li>
+<li><strong>Always:</strong> bring the change back to Git the same day.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Preferred path <span class="badge md">Modifying</span></span></div><pre><code>git revert --no-edit &lt;bad-commit&gt; &amp;&amp; git push
+argocd app get checkout-api-prod --refresh
+argocd app diff checkout-api-prod
+argocd app sync checkout-api-prod</code></pre></div>
+<div class="code"><div class="code-head"><span>Direct change <span class="badge md">Modifying</span></span></div><pre><code>argocd app set checkout-api-prod --sync-policy none
+kubectl -n payments get deploy checkout-api -o yaml &gt; before.yaml
+kubectl -n payments set image deploy/checkout-api api=registry.example.com/checkout-api:1.8.2</code></pre></div>
+<h3>Verification</h3>
+<p><code>argocd app diff</code> is empty after the commit is merged, and automated sync is on again.</p>
+<h3>Rollback</h3>
+<p><code>kubectl -n payments rollout undo deploy/checkout-api</code>, or revert the commit.</p>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk.</strong> A direct change is lost at the next sync if it is not in Git.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Procedure 2.9.4</span>Correlate Argo CD Events and Logs</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Logging</span> <span class="badge optional">Troubleshooting</span></p>
+<h3>Purpose</h3>
+<p>Connect a cluster change to the commit and person behind it.</p>
+<h3>Before You Start</h3>
+<p>Argo CD events expire like other Kubernetes events. Export them early.</p>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Read the sync history for the time window.</li>
+<li>Read events on the Application.</li>
+<li>Read controller and repo server logs for that app.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>argocd app history checkout-api-prod
+kubectl -n argocd events --for application/checkout-api-prod
+kubectl -n argocd logs statefulset/argocd-application-controller --since=30m | grep checkout-api-prod | grep -iE "error|fail"
+kubectl -n argocd logs deploy/argocd-repo-server --since=30m | grep -iE "error|fail"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> read on the <code>argocd</code> namespace</li><li><strong>What it does:</strong> Lists deployments, events and component errors.</li><li><strong>Why run it:</strong> Links time, revision and failure.</li><li><strong>When to use it:</strong> After any unexpected change.</li><li><strong>Expected output:</strong> One history entry per deployment.</li><li><strong>How to interpret:</strong> No entry near the incident: the change did not come from this app.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl -n argocd get application checkout-api-prod -o json | jq '.status.operationState | {phase, startedAt, finishedAt, by: .operation.initiatedBy, revision: .syncResult.revision}'
+git show --stat &lt;revision&gt;</code></pre></div>
+<h3>Verification</h3>
+<p>Time, revision and author agree across history, events and Git.</p>
+<h3>Rollback</h3>
+<p>Not needed.</p>
+<h3>Production Risk</h3>
+<p><strong>Low Risk.</strong> With several controller shards, check every controller pod.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Reference 2.9.5</span>Command Reference: argocd CLI</h2>
+<p>Run in the Argo CD CLI environment after <code>argocd login &lt;argocd-host&gt;</code>. Add <code>--grpc-web</code> behind a proxy without HTTP/2.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Purpose</th>
+<th>When to Use</th>
+<th>Risk Level</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>argocd app list -o wide</code></td>
+<td>All applications</td>
+<td>First look</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>argocd app get &lt;application-name&gt; --refresh</code></td>
+<td>Status after a fresh compare</td>
+<td>Stale status</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>argocd app get &lt;application-name&gt; --hard-refresh</code></td>
+<td>Also clears the manifest cache</td>
+<td>Cached render error</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>argocd app diff &lt;application-name&gt;</code></td>
+<td>Live vs Git</td>
+<td>Before every sync</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>argocd app manifests &lt;application-name&gt; --source live</code></td>
+<td>Live manifests</td>
+<td>Compare states</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>argocd app resources &lt;application-name&gt; --orphaned</code></td>
+<td>Orphaned resources</td>
+<td>Cleanup</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>argocd app history &lt;application-name&gt;</code></td>
+<td>Deployed revisions</td>
+<td>Before a rollback</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>argocd app logs &lt;application-name&gt;</code></td>
+<td>Pod logs</td>
+<td>Quick check</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>argocd app sync &lt;application-name&gt; --dry-run</code></td>
+<td>Preview</td>
+<td>Before a risky sync</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>argocd app sync &lt;application-name&gt;</code></td>
+<td>Apply Git</td>
+<td>Normal deployment</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>argocd app sync &lt;application-name&gt; --resource apps:Deployment:&lt;deployment-name&gt;</code></td>
+<td>Sync one resource</td>
+<td>Partial fix</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>argocd app terminate-op &lt;application-name&gt;</code></td>
+<td>Stop a running sync</td>
+<td>Hung hook</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>argocd app rollback &lt;application-name&gt; &lt;history-id&gt;</code></td>
+<td>Deploy an old revision</td>
+<td>Automated sync is off</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>argocd app sync &lt;application-name&gt; --prune</code></td>
+<td>Apply and delete extras</td>
+<td>Reviewed deletions</td>
+<td>High</td>
+</tr>
+<tr>
+<td><code>argocd app sync &lt;application-name&gt; --force</code></td>
+<td>Delete and recreate if needed</td>
+<td>Immutable field, last resort</td>
+<td>High</td>
+</tr>
+<tr>
+<td><code>argocd app delete &lt;application-name&gt; --cascade=false</code></td>
+<td>Delete the app, keep resources</td>
+<td>Move ownership</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>argocd app delete &lt;application-name&gt;</code></td>
+<td>Delete the app and its resources</td>
+<td>Decommission</td>
+<td>High</td>
+</tr>
+<tr>
+<td><code>argocd cluster list</code></td>
+<td>Cluster connection state</td>
+<td>Unknown status</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>argocd repo list</code></td>
+<td>Repository connection state</td>
+<td>Render errors</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>argocd proj get &lt;project&gt;</code></td>
+<td>Allowed sources and destinations</td>
+<td>Permission errors</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>argocd account can-i sync applications '&lt;project&gt;/&lt;application-name&gt;'</code></td>
+<td>Test your access</td>
+<td>Permission denied</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>argocd admin settings rbac validate --policy-file &lt;file&gt;</code></td>
+<td>Check RBAC syntax</td>
+<td>Before a policy change</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>argocd admin export -n argocd &gt; backup.yaml</code></td>
+<td>Backup, contains secrets</td>
+<td>Before an upgrade</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>argocd admin import -n argocd backup.yaml</code></td>
+<td>Restore</td>
+<td>Disaster recovery</td>
+<td>High</td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Reference 2.9.6</span>Command Reference: Argo CD with kubectl</h2>
+<p>Use these when the Argo CD API or login is down.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Purpose</th>
+<th>When to Use</th>
+<th>Risk Level</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kubectl -n argocd get pods</code></td>
+<td>Component state</td>
+<td>First look</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl -n argocd get applications</code></td>
+<td>Sync and health</td>
+<td>UI is down</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl -n argocd get applicationsets</code></td>
+<td>Generators</td>
+<td>Missing apps</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl -n argocd get secrets -l argocd.argoproj.io/secret-type=cluster</code></td>
+<td>Registered clusters</td>
+<td>Cluster errors</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl -n argocd get secrets -l argocd.argoproj.io/secret-type=repository</code></td>
+<td>Registered repositories</td>
+<td>Repository errors</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl -n argocd logs deploy/argocd-repo-server --since=15m</code></td>
+<td>Render errors</td>
+<td><code>ComparisonError</code></td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl -n argocd annotate application &lt;application-name&gt; argocd.argoproj.io/refresh=hard</code></td>
+<td>Hard refresh</td>
+<td>CLI is not available</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl -n argocd rollout restart deploy/argocd-repo-server</code></td>
+<td>Restart the renderer</td>
+<td>Proven repo server fault</td>
+<td>Medium</td>
+</tr>
+</tbody>
+</table></div>
+<div class="code"><div class="code-head"><span>Fleet view: every application that needs attention <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get applications -A -o json | jq -r '.items[] | select(.status.sync.status!="Synced" or .status.health.status!="Healthy") | [.metadata.name, .status.sync.status, .status.health.status, (.status.conditions[0].message // "-")[0:80]] | @tsv' | column -t -s "$(printf '\t')"</code></pre></div>
+<div class="code"><div class="code-head"><span>Applications with automated prune on <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get applications -A -o json | jq -r '.items[] | select(.spec.syncPolicy.automated.prune==true) | .metadata.name'</code></pre></div>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/commands/argocd/" target="_blank" rel="noopener">argocd CLI reference</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/sync_windows/" target="_blank" rel="noopener">Sync windows</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/" target="_blank" rel="noopener">Automated sync</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/troubleshooting/" target="_blank" rel="noopener">Troubleshooting tools</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

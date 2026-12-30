@@ -1,0 +1,632 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kustomize Fundamentals · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="3-1-fundamentals.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 3 · Kustomize · 3.1</div>
+    <h1>Kustomize Fundamentals</h1>
+    <p>Architecture, bases and overlays, kustomization.yaml, transformations, the CLI and kubectl versus standalone.</p>
+    <div class="hero-chips"><span>Kustomize</span><span>Configuration</span><span>GitOps</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>How a build runs, how to lay out a repository and which CLI does what. For failing builds go to <a href="3-2-build-manifest-generation.html">Build Issues</a>; all output here comes from Kustomize v5.8.1.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A field has an unexpected value</td>
+<td><code>kustomize build &lt;overlay-dir&gt;</code></td>
+<td><a href="3-1-fundamentals.html#s1">How a Build Works</a></td>
+</tr>
+<tr>
+<td>Unsure what belongs in base or overlay</td>
+<td><code>kustomize cfg tree &lt;directory&gt;</code></td>
+<td><a href="3-1-fundamentals.html#s2">Bases and Overlays</a></td>
+</tr>
+<tr>
+<td>Unknown or misused field</td>
+<td>Read the field table</td>
+<td><a href="3-1-fundamentals.html#s3">Field Guide</a></td>
+</tr>
+<tr>
+<td>New team or environment to add</td>
+<td><code>kustomize create --help</code></td>
+<td><a href="3-1-fundamentals.html#s4">Repository Layout</a></td>
+</tr>
+<tr>
+<td>Need to change a tag from a script</td>
+<td><code>kustomize edit set image --help</code></td>
+<td><a href="3-1-fundamentals.html#s5">CLI Essentials</a></td>
+</tr>
+<tr>
+<td>Works on a laptop, fails in CI or Argo CD</td>
+<td><code>kubectl version --client</code></td>
+<td><a href="3-1-fundamentals.html#s6">Versions Disagree</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Procedure 3.1.1</span>How a Kustomize Build Works</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Configuration</span></p>
+<h3>Purpose</h3>
+<p>Predict the result of a build and know which layer wins.</p>
+<h3>Before You Start</h3>
+<p>A build reads files and prints YAML; it never contacts the cluster. Remote resources and Helm charts need network access.</p>
+<h3>How the Build Runs</h3>
+<div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["1. resources: files and nested bases"] --> B["2. generators: ConfigMap, Secret, Helm"]
+  B --> C["3. components"]
+  C --> D["4. built-in transformers in fixed order"]
+  D --> E["5. custom transformers"]
+  E --> F["6. validators"]
+  F --> G{"Is there a parent overlay?"}
+  G -->|"yes"| H["Parent repeats steps 1 to 6"]
+  H --> G
+  G -->|"no"| I["7. Hash suffixes, name references, vars"]
+  I --> J["8. Sorted YAML output"]
+</pre>
+<div class="diagram-caption">Kustomize build pipeline for one kustomization</div>
+</div>
+<p>Built-in transformers always run in this order, whatever the field order in the file:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Order</th>
+<th>Field</th>
+<th>Consequence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>patchesStrategicMerge</code>, <code>patches</code></td>
+<td>Patches see names before this layer's prefix</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>namespace</code></td>
+<td>Runs after patches</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>namePrefix</code>, <code>nameSuffix</code></td>
+<td>References are fixed at the end</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>commonLabels</code>, <code>labels</code>, <code>commonAnnotations</code></td>
+<td>Can overwrite labels set by a patch</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>patchesJson6902</code> (deprecated)</td>
+<td>Runs later than <code>patches</code></td>
+</tr>
+<tr>
+<td>6</td>
+<td><code>replicas</code>, then <code>images</code></td>
+<td>Override values set by patches</td>
+</tr>
+<tr>
+<td>7</td>
+<td><code>replacements</code></td>
+<td>Last, so it reads final values</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Build the base, then each layer above it.</li>
+<li>The first output with the wrong value names the guilty layer.</li>
+<li>Add provenance annotations in a scratch copy, never in the committed file:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>cp -r gitops /tmp/gitops-trace &amp;&amp; cd /tmp/gitops-trace/overlays/production
+kustomize edit set buildmetadata originAnnotations,transformerAnnotations
+kustomize build .</code></pre></div>
+<div class="code"><div class="code-head"><span>Example output (HorizontalPodAutoscaler, shortened)</span></div><pre><code>    config.kubernetes.io/origin: |
+      path: ../../components/hpa/hpa.yaml</code></pre></div>
+<h3>Verification</h3>
+<p>Every object shows its source path. More in <a href="3-7-incident-techniques-command-reference.html#s1">Trace a Rendered Value</a>.</p>
+<h3>Rollback</h3>
+<p>Delete the scratch copy: <code>rm -r /tmp/gitops-trace</code>.</p>
+<div class="callout s4"><span class="c-title">Component order changed</span>
+<p>Since 5.1.0 components run after generators. In 5.0.1 (kubectl 1.27) a component cannot patch a ConfigMap generated by its parent.</p>
+</div>
+<h3>Production Risk</h3>
+<p><strong>Low Risk.</strong> Building is read-only.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Procedure 3.1.2</span>Bases and Overlays in Practice</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 15 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Configuration</span> <span class="badge optional">GitOps</span></p>
+<h3>Purpose</h3>
+<p>Keep shared configuration in one base and only the differences in overlays.</p>
+<h3>Before You Start</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Belongs in the base</th>
+<th>Belongs in the overlay</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Deployment, Service, probes, ports</td>
+<td>Namespace, replicas, image tag</td>
+</tr>
+<tr>
+<td>Selector labels</td>
+<td>Environment labels without selectors</td>
+</tr>
+<tr>
+<td>Safe defaults</td>
+<td>Resource sizes, hostnames, log level</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Make the base build on its own.</li>
+</ol>
+<div class="code"><div class="code-head"><span>gitops/base/kustomization.yaml</span></div><pre><code>apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - deployment.yaml
+  - service.yaml
+configMapGenerator:
+  - name: checkout-config
+    literals:
+      - LOG_LEVEL=info</code></pre></div>
+<ol start="2">
+<li>Add an overlay that holds only differences.</li>
+</ol>
+<div class="code"><div class="code-head"><span>gitops/overlays/production/kustomization.yaml</span></div><pre><code>apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: payments
+resources:
+  - ../../base
+components:
+  - ../../components/hpa
+configMapGenerator:
+  - name: checkout-config
+    behavior: merge
+    literals:
+      - LOG_LEVEL=warn
+patches:
+  - path: patch-resources.yaml
+labels:
+  - pairs:
+      env: production
+images:
+  - name: registry.example.com/payments/checkout-api
+    newTag: 1.4.2
+replicas:
+  - name: checkout-api
+    count: 3</code></pre></div>
+<ol start="3">
+<li>Compare the two renders.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>diff &lt;(kustomize build gitops/base) &lt;(kustomize build gitops/overlays/production)</code></pre></div>
+<div class="callout warn"><span class="c-title">HPA and replicas conflict</span>
+<p>With an HPA, <code>replicas</code> in Git resets the scale on every apply. Remove <code>replicas</code> from the manifests, or let Argo CD ignore that field.</p>
+</div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Example output (key lines)</span></div><pre><code>  name: checkout-config-dfk4bdbtkk
+  replicas: 3
+        image: registry.example.com/payments/checkout-api:1.4.2</code></pre></div>
+<p>The generated name and its reference in the Deployment carry the same hash.</p>
+<h3>Rollback</h3>
+<p>Run <code>git revert &lt;commit&gt;</code>, then rebuild every overlay that uses the base.</p>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk.</strong> A base change reaches every environment. Render all overlays before merging.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Procedure 3.1.3</span>kustomization.yaml Field Guide</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Configuration</span></p>
+<h3>Purpose</h3>
+<p>Pick the right field and avoid the deprecated ones.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>The file must be <code>kustomization.yaml</code>, <code>kustomization.yml</code> or <code>Kustomization</code>. Only one per directory.</li>
+<li>Unknown fields fail: <code>invalid Kustomization: json: unknown field &quot;resource&quot;</code>.</li>
+</ul>
+<h3>Field Table</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Use</th>
+<th>Watch out</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>resources</code></td>
+<td>Files, directories, remote URLs</td>
+<td>No glob patterns</td>
+</tr>
+<tr>
+<td><code>components</code></td>
+<td>Optional features, <code>kind: Component</code></td>
+<td><a href="3-6-advanced-administration.html#s1">Component failures</a></td>
+</tr>
+<tr>
+<td><code>configMapGenerator</code>, <code>secretGenerator</code></td>
+<td>Generated config with a hash suffix</td>
+<td><code>behavior</code> needed to change an inherited one</td>
+</tr>
+<tr>
+<td><code>generatorOptions</code></td>
+<td>Labels, annotations, <code>disableNameSuffixHash</code></td>
+<td>Without a hash, pods do not roll</td>
+</tr>
+<tr>
+<td><code>patches</code></td>
+<td>Strategic merge or JSON 6902</td>
+<td>A missing target fails</td>
+</tr>
+<tr>
+<td><code>namespace</code></td>
+<td>Sets one namespace on all objects</td>
+<td>Can cause ID conflicts</td>
+</tr>
+<tr>
+<td><code>namePrefix</code>, <code>nameSuffix</code></td>
+<td>Renames objects</td>
+<td>CRD references need <code>configurations</code></td>
+</tr>
+<tr>
+<td><code>labels</code></td>
+<td>Labels; selectors are off by default</td>
+<td><code>includeSelectors: true</code> breaks live Deployments</td>
+</tr>
+<tr>
+<td><code>images</code>, <code>replicas</code></td>
+<td>Tag, digest or count</td>
+<td>Match by image name or object name</td>
+</tr>
+<tr>
+<td><code>replacements</code></td>
+<td>Copy a value between objects</td>
+<td>Successor of <code>vars</code></td>
+</tr>
+<tr>
+<td><code>helmCharts</code></td>
+<td>Render a chart</td>
+<td>Needs <code>--enable-helm</code></td>
+</tr>
+<tr>
+<td><code>crds</code>, <code>configurations</code>, <code>openapi</code></td>
+<td>CRD support</td>
+<td><a href="3-6-advanced-administration.html#s7">Custom configuration</a></td>
+</tr>
+<tr>
+<td><code>sortOptions</code></td>
+<td><code>order: fifo</code> or <code>legacy</code></td>
+<td>Only the top-level file counts</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Set <code>apiVersion</code> and <code>kind</code> explicitly in every file.</li>
+<li>Replace <a href="3-2-build-manifest-generation.html#s10">deprecated fields</a>.</li>
+<li>Search for keys that appear twice: the last one wins.</li>
+</ol>
+<div class="callout danger"><span class="c-title">A duplicate key drops resources silently</span>
+<p>With two <code>resources:</code> lists, the first is ignored and Argo CD can prune its objects. Run a linter with a duplicate-key rule in CI.</p>
+</div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kustomize build gitops/overlays/production | grep -c '^kind:'</code></pre></div>
+<p>The object count is as expected (4 in the example).</p>
+<h3>Rollback</h3>
+<p>Use <code>git restore kustomization.yaml</code>, or <code>git revert</code> after a merge.</p>
+<h3>Production Risk</h3>
+<p><strong>Low Risk</strong> to read. <strong>Medium Risk</strong> to change <code>labels</code>, <code>namespace</code> or name fields on live workloads.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Procedure 3.1.4</span>Resource Management and Repository Layout</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 20 to 40 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">GitOps</span> <span class="badge optional">Governance</span></p>
+<h3>Purpose</h3>
+<p>Organise resources so that every overlay builds alone and ownership is clear.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>List the consumers of each path: Argo CD Applications, pipelines and other overlays.</li>
+<li>Save a render of every overlay, as shown in step 1.</li>
+</ul>
+<h3>Layout</h3>
+<div class="code"><div class="code-head"><span>Recommended structure</span></div><pre><code>gitops/
+├── base/                    # shared, environment-neutral
+│   ├── deployment.yaml
+│   ├── kustomization.yaml
+│   └── service.yaml
+├── components/
+│   └── hpa/                 # opt-in feature
+└── overlays/
+    ├── qa/
+    └── production/          # one build target per environment</code></pre></div>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Capture the state before you move anything.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge config">Diagnostic</span></span></div><pre><code>mkdir -p /tmp/before
+for e in qa production; do kustomize build "overlays/$e" &gt; "/tmp/before/$e.yaml"; done</code></pre></div>
+<ol start="2">
+<li>Move files with <code>git mv</code>, one application at a time.</li>
+<li>Create missing kustomizations, then review the detected list.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>cd gitops/base
+kustomize create --autodetect
+cat kustomization.yaml</code></pre></div>
+<ol start="4">
+<li>Rebuild and compare. A pure move must give an empty diff.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>diff /tmp/before/production.yaml &lt;(kustomize build overlays/production)</code></pre></div>
+<ol start="5">
+<li>Update the Argo CD <code>path</code> in the same change window.</li>
+</ol>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Rule</th>
+<th>Reason</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>One object per file, named after its kind</td>
+<td>Clean diffs, easy search</td>
+</tr>
+<tr>
+<td>Overlays never reference other environments</td>
+<td>A QA change cannot reach production</td>
+</tr>
+<tr>
+<td>Reference directories outside the root, not files</td>
+<td><a href="3-2-build-manifest-generation.html#s7">Load restrictions</a></td>
+</tr>
+<tr>
+<td>Pin remote bases to a tag or commit</td>
+<td><a href="3-6-advanced-administration.html#s5">Pin and vendor</a></td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout danger"><span class="c-title">An empty or wrong path can prune production</span>
+<p>If an Application with automated prune renders fewer objects, Argo CD deletes the rest. Disable automated sync before you move its path, and review the diff first.</p>
+</div>
+<h3>Verification</h3>
+<p>The diffs are empty and each Application shows <code>Synced</code> with no pruning required.</p>
+<h3>Rollback</h3>
+<p>Revert the commit and restore the old Application <code>path</code> before you re-enable sync.</p>
+<h3>Production Risk</h3>
+<p><strong>High Risk</strong> when paths of live Applications change. Otherwise <strong>Low Risk</strong>.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Procedure 3.1.5</span>Kustomize CLI Essentials</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Automation</span> <span class="badge optional">CI/CD</span></p>
+<h3>Purpose</h3>
+<p>Use <code>build</code>, <code>edit</code> and <code>cfg</code> safely by hand and in scripts.</p>
+<h3>Before You Start</h3>
+<ul>
+<li><code>kustomize edit</code> works on the kustomization in the current directory and rewrites it.</li>
+<li>Start from a clean Git working tree. Field order and some comments can change.</li>
+</ul>
+<h3>Command Table</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Purpose</th>
+<th>Risk</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kustomize build &lt;dir&gt;</code></td>
+<td>Render to stdout</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kustomize build &lt;dir&gt; -o out/</code></td>
+<td>One file per object; <code>out/</code> must exist</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kustomize create --autodetect</code></td>
+<td>New file from local manifests</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kustomize edit set image &lt;name&gt;=&lt;new-name&gt;:&lt;tag&gt;</code></td>
+<td>Change name and tag</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>kustomize edit set replicas &lt;name&gt;=&lt;count&gt;</code></td>
+<td>Change count</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>kustomize edit add resource &lt;file&gt;</code></td>
+<td>Add an existing file</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>kustomize edit fix</code></td>
+<td>Migrate deprecated fields</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>kustomize cfg tree &lt;dir&gt;</code></td>
+<td>List objects per file (alpha)</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kustomize cfg grep &quot;kind=Deployment&quot; &lt;dir&gt;</code></td>
+<td>Find objects with file path (alpha)</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kustomize cfg count &lt;dir&gt;</code></td>
+<td>Count objects per kind (alpha)</td>
+<td>Low</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Procedure</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>cd gitops/overlays/production
+kustomize edit set image registry.example.com/payments/checkout-api:1.4.3
+kustomize edit add label team:payments --without-selector
+git diff kustomization.yaml</code></pre></div>
+<div class="callout warn"><span class="c-title">The default of edit add label is unsafe</span>
+<p>Without <code>--without-selector</code> it writes the deprecated <code>commonLabels</code>, which changes selectors. Deployment selectors are immutable, so the apply fails. See <a href="3-4-patches-transformations.html#s7">Labels Break Selectors</a>.</p>
+</div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kustomize build . | grep 'image:'</code></pre></div>
+<div class="code"><div class="code-head"><span>Example output</span></div><pre><code>        image: registry.example.com/payments/checkout-api:1.4.3</code></pre></div>
+<h3>Rollback</h3>
+<p>Run <code>git restore kustomization.yaml</code> before the commit, or <code>git revert &lt;commit&gt;</code> after it.</p>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk.</strong> <code>edit</code> changes files only, but GitOps deploys them after the merge.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 3.1.6</span>kubectl kustomize and Standalone Kustomize Disagree</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">kubectl</span> <span class="badge optional">CI/CD</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>kustomize build</code> works, but <code>kubectl apply -k</code> or CI fails on the same commit.</li>
+<li>An older binary reports an unknown field that is documented:</li>
+</ul>
+<div class="code"><div class="code-head"><span>Example output (Kustomize 5.6.0)</span></div><pre><code>Error: invalid Kustomization: json: unknown field "sourceValue"</code></pre></div>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>kubectl embeds its own Kustomize and ignores the standalone binary.</li>
+<li>CI, Argo CD and laptops run different versions.</li>
+<li><code>kubectl apply -k</code> has no <code>--load-restrictor</code> or <code>--enable-helm</code>.</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>kubectl</th>
+<th>Embedded Kustomize</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1.27</td>
+<td>v5.0.1</td>
+</tr>
+<tr>
+<td>1.28 to 1.30</td>
+<td>v5.0.4 pre-release build</td>
+</tr>
+<tr>
+<td>1.31</td>
+<td>v5.4.2</td>
+</tr>
+<tr>
+<td>1.32</td>
+<td>v5.5.0</td>
+</tr>
+<tr>
+<td>1.33</td>
+<td>v5.6.0</td>
+</tr>
+<tr>
+<td>1.34, 1.35</td>
+<td>v5.7.1</td>
+</tr>
+<tr>
+<td>1.36, 1.37</td>
+<td>v5.8.1</td>
+</tr>
+<tr>
+<td>1.38</td>
+<td>v5.8.3</td>
+</tr>
+</tbody>
+</table></div>
+<p>Source: <code>kubectl/go.mod</code> on each Kubernetes release branch.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl version --client
+kustomize version</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> no cluster access</li><li><strong>What it does:</strong> Prints the embedded and the standalone Kustomize version.</li><li><strong>Why run it:</strong> Different versions accept different fields.</li><li><strong>When to use it:</strong> First check when two environments disagree.</li><li><strong>Expected output:</strong> Both versions match your pinned version.</li><li><strong>How to interpret:</strong> A lower version explains an unknown field error. Repeat inside the CI image.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>diff &lt;(kustomize build overlays/production) &lt;(kubectl kustomize overlays/production)</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> read access to the Git checkout</li><li><strong>What it does:</strong> Compares both renderers on the same commit.</li><li><strong>Why run it:</strong> Shows the real impact, not only version numbers.</li><li><strong>When to use it:</strong> Versions differ but both builds succeed.</li><li><strong>Expected output:</strong> No output.</li><li><strong>How to interpret:</strong> Any difference would reach the cluster. If empty, check flags and input files.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Confirm that both sides use the same commit.</li>
+<li>Compare versions in the failing environment.</li>
+<li>Compare flags, including <code>kustomize.buildOptions</code> in <code>argocd-cm</code>.</li>
+<li>Match the failing field to the table in <a href="3-2-build-manifest-generation.html#s9">Version Compatibility</a>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>If the error follows the binary on the same commit and flags, the version is the cause.</p>
+<h3>6. Resolution</h3>
+<p>Render once with a pinned standalone binary and apply that file:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kustomize build overlays/production &gt; rendered.yaml
+kubectl diff -f rendered.yaml
+kubectl apply --server-side -f rendered.yaml</code></pre></div>
+<div class="callout danger"><span class="c-title">Apply changes production</span>
+<p>Save live objects first: <code>kubectl get -f rendered.yaml -o yaml &gt; backup.yaml</code>. Undo by applying the previous commit. Not for objects managed by Argo CD.</p>
+</div>
+<h3>7. Verification</h3>
+<p>All environments print the same version, and the render diff is empty.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Pin one Kustomize version in CI, laptops and Argo CD.</li>
+<li>Fail the pipeline when <code>kustomize version</code> is not the pinned one.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Diagnosis is read-only; applying a different render can restart workloads.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://kubectl.docs.kubernetes.io/references/kustomize/kustomization/" target="_blank" rel="noopener">Kustomize reference: kustomization file</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/" target="_blank" rel="noopener">Declarative Management with Kustomize</a></li>
+<li><a href="https://github.com/kubernetes-sigs/kustomize/releases" target="_blank" rel="noopener">Kustomize releases</a></li>
+<li><a href="https://github.com/kubernetes-sigs/kustomize#kubectl-integration" target="_blank" rel="noopener">kubectl and Kustomize version integration</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/kustomize/" target="_blank" rel="noopener">Argo CD: Kustomize</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

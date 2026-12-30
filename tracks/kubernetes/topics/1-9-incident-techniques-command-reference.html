@@ -1,0 +1,853 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cross-Layer Incident Techniques &amp; Command Reference · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="1-9-incident-techniques-command-reference.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 1 · Kubernetes Cluster · 1.9</div>
+    <h1>Cross-Layer Incident Techniques &amp; Command Reference</h1>
+    <p>Application to cluster debugging, events, log correlation, ownership conflicts, rollback, zero-downtime techniques and the full command reference.</p>
+    <div class="hero-chips"><span>Kubernetes</span><span>Troubleshooting</span><span>Production</span><span>Incident Response</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>Techniques that cross layers, plus the full Kubernetes command reference.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Need</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No idea which layer is broken</td>
+<td><a href="1-9-incident-techniques-command-reference.html#s1">Cross-Layer Debugging</a></td>
+</tr>
+<tr>
+<td>Reduce the blast radius now</td>
+<td><a href="1-9-incident-techniques-command-reference.html#s2">Isolation Techniques</a></td>
+</tr>
+<tr>
+<td>Something keeps reverting my change</td>
+<td><a href="1-9-incident-techniques-command-reference.html#s5">Ownership Conflicts</a></td>
+</tr>
+<tr>
+<td>Debug without an outage</td>
+<td><a href="1-9-incident-techniques-command-reference.html#s7">Zero-Downtime Troubleshooting</a></td>
+</tr>
+<tr>
+<td>Look up a command</td>
+<td><a href="1-9-incident-techniques-command-reference.html#s8">kubectl</a>, <a href="1-9-incident-techniques-command-reference.html#s9">node, etcd, network</a>, <a href="1-9-incident-techniques-command-reference.html#s10">advanced queries</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Procedure 1.9.1</span>Cross-Layer Debugging: Application to Cluster</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Troubleshooting</span> <span class="badge optional">Production</span></p>
+<h3>Purpose</h3>
+<p>Walk from the application to the cluster and stop at the first unhealthy layer.</p>
+<div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["Application logs"] --> B["Pod state"]
+  B --> C["Service and EndpointSlice"]
+  C --> D["Ingress or Gateway"]
+  B --> E["Node conditions"]
+  E --> F["Control plane"]
+</pre>
+<div class="diagram-caption">Check one layer at a time and stop at the first failure</div>
+</div>
+<h3>Before You Start</h3>
+<ul>
+<li>Access: read on pods, events, services and nodes.</li>
+<li>Note the exact start time of the problem in UTC.</li>
+</ul>
+<h3>Procedure</h3>
+<ol class="steps">
+<li><strong>Pod:</strong> is it running, ready and stable?</li>
+<li><strong>Service:</strong> does it have ready endpoints?</li>
+<li><strong>Node:</strong> do the failing pods share a node?</li>
+<li><strong>Cluster:</strong> is the API server ready?</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>NS=payments; APP=checkout-api
+kubectl -n $NS get pods -l app=$APP -o wide
+kubectl -n $NS get endpointslices -l kubernetes.io/service-name=$APP
+kubectl -n $NS get events --sort-by=.lastTimestamp | tail -20
+kubectl -n $NS logs deploy/$APP --all-containers --since=15m | tail -50</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code>, <code>services</code>, <code>endpointslices</code>, <code>events</code></li><li><strong>What it does:</strong> Shows pods, endpoints, events and logs together.</li><li><strong>Why run it:</strong> One view covers four layers.</li><li><strong>When to use it:</strong> First two minutes of an application incident.</li><li><strong>Expected output:</strong> Pods ready, endpoints listed, no warnings.</li><li><strong>How to interpret:</strong> Pods fail: <a href="1-3-pod-workload-troubleshooting.html">Pod page</a>. Pods ready but no endpoints: <a href="1-4-networking.html#s4">Service Has No Endpoints</a>. Failures on one node: <a href="1-2-node-troubleshooting.html">Node page</a>.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pods -A -o wide --no-headers | awk '$4!="Running" &amp;&amp; $4!="Completed"' | awk '{print $(NF-2)}' | sort | uniq -c | sort -rn</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code> in all namespaces</li><li><strong>What it does:</strong> Counts unhealthy pods per node.</li><li><strong>Why run it:</strong> Separates an application fault from a node fault.</li><li><strong>When to use it:</strong> Several workloads fail together.</li><li><strong>Expected output:</strong> Even spread, or one node far ahead.</li><li><strong>How to interpret:</strong> One node dominates: node fault. Even spread: shared dependency or release.</li></ul>
+<h3>Verification</h3>
+<p>The suspected layer explains every symptom, including the start time.</p>
+<h3>Rollback</h3>
+<p>Not needed. Everything here is read-only.</p>
+<h3>Production Risk</h3>
+<p><strong>Low Risk.</strong> Read-only.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Procedure 1.9.2</span>Incident Isolation Techniques</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 5 to 15 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Production</span> <span class="badge optional">Incident Response</span></p>
+<h3>Purpose</h3>
+<p>Contain the fault and keep the evidence.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Question</th>
+<th>Healthy vs broken comparison</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>One pod or all?</td>
+<td>Same Deployment, different pod</td>
+</tr>
+<tr>
+<td>One node or all?</td>
+<td>Same app, different node</td>
+</tr>
+<tr>
+<td>One namespace or all?</td>
+<td>Same image, different namespace</td>
+</tr>
+<tr>
+<td>New version only?</td>
+<td>Old ReplicaSet vs new ReplicaSet</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Before You Start</h3>
+<p>Confirm the remaining replicas can carry the traffic.</p>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Save logs and the pod manifest.</li>
+<li>Take one bad pod out of the Service by changing its label.</li>
+<li>Cordon a suspect node to stop new pods landing there.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n payments logs &lt;pod-name&gt; --all-containers &gt; pod.log
+kubectl -n payments get pod &lt;pod-name&gt; -o yaml &gt; pod.yaml
+kubectl -n payments label pod &lt;pod-name&gt; app=checkout-api-quarantine --overwrite
+kubectl cordon &lt;node-name&gt;</code></pre></div>
+<div class="callout warn"><span class="c-title">The ReplicaSet reacts</span>
+<p>The relabelled pod leaves its Service and ReplicaSet, so a replacement starts. The old pod keeps running until you delete it.</p>
+</div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl -n payments get pods --show-labels
+kubectl -n payments get endpointslices -l kubernetes.io/service-name=checkout-api</code></pre></div>
+<p>The quarantined pod is not in the endpoints and a new pod is ready.</p>
+<h3>Rollback</h3>
+<p><code>kubectl uncordon &lt;node-name&gt;</code>. Delete the quarantined pod after the investigation.</p>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk.</strong> One replica is replaced and node capacity shrinks.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Procedure 1.9.3</span>Event Investigation</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Events</span> <span class="badge optional">Troubleshooting</span></p>
+<h3>Purpose</h3>
+<p>Use events to find what the cluster tried and why it failed.</p>
+<h3>Before You Start</h3>
+<p>Events expire after 1 hour by default (<code>--event-ttl</code>). Capture them early.</p>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Read cluster-wide warnings.</li>
+<li>Narrow to one object.</li>
+<li>Sort by time and find the first warning.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl events -A --types=Warning
+kubectl events -n payments --for pod/&lt;pod-name&gt; --watch
+kubectl get events -A --field-selector reason=FailedScheduling --sort-by=.lastTimestamp</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>events</code></li><li><strong>What it does:</strong> Lists warnings by cluster, object or reason.</li><li><strong>Why run it:</strong> Events name the component that refused.</li><li><strong>When to use it:</strong> Before opening any log.</li><li><strong>Expected output:</strong> Reason, object and message.</li><li><strong>How to interpret:</strong> <code>FailedScheduling</code>: scheduler. <code>FailedMount</code>: storage. <code>Unhealthy</code>: probe. <code>BackOff</code>: container exits or image pull.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get events -A -o json &gt; events-$(date -u +%Y%m%dT%H%MZ).json</code></pre></div>
+<h3>Verification</h3>
+<p>The first warning matches the incident start time.</p>
+<h3>Rollback</h3>
+<p>Not needed.</p>
+<h3>Production Risk</h3>
+<p><strong>Low Risk.</strong> On very large clusters, limit to a namespace to reduce API load.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Procedure 1.9.4</span>Log Correlation Across Layers</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Logging</span> <span class="badge optional">Troubleshooting</span></p>
+<h3>Purpose</h3>
+<p>Line up logs from every layer on one UTC timeline.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Application</td>
+<td><code>kubectl logs --timestamps</code></td>
+</tr>
+<tr>
+<td>Pod lifecycle</td>
+<td><code>kubectl events</code></td>
+</tr>
+<tr>
+<td>Kubelet</td>
+<td><code>journalctl -u kubelet</code> (RKE2: <code>/var/lib/rancher/rke2/agent/logs/kubelet.log</code>)</td>
+</tr>
+<tr>
+<td>Runtime</td>
+<td><code>journalctl -u containerd</code> (RKE2: <code>/var/lib/rancher/rke2/agent/containerd/containerd.log</code>)</td>
+</tr>
+<tr>
+<td>Kernel</td>
+<td><code>journalctl -k</code></td>
+</tr>
+<tr>
+<td>API requests</td>
+<td>Audit log, see <a href="1-6-security-access.html#s10">Audit Log Investigation</a></td>
+</tr>
+</tbody>
+</table></div>
+<h3>Before You Start</h3>
+<p>Check time sync on the nodes with <code>timedatectl</code>. Clock drift breaks correlation.</p>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Fix a window: 5 minutes before the first symptom.</li>
+<li>Collect every source for that window.</li>
+<li>Search by pod UID, then by container ID.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>journalctl --utc -o short-iso --no-pager --since "2026-12-30 08:00" --until "2026-12-30 08:15" \
+  _SYSTEMD_UNIT=kubelet.service + _SYSTEMD_UNIT=containerd.service + _TRANSPORT=kernel</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root or <code>systemd-journal</code> group</li><li><strong>What it does:</strong> Merges kubelet, runtime and kernel logs.</li><li><strong>Why run it:</strong> Shows the order of failures across layers.</li><li><strong>When to use it:</strong> The pod status does not explain the failure.</li><li><strong>Expected output:</strong> One time-ordered stream. The <code>+</code> means OR.</li><li><strong>How to interpret:</strong> The earliest abnormal line is the best root cause candidate.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl -n payments get pod &lt;pod-name&gt; -o jsonpath='{.metadata.uid}{"\n"}{.status.containerStatuses[*].containerID}{"\n"}'
+kubectl -n payments logs -l app=checkout-api --prefix --timestamps --since=15m --tail=-1 | grep -iE "error|timeout|refused"</code></pre></div>
+<h3>Verification</h3>
+<p>Each symptom has an earlier matching line in a lower layer.</p>
+<h3>Rollback</h3>
+<p>Not needed.</p>
+<h3>Production Risk</h3>
+<p><strong>Low Risk.</strong> Read-only.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 1.9.5</span>Resource Ownership and Reconciliation Conflicts</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">GitOps</span> <span class="badge optional">Troubleshooting</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>A manual change disappears within seconds or minutes.</li>
+<li><code>kubectl apply --server-side</code> reports a conflict with another field manager.</li>
+<li>Replica count or labels flip back and forth.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Owner</th>
+<th>Typical field</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Argo CD self-heal</td>
+<td>Any field in Git</td>
+</tr>
+<tr>
+<td>HPA</td>
+<td><code>spec.replicas</code></td>
+</tr>
+<tr>
+<td>Operator</td>
+<td>Everything in the generated object</td>
+</tr>
+<tr>
+<td>Admission webhook</td>
+<td>Sidecars, labels, defaults</td>
+</tr>
+<tr>
+<td>Second pipeline or Helm release</td>
+<td>Whole manifest</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n payments get deploy checkout-api --show-managed-fields -o json | jq -r '.metadata.managedFields[] | [.time, .manager, .operation, (.subresource // "-")] | @tsv'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on the resource</li><li><strong>What it does:</strong> Lists every writer and its last write.</li><li><strong>Why run it:</strong> Names the controller that reverts you.</li><li><strong>When to use it:</strong> A change does not stick.</li><li><strong>Expected output:</strong> One manager per responsibility.</li><li><strong>How to interpret:</strong> Two managers with alternating recent times are fighting.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n payments get pod &lt;pod-name&gt; -o jsonpath='{range .metadata.ownerReferences[*]}{.kind}/{.name}{"\n"}{end}'
+kubectl -n payments get deploy checkout-api -o json | jq '.metadata | {labels, annotations, ownerReferences}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on the resource</li><li><strong>What it does:</strong> Shows owner references and tool markers.</li><li><strong>Why run it:</strong> Finds the parent you must change instead.</li><li><strong>When to use it:</strong> The object looks generated.</li><li><strong>Expected output:</strong> An owner, or Argo CD or Helm annotations.</li><li><strong>How to interpret:</strong> <code>argocd.argoproj.io/tracking-id</code>: fix in Git. <code>meta.helm.sh/release-name</code>: fix in the Helm release.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Watch the object: <code>kubectl -n payments get deploy checkout-api -w</code>.</li>
+<li>List the managers and their times.</li>
+<li>Follow owner references to the top.</li>
+<li>Decide on one owner per field.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The manager whose timestamp updates right after your change is the owner.</p>
+<h3>6. Resolution</h3>
+<ul>
+<li>Change the source: Git, Helm values or the operator resource.</li>
+<li>With an HPA, remove <code>spec.replicas</code> from the manifest.</li>
+<li>In Argo CD, use <code>ignoreDifferences</code> for fields owned elsewhere: <a href="2-2-application-synchronization.html#s9">Self-Heal Conflicts</a>.</li>
+</ul>
+<div class="callout warn"><span class="c-title">Do not force by habit</span>
+<p><code>kubectl apply --server-side --force-conflicts</code> takes ownership from the other manager. Preview with <code>kubectl diff --server-side</code> first.</p>
+</div>
+<h3>7. Verification</h3>
+<p><code>kubectl get -w</code> shows no new writes for 10 minutes and the generation is stable.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>One writer per field, documented.</li>
+<li>No manual edits on GitOps-managed objects.</li>
+<li>Alert on Argo CD applications that flap between Synced and OutOfSync.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Changing ownership can trigger a rollout.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Procedure 1.9.6</span>Rollback and Recovery Decisions</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 5 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Rollback</span> <span class="badge optional">Production</span></p>
+<h3>Purpose</h3>
+<p>Choose the fastest safe way back.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>What changed</th>
+<th>Way back</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Deployment managed by hand</td>
+<td><code>kubectl rollout undo</code></td>
+</tr>
+<tr>
+<td>GitOps application</td>
+<td><code>git revert</code>, see <a href="2-2-application-synchronization.html#s12">Retry, Rollback and Recovery</a></td>
+</tr>
+<tr>
+<td>Helm release</td>
+<td><code>helm rollback</code></td>
+</tr>
+<tr>
+<td>Database schema</td>
+<td>Forward fix or restore, never a blind rollback</td>
+</tr>
+<tr>
+<td>etcd or whole cluster</td>
+<td><a href="1-8-maintenance-disaster-recovery.html#s4">Restore etcd</a></td>
+</tr>
+</tbody>
+</table></div>
+<h3>Before You Start</h3>
+<ul>
+<li>Check that the old image still exists.</li>
+<li>Check that ConfigMaps, Secrets and the schema still fit the old version.</li>
+</ul>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Read the history.</li>
+<li>Preview the target revision.</li>
+<li>Undo and watch.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n payments rollout history deploy/checkout-api
+kubectl -n payments rollout history deploy/checkout-api --revision=&lt;revision&gt;
+kubectl -n payments rollout undo deploy/checkout-api --to-revision=&lt;revision&gt;
+kubectl -n payments rollout status deploy/checkout-api --timeout=5m</code></pre></div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>helm -n payments history checkout-api
+helm -n payments rollback checkout-api &lt;revision&gt; --wait --timeout 5m</code></pre></div>
+<h3>Verification</h3>
+<p>Error rate and latency return to the level before the change, not only the pod status.</p>
+<h3>Rollback</h3>
+<p>Run <code>rollout undo</code> again to return to the newer revision.</p>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk.</strong> Pods are replaced. Argo CD self-heal reverts an undo that is not in Git.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Procedure 1.9.7</span>Zero-Downtime Troubleshooting</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Production</span> <span class="badge optional">Troubleshooting</span></p>
+<h3>Purpose</h3>
+<p>Investigate live workloads without restarting them.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Goal</th>
+<th>Technique</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Shell in a distroless pod</td>
+<td>Ephemeral container</td>
+</tr>
+<tr>
+<td>Risky experiment</td>
+<td>Copy of the pod</td>
+</tr>
+<tr>
+<td>Host access</td>
+<td>Node debug pod</td>
+</tr>
+<tr>
+<td>Test a backend directly</td>
+<td>Port-forward</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Before You Start</h3>
+<ul>
+<li>An ephemeral container cannot be removed. It stays until the pod is deleted.</li>
+<li>A copied pod can consume queues or hold locks. Check what it does on start.</li>
+</ul>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Start with an ephemeral container.</li>
+<li>Use a copy when you must change the command or image.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n payments debug -it &lt;pod-name&gt; --image=nicolaka/netshoot --target=&lt;container-name&gt; --profile=general</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> <code>patch</code> on <code>pods/ephemeralcontainers</code></li><li><strong>What it does:</strong> Adds a tool container to the running pod.</li><li><strong>Why run it:</strong> No restart and no image change.</li><li><strong>When to use it:</strong> The application image has no shell.</li><li><strong>Expected output:</strong> A prompt inside the pod network.</li><li><strong>How to interpret:</strong> With <code>--target</code> you also see the application's processes.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n payments debug &lt;pod-name&gt; -it --copy-to=checkout-debug --container=&lt;container-name&gt; -- sh
+kubectl -n payments port-forward deploy/checkout-api 8080:8080
+kubectl debug node/&lt;node-name&gt; -it --image=ubuntu --profile=sysadmin -- chroot /host</code></pre></div>
+<h3>Verification</h3>
+<p>Restart counts did not change: <code>kubectl -n payments get pods</code>.</p>
+<h3>Rollback</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n payments delete pod checkout-debug
+kubectl get pods -A -o name | grep node-debugger</code></pre></div>
+<p>Delete the node debugger pods that you created.</p>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk.</strong> The <code>sysadmin</code> profile gives root on the host. Restrict it.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Reference 1.9.8</span>Command Reference: kubectl</h2>
+<p>Run on the administrator workstation. Set the namespace first: <code>kubectl config set-context --current --namespace=&lt;namespace&gt;</code>.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Purpose</th>
+<th>When to Use</th>
+<th>Risk Level</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kubectl get --raw='/readyz?verbose'</code></td>
+<td>API server readiness by check</td>
+<td>Cluster looks slow or down</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl get nodes -o wide</code></td>
+<td>Node state, version, IP</td>
+<td>Start of any incident</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl describe node &lt;node-name&gt;</code></td>
+<td>Conditions, allocated resources</td>
+<td>Node or scheduling fault</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl get pods -A --field-selector=status.phase=Pending</code></td>
+<td>Unscheduled pods</td>
+<td>Capacity or scheduling fault</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl describe pod &lt;pod-name&gt;</code></td>
+<td>State, probes, events</td>
+<td>Any pod failure</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl logs &lt;pod-name&gt; --previous</code></td>
+<td>Log of the crashed container</td>
+<td>CrashLoopBackOff</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl events --types=Warning -A</code></td>
+<td>Cluster warnings</td>
+<td>First triage</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl top pod -A --sort-by=memory</code></td>
+<td>Highest memory users</td>
+<td>Resource pressure</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl auth can-i &lt;verb&gt; &lt;resource&gt; --as=&lt;user&gt;</code></td>
+<td>Test RBAC</td>
+<td>403 errors</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl diff -f &lt;file&gt;</code></td>
+<td>Preview a change</td>
+<td>Before every apply</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl apply -f &lt;file&gt; --dry-run=server</code></td>
+<td>Validate with admission</td>
+<td>Before every apply</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl rollout status deploy/&lt;deployment-name&gt;</code></td>
+<td>Follow a rollout</td>
+<td>After every change</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>kubectl debug -it &lt;pod-name&gt; --image=&lt;image&gt;</code></td>
+<td>Attach a tool container</td>
+<td>No shell in the image</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>kubectl rollout undo deploy/&lt;deployment-name&gt;</code></td>
+<td>Return to the last revision</td>
+<td>Bad release</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>kubectl rollout restart deploy/&lt;deployment-name&gt;</code></td>
+<td>Rolling restart</td>
+<td>Reload configuration</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>kubectl scale deploy/&lt;deployment-name&gt; --replicas=&lt;count&gt;</code></td>
+<td>Change capacity</td>
+<td>Load or isolation</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>kubectl cordon &lt;node-name&gt;</code></td>
+<td>Stop new scheduling</td>
+<td>Suspect node</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>kubectl drain &lt;node-name&gt; --ignore-daemonsets</code></td>
+<td>Evict pods</td>
+<td>Maintenance</td>
+<td>High</td>
+</tr>
+<tr>
+<td><code>kubectl delete pod &lt;pod-name&gt; --force --grace-period=0</code></td>
+<td>Remove the API object only</td>
+<td>Dead node, last resort</td>
+<td>High</td>
+</tr>
+<tr>
+<td><code>helm -n &lt;namespace&gt; history &lt;release&gt;</code></td>
+<td>Release revisions</td>
+<td>Before a Helm rollback</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>helm -n &lt;namespace&gt; get manifest &lt;release&gt;</code></td>
+<td>Manifest of the release</td>
+<td>Compare with live state</td>
+<td>Low</td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s9">
+    <h2><span class="ch-num">Reference 1.9.9</span>Command Reference: Nodes, Runtime, etcd and Network</h2>
+<p><strong>Node services and runtime</strong> (run on the node as root)</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Purpose</th>
+<th>When to Use</th>
+<th>Risk Level</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>systemctl status kubelet containerd</code></td>
+<td>Service state</td>
+<td>NotReady node</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>journalctl -u kubelet -p err --since &quot;1 hour ago&quot;</code></td>
+<td>Journal errors</td>
+<td>NotReady node</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>crictl ps -a</code></td>
+<td>All containers, including exited</td>
+<td>API server is down</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>crictl logs --tail 50 &lt;container-id&gt;</code></td>
+<td>Container log</td>
+<td>Static pod crash</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>crictl inspect &lt;container-id&gt;</code></td>
+<td>Exit code, mounts</td>
+<td>Container fails to start</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>crictl info</code></td>
+<td>Runtime and CNI status</td>
+<td>Runtime or CNI fault</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>ctr -n k8s.io images ls</code></td>
+<td>Images in containerd</td>
+<td>Image questions</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>crictl rmi --prune</code></td>
+<td>Remove unused images</td>
+<td>DiskPressure</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>systemctl restart kubelet</code></td>
+<td>Restart the node agent</td>
+<td>Proven kubelet fault</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>systemctl restart containerd</code></td>
+<td>Restart the runtime</td>
+<td>Proven runtime fault</td>
+<td>High</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout s4"><span class="c-title">RKE2 paths</span>
+<div class="code"><div class="code-head"><span>Any cluster node <span class="badge enduser">Read-only</span></span></div><pre><code>export PATH=$PATH:/var/lib/rancher/rke2/bin
+export CRI_CONFIG_FILE=/var/lib/rancher/rke2/agent/etc/crictl.yaml
+export KUBECONFIG=/etc/rancher/rke2/rke2.yaml     # server nodes only
+crictl ps
+ctr --address /run/k3s/containerd/containerd.sock -n k8s.io containers ls</code></pre></div>
+</div>
+<p><strong>etcd</strong> (run on a control-plane node, set certificates first)</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge enduser">Read-only</span></span></div><pre><code>export ETCDCTL_ENDPOINTS=https://127.0.0.1:2379
+export ETCDCTL_CACERT=/etc/kubernetes/pki/etcd/ca.crt
+export ETCDCTL_CERT=/etc/kubernetes/pki/etcd/server.crt
+export ETCDCTL_KEY=/etc/kubernetes/pki/etcd/server.key
+etcdctl endpoint status --cluster -w table</code></pre></div>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Purpose</th>
+<th>When to Use</th>
+<th>Risk Level</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>etcdctl endpoint health --cluster</code></td>
+<td>Member health</td>
+<td>API errors</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>etcdctl member list -w table</code></td>
+<td>Membership</td>
+<td>Quorum questions</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>etcdctl alarm list</code></td>
+<td>Active alarms</td>
+<td>Writes fail</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>etcdctl snapshot save &lt;file&gt;</code></td>
+<td>Backup</td>
+<td>Before any change</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>etcdutl snapshot status &lt;file&gt; -w table</code></td>
+<td>Check a snapshot</td>
+<td>After every backup</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>etcdctl defrag</code></td>
+<td>Free space, blocks the member</td>
+<td>After compaction</td>
+<td>High</td>
+</tr>
+<tr>
+<td><code>etcdctl member remove &lt;member-id&gt;</code></td>
+<td>Drop a member</td>
+<td>Permanent loss only</td>
+<td>High</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Network and TLS</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Purpose</th>
+<th>When to Use</th>
+<th>Risk Level</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ss -lntp</code></td>
+<td>Listening ports</td>
+<td>Connection refused</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>ip route get &lt;pod-ip&gt;</code></td>
+<td>Route to a pod</td>
+<td>Cross-node failure</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>nc -zv &lt;host&gt; &lt;port&gt;</code></td>
+<td>TCP test</td>
+<td>Firewall check</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>dig +short &lt;service&gt;.&lt;namespace&gt;.svc.cluster.local @&lt;dns-ip&gt;</code></td>
+<td>DNS test</td>
+<td>Name failures</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>ping -M do -s 1422 &lt;node-ip&gt;</code></td>
+<td>MTU test</td>
+<td>Large packets hang</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>conntrack -S</code></td>
+<td>Drops and insert failures</td>
+<td>Random timeouts</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>tcpdump -ni any host &lt;pod-ip&gt; and port &lt;port&gt;</code></td>
+<td>Packet capture</td>
+<td>Path unclear</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>nft list ruleset</code> or <code>iptables-save</code></td>
+<td>Packet rules</td>
+<td>Service path fault</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>openssl x509 -in &lt;file&gt; -noout -subject -enddate -ext subjectAltName</code></td>
+<td>Read a certificate</td>
+<td>Expiry or name errors</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>openssl s_client -connect &lt;host&gt;:443 -servername &lt;host&gt; &lt;/dev/null</code></td>
+<td>Test a TLS endpoint</td>
+<td>x509 errors</td>
+<td>Low</td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s10">
+    <h2><span class="ch-num">Reference 1.9.10</span>Advanced Queries: JSONPath, Columns, Selectors and Pipelines</h2>
+<p><strong>JSONPath, custom columns and go-template</strong></p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code># Images in use, by count
+kubectl get pods -A -o jsonpath='{range .items[*].spec.containers[*]}{.image}{"\n"}{end}' | sort | uniq -c | sort -rn
+
+# Pods with restarts, node and last exit reason
+kubectl get pods -A -o custom-columns='NS:.metadata.namespace,POD:.metadata.name,NODE:.spec.nodeName,RESTARTS:.status.containerStatuses[*].restartCount,LAST:.status.containerStatuses[*].lastState.terminated.reason'
+
+# Containers without a memory limit
+kubectl get pods -A -o go-template='{{range $p := .items}}{{range .spec.containers}}{{if not .resources.limits.memory}}{{$p.metadata.namespace}}/{{$p.metadata.name}} {{.name}}{{"\n"}}{{end}}{{end}}{{end}}'
+
+# Nodes with taints
+kubectl get nodes -o custom-columns='NODE:.metadata.name,TAINTS:.spec.taints[*].key'</code></pre></div>
+<p><strong>Selectors</strong></p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get pods -A -l 'app in (checkout-api,cart-api),env!=dev'
+kubectl get pods -A --field-selector spec.nodeName=worker-01,status.phase!=Succeeded
+kubectl get secrets -A --field-selector type=kubernetes.io/tls</code></pre></div>
+<p><strong>Pipelines</strong></p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code># Not ready pods, although the phase says Running
+kubectl get pods -A -o json | jq -r '.items[] | select(.status.phase=="Running") | select(any(.status.conditions[]?; .type=="Ready" and .status!="True")) | "\(.metadata.namespace)/\(.metadata.name)"'
+
+# TLS secrets that expire within 30 days
+kubectl get secrets -A --field-selector type=kubernetes.io/tls -o json | jq -r '.items[] | [.metadata.namespace, .metadata.name, .data["tls.crt"]] | @tsv' | while read -r ns name crt; do echo "$crt" | base64 -d | openssl x509 -noout -checkend 2592000 &gt;/dev/null || echo "$ns/$name"; done
+
+# PodDisruptionBudgets that block a drain now
+kubectl get pdb -A -o json | jq -r '.items[] | select(.status.disruptionsAllowed==0) | "\(.metadata.namespace)/\(.metadata.name)"'
+
+# Node condition summary
+kubectl get nodes -o json | jq -r '.items[] | .metadata.name as $n | .status.conditions[] | select((.type=="Ready" and .status!="True") or (.type!="Ready" and .status=="True")) | "\($n) \(.type)=\(.status) \(.reason)"'</code></pre></div>
+<p><strong>Log filtering</strong></p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl -n payments logs -l app=checkout-api --prefix --since=10m --tail=-1 | grep -c " 500 "
+kubectl -n payments logs deploy/checkout-api --since=1h | grep -oE "timeout|refused|reset" | sort | uniq -c</code></pre></div>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://kubernetes.io/docs/tasks/debug/debug-application/debug-running-pod/" target="_blank" rel="noopener">Debug running pods</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/debug/debug-cluster/" target="_blank" rel="noopener">Debug cluster</a></li>
+<li><a href="https://kubernetes.io/docs/reference/kubectl/quick-reference/" target="_blank" rel="noopener">kubectl quick reference</a></li>
+<li><a href="https://kubernetes.io/docs/reference/kubectl/jsonpath/" target="_blank" rel="noopener">JSONPath support</a></li>
+<li><a href="https://kubernetes.io/docs/reference/using-api/server-side-apply/" target="_blank" rel="noopener">Server-side apply</a></li>
+<li><a href="https://github.com/kubernetes-sigs/cri-tools/blob/master/docs/crictl.md" target="_blank" rel="noopener">crictl</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

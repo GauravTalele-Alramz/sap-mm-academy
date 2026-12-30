@@ -1,6 +1,7 @@
 """Static checks for topic pages.
 
-usage: python check_topics.py [--ids ch1,ch2,...] FILE [FILE ...]
+usage: python check_topics.py [--ids ch1,ch2,...|auto] FILE [FILE ...]
+--ids auto: handbook pages (tracks/kubernetes) with overview, s1..sN, refs.
 Checks: tag nesting, chapter section ids and order, body attributes, script tags, em/en dashes,
 raw '&', Mermaid hazards (labels with < > # ; , bare 'end', diagram type). Prints OK or the problems.
 """
@@ -33,7 +34,8 @@ for f in args:
 
     p = P(); p.feed(s)
     if p.st: errs.append(("unclosed", p.st[-5:]))
-    if p.ids != ids: errs.append(("chapter ids", p.ids))
+    want = ["overview"] + ["s%d" % i for i in range(1, len(p.ids) - 1)] + ["refs"] if ids == ["auto"] else ids
+    if p.ids != want: errs.append(("chapter ids", p.ids))
     if not re.search(r'<body data-root="\.\./\.\./\.\./" data-track="[a-z0-9-]+" data-topic="[^"]+">', s):
         errs.append(("body attributes",))
     if 'src="../nav.js"' not in s or 'src="../../../assets/app.js"' not in s:

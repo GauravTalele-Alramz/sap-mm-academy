@@ -1,0 +1,854 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Argo CD Production Administration · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="2-8-production-administration.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 2 · Argo CD · 2.8</div>
+    <h1>Argo CD Production Administration</h1>
+    <p>Backup, high availability, scaling, monitoring, notifications, disaster recovery, upgrades and incident investigation.</p>
+    <div class="hero-chips"><span>Argo CD</span><span>Operations</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>Runbooks for operating Argo CD as a tier-1 service. If Argo CD is down, workloads keep running: contain first, then repair.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Argo CD cluster or namespace lost</td>
+<td><code>argocd admin import --dry-run</code></td>
+<td><a href="2-8-production-administration.html#s7">Disaster Recovery</a></td>
+</tr>
+<tr>
+<td>One node failure stops the UI or syncs</td>
+<td><code>kubectl get pods -n argocd -o wide</code></td>
+<td><a href="2-8-production-administration.html#s2">High Availability</a></td>
+</tr>
+<tr>
+<td>Refreshes are slow, controller uses too much memory</td>
+<td><code>argocd admin cluster stats</code></td>
+<td><a href="2-8-production-administration.html#s3">Scaling</a></td>
+</tr>
+<tr>
+<td>Health looks wrong</td>
+<td><code>argocd app get &lt;application-name&gt;</code></td>
+<td><a href="2-8-production-administration.html#s5">Incorrect Health</a></td>
+</tr>
+<tr>
+<td>No alert was sent</td>
+<td><code>kubectl logs -n argocd deploy/argocd-notifications-controller</code></td>
+<td><a href="2-8-production-administration.html#s6">Notifications</a></td>
+</tr>
+<tr>
+<td>Problems began after an upgrade</td>
+<td><code>argocd version</code></td>
+<td><a href="2-8-production-administration.html#s8">Upgrade</a></td>
+</tr>
+<tr>
+<td>Cause unknown</td>
+<td><code>kubectl get pods -n argocd</code></td>
+<td><a href="2-8-production-administration.html#s9">Investigate an Incident</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Procedure 2.8.1</span>Back Up and Recover Argo CD</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Backup</span> <span class="badge optional">Production</span></p>
+<h3>Purpose</h3>
+<p>Create an encrypted, tested copy of Argo CD state, and restore it without deleting anything.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>Match the CLI version to the server.</li>
+<li>Pass <code>-n argocd</code>: export does not fail in the wrong namespace.</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>In <code>argocd admin export</code></th>
+<th>Not included, back up separately</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>argocd-cm</code>, <code>argocd-rbac-cm</code>, SSH known hosts, TLS certs ConfigMaps</td>
+<td><code>argocd-cmd-params-cm</code>, <code>argocd-notifications-cm</code>, <code>argocd-gpg-keys-cm</code></td>
+</tr>
+<tr>
+<td><code>argocd-secret</code>, repository, credential template and cluster Secrets</td>
+<td><code>argocd-notifications-secret</code>, <code>argocd-server-tls</code>, <code>argocd-repo-server-tls</code></td>
+</tr>
+<tr>
+<td>AppProjects, Applications, ApplicationSets</td>
+<td>Argo CD install manifests, workload data</td>
+</tr>
+</tbody>
+</table></div>
+<p>Applications in other namespaces are included when <code>application.namespaces</code> or <code>--application-namespaces</code> selects them.</p>
+<h3>Procedure</h3>
+<div class="callout danger"><span class="c-title">The backup holds plaintext credentials</span>
+<p>Secrets are only base64 encoded: Git tokens, cluster credentials and the admin hash. Encrypt in the pipe and never commit it to Git.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>set -o pipefail
+argocd admin export -n argocd | age -r &lt;age-public-key&gt; -o argocd-$(date +%F).yaml.age
+kubectl get -n argocd --ignore-not-found -o json \
+  cm/argocd-cmd-params-cm cm/argocd-notifications-cm cm/argocd-gpg-keys-cm \
+  secret/argocd-notifications-secret secret/argocd-server-tls secret/argocd-repo-server-tls \
+  | jq '.items[].metadata |= {name, namespace, labels, annotations}' \
+  | age -r &lt;age-public-key&gt; -o argocd-extra-$(date +%F).json.age</code></pre></div>
+<p>Restore into a running instance, dry run first:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>age -d -i &lt;age-key-file&gt; &lt;backup-file&gt;.age | argocd admin import -n argocd --dry-run -
+age -d -i &lt;age-key-file&gt; &lt;backup-file&gt;.age | argocd admin import -n argocd -</code></pre></div>
+<div class="callout danger"><span class="c-title">Do not add --prune</span>
+<p><code>--prune</code> deletes Applications, ApplicationSets, projects, and repository and cluster Secrets missing from the backup. Deleting an ApplicationSet can cascade to its Applications and workloads. Without it, import only prints <code>needs pruning</code>.</p>
+</div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>age -d -i &lt;age-key-file&gt; &lt;backup-file&gt;.age | grep -c '^kind: Application$'
+kubectl get applications -n argocd --no-headers | wc -l</code></pre></div>
+<p>Counts match. Restore into a test cluster every quarter, with the application controller scaled to 0.</p>
+<h3>Rollback</h3>
+<p>Export again right before importing. Re-import that file to restore overwritten objects.</p>
+<div class="callout s4"><span class="c-title">Argo CD 3.6</span>
+<p><code>argocd admin export --strip-status</code> (3.6 CLI only) omits <code>status</code> for clean manifests. Keep <code>status</code> for disaster recovery.</p>
+</div>
+<h3>Production Risk</h3>
+<p><strong>High Risk</strong> for import: restored auto-sync acts immediately. Export is read-only but sensitive.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Procedure 2.8.2</span>Run Argo CD in High Availability</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 30 to 60 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">High Availability</span> <span class="badge optional">Production</span></p>
+<h3>Purpose</h3>
+<p>Keep the API, manifest generation and Redis available through a node failure or drain.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>At least three schedulable nodes: anti-affinity requires it. IPv6-only clusters are not supported.</li>
+<li><a href="2-8-production-administration.html#s1">Back up</a>, and pin the same version you run now.</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Component</th>
+<th>HA manifest replicas</th>
+<th>Note</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>argocd-server</code></td>
+<td>2</td>
+<td>Stateless; use 3 for upgrades</td>
+</tr>
+<tr>
+<td><code>argocd-repo-server</code></td>
+<td>2</td>
+<td>Scale with load</td>
+</tr>
+<tr>
+<td><code>argocd-redis-ha-server</code> / <code>-haproxy</code></td>
+<td>3 / 3</td>
+<td>Do not change the count</td>
+</tr>
+<tr>
+<td><code>argocd-application-controller</code></td>
+<td>1</td>
+<td>More replicas are shards, not standbys</td>
+</tr>
+<tr>
+<td><code>argocd-dex-server</code></td>
+<td>1</td>
+<td>In-memory state: keep 1</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Render and review the change.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl diff -n argocd --server-side --force-conflicts \
+  -f https://raw.githubusercontent.com/argoproj/argo-cd/&lt;version&gt;/manifests/ha/install.yaml</code></pre></div>
+<ol start="2">
+<li>Apply in a quiet window. The cache starts cold, so expect a refresh peak.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl apply --namespace=argocd --server-side --force-conflicts \
+  --filename=https://raw.githubusercontent.com/argoproj/argo-cd/&lt;version&gt;/manifests/ha/install.yaml</code></pre></div>
+<ol start="3">
+<li>Add disruption budgets: the upstream HA manifest contains none.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Repeat for argocd-repo-server</span></div><pre><code>apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: argocd-server
+  namespace: argocd
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: argocd-server</code></pre></div>
+<ol start="4">
+<li>When you change API server replicas, set <code>ARGOCD_API_SERVER_REPLICAS</code> to match.</li>
+<li>Once healthy, remove the old non-HA <code>argocd-redis</code> Deployment and Service.</li>
+</ol>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get pods -n argocd -o wide
+kubectl get pdb -n argocd</code></pre></div>
+<p>Replicas run on different nodes. No pod is <code>Pending</code>.</p>
+<h3>Rollback</h3>
+<p>Re-apply <code>manifests/install.yaml</code> of the same version. Redis is a disposable cache, so no data is lost.</p>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk.</strong> Syncs pause during the switch; workloads are unaffected. <code>--force-conflicts</code> overwrites local edits to fields in the manifest.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Procedure 2.8.3</span>Scale the Repo Server and Application Controller</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 30 to 90 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Performance</span> <span class="badge optional">Scaling</span></p>
+<h3>Purpose</h3>
+<p>Remove the proven bottleneck: manifest generation, queue processing or cluster cache memory.</p>
+<h3>Before You Start</h3>
+<p>Measure first with <a href="2-8-production-administration.html#s4">Argo CD metrics</a>. Related faults: <a href="2-5-controller-repo-server.html#s5">High Reconciliation Latency</a>, <a href="2-5-controller-repo-server.html#s6">Controller Resource Exhaustion</a>.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Evidence</th>
+<th>Scale</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>argocd_repo_pending_request_total</code> stays above 0</td>
+<td>Repo server replicas</td>
+</tr>
+<tr>
+<td>Repo server <code>OOMKilled</code></td>
+<td>Lower <code>reposerver.parallelism.limit</code>, add memory</td>
+</tr>
+<tr>
+<td>Slow <code>argocd_app_reconcile</code>, repo server idle</td>
+<td>Controller processors</td>
+</tr>
+<tr>
+<td>Controller memory grows with cluster count</td>
+<td>Shards</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Scale the repo server and tune processors, then commit the values to Git. Upstream uses 50 and 25 for 1000 applications.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl scale deploy/argocd-repo-server -n argocd --replicas=4
+kubectl patch cm argocd-cmd-params-cm -n argocd --type merge \
+  -p '{"data":{"controller.status.processors":"50","controller.operation.processors":"25"}}'
+kubectl rollout restart statefulset/argocd-application-controller -n argocd</code></pre></div>
+<ol start="2">
+<li>Inspect the current shard load.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>argocd admin cluster stats -n argocd</code></pre></div>
+<ol start="3">
+<li>Add shards. Both numbers must match.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Kustomize patch</span></div><pre><code>apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: argocd-application-controller
+spec:
+  replicas: 2
+  template:
+    spec:
+      containers:
+        - name: argocd-application-controller
+          env:
+            - name: ARGOCD_CONTROLLER_REPLICAS
+              value: "2"</code></pre></div>
+<ol start="4">
+<li>Choose the algorithm with <code>controller.sharding.algorithm</code>, then restart the controller.</li>
+</ol>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Algorithm</th>
+<th>Behaviour</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>legacy</code></td>
+<td>Hash of cluster UID, uneven</td>
+<td>Default</td>
+</tr>
+<tr>
+<td><code>round-robin</code></td>
+<td>Even; removing rank 0 reshuffles all</td>
+<td>Experimental</td>
+</tr>
+<tr>
+<td><code>consistent-hashing</code></td>
+<td>Near even, few moves</td>
+<td>Experimental</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout warn"><span class="c-title">Sharding is per cluster</span>
+<p>One large cluster is never split. Pin it to its own shard with <code>shard: &quot;1&quot;</code> in its cluster Secret, or exclude noisy resource kinds.</p>
+</div>
+<h3>Verification</h3>
+<p>Run <code>argocd admin cluster stats -n argocd</code> again. Every cluster has a shard below the replica count, and memory is balanced.</p>
+<h3>Rollback</h3>
+<p>Commit the previous values and restart the controller. Caches rebuild, so expect API server load.</p>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk.</strong> Mismatched replica counts can leave clusters unreconciled.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Procedure 2.8.4</span>Monitor Argo CD: Metrics, Logs and Alerts</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 30 to 60 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Monitoring</span> <span class="badge optional">Prometheus</span></p>
+<h3>Purpose</h3>
+<p>Detect Argo CD faults before application teams do.</p>
+<h3>Before You Start</h3>
+<p>Prometheus Operator is installed. Create one <code>ServiceMonitor</code> per Service, port name <code>metrics</code>.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Service</th>
+<th>Port</th>
+<th>Key metrics</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>argocd-metrics</code></td>
+<td>8082</td>
+<td><code>argocd_app_info</code>, <code>argocd_app_reconcile</code>, <code>argocd_cluster_connection_status</code></td>
+</tr>
+<tr>
+<td><code>argocd-server-metrics</code></td>
+<td>8083</td>
+<td><code>argocd_login_request_total</code>, <code>grpc_server_handled_total</code></td>
+</tr>
+<tr>
+<td><code>argocd-repo-server</code></td>
+<td>8084</td>
+<td><code>argocd_git_fetch_fail_total</code>, <code>argocd_repo_pending_request_total</code></td>
+</tr>
+<tr>
+<td><code>argocd-notifications-controller-metrics</code></td>
+<td>9001</td>
+<td><code>argocd_notifications_deliveries_total</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Apply the rules. Thresholds are starting points.</li>
+</ol>
+<div class="code"><div class="code-head"><span>argocd-alerts.yaml</span></div><pre><code>apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: argocd-alerts
+  namespace: argocd
+  labels:
+    release: &lt;prometheus-release-label&gt;
+spec:
+  groups:
+    - name: argocd
+      rules:
+        - alert: ArgoCDControllerMetricsMissing
+          expr: absent(argocd_app_info)
+          for: 10m
+          labels: {severity: critical}
+        - alert: ArgoCDClusterDisconnected
+          expr: argocd_cluster_connection_status == 0
+          for: 5m
+          labels: {severity: critical}
+        - alert: ArgoCDAppDegraded
+          expr: argocd_app_info{health_status="Degraded"} == 1
+          for: 10m
+          labels: {severity: warning}
+        - alert: ArgoCDAppSyncUnknown
+          expr: argocd_app_info{sync_status="Unknown"} == 1
+          for: 15m
+          labels: {severity: warning}
+        - alert: ArgoCDSyncFailed
+          expr: sum by (name, project) (increase(argocd_app_sync_total{phase=~"Error|Failed"}[10m])) &gt; 0
+          labels: {severity: warning}
+        - alert: ArgoCDGitFetchFailing
+          expr: sum by (repo) (increase(argocd_git_fetch_fail_total[15m])) &gt; 3
+          labels: {severity: warning}
+        - alert: ArgoCDNotificationsFailing
+          expr: sum by (service) (increase(argocd_notifications_deliveries_total{succeeded="false"}[15m])) &gt; 0
+          labels: {severity: warning}</code></pre></div>
+<ol start="2">
+<li>Send Argo CD logs to central storage: pod logs are lost on restart.</li>
+<li>Route these alerts through Alertmanager, not only through Argo CD notifications.</li>
+</ol>
+<div class="callout s4"><span class="c-title">Argo CD 3.x</span>
+<p><code>argocd_app_sync_status</code> and <code>argocd_app_health_status</code> were removed in 3.0. Use the labels of <code>argocd_app_info</code>.</p>
+</div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl port-forward -n argocd svc/argocd-metrics 8082:8082
+curl -s localhost:8082/metrics | grep -m5 '^argocd_app_info'</code></pre></div>
+<p>Run <code>curl</code> in a second terminal. Then confirm all targets are up in Prometheus.</p>
+<h3>Rollback</h3>
+<p><code>kubectl delete prometheusrule argocd-alerts -n argocd</code> removes the alerts only.</p>
+<h3>Production Risk</h3>
+<p><strong>Low Risk.</strong> Exposing many Application labels as metrics can overload Prometheus.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 2.8.5</span>Incorrect Application Health Status</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 45 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Health</span> <span class="badge optional">Lua</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>The application is <code>Healthy</code> while a custom resource is failing.</li>
+<li>It stays <code>Progressing</code> or <code>Degraded</code> although the workload works.</li>
+<li>App-of-apps sync waves do not wait for child applications.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CRD has no health check</td>
+<td>Resource shows no health value</td>
+</tr>
+<tr>
+<td>Lua ignores <code>observedGeneration</code></td>
+<td>Health flaps after each change</td>
+</tr>
+<tr>
+<td><code>Application</code> health check not configured</td>
+<td>Parent <code>Healthy</code>, child <code>Degraded</code></td>
+</tr>
+<tr>
+<td>Ingress or LoadBalancer has no address</td>
+<td><code>status.loadBalancer.ingress</code> is empty</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd app get &lt;application-name&gt; --refresh -o json | jq '.status.health, [.status.resources[] | {kind, name, status, health}]'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD RBAC <code>applications, get</code></li><li><strong>What it does:</strong> Lists health per direct child resource.</li><li><strong>Why run it:</strong> App health is the worst direct child health.</li><li><strong>When to use it:</strong> First check for any wrong health status.</li><li><strong>Expected output:</strong> The resource that drives the app status.</li><li><strong>How to interpret:</strong> No <code>health</code> on a custom resource means no check exists. A wrong value means the check needs fixing.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get cm argocd-cm -n argocd -o yaml &gt; argocd-cm.yaml
+kubectl get &lt;resource-kind&gt; &lt;resource-name&gt; -n &lt;namespace&gt; -o yaml &gt; live.yaml
+argocd admin settings resource-overrides health ./live.yaml --argocd-cm-path ./argocd-cm.yaml</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on the resource and on ConfigMaps in <code>argocd</code></li><li><strong>What it does:</strong> Runs the configured Lua against the live object.</li><li><strong>Why run it:</strong> Tests the script without changing Argo CD.</li><li><strong>When to use it:</strong> A custom check exists or is being written.</li><li><strong>Expected output:</strong> <code>STATUS:</code> and <code>MESSAGE:</code> lines.</li><li><strong>How to interpret:</strong> Correct here but wrong in the UI: refresh the app. Wrong here: fix the Lua.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Find the resource that drives the status.</li>
+<li>Check whether that workload is really unhealthy.</li>
+<li>Read its <code>status.conditions</code> and <code>observedGeneration</code>.</li>
+<li>Test the Lua locally, then commit it.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The cause is proven when the local Lua run reproduces the wrong status.</p>
+<h3>6. Resolution</h3>
+<p>Save the current ConfigMap, then add checks through Git. Core kinds omit the <code>&lt;group&gt;_</code> prefix.</p>
+<div class="code"><div class="code-head"><span>Kustomize patch for argocd-cm</span></div><pre><code>apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cm
+  namespace: argocd
+data:
+  resource.customizations.health.example.com_Database: |
+    hs = { status = "Progressing", message = "Waiting for controller" }
+    if obj.status == nil or obj.status.conditions == nil then
+      return hs
+    end
+    if obj.status.observedGeneration ~= nil and obj.status.observedGeneration ~= obj.metadata.generation then
+      return hs
+    end
+    for _, c in ipairs(obj.status.conditions) do
+      if c.type == "Ready" then
+        hs.message = c.message or ""
+        if c.status == "True" then hs.status = "Healthy" end
+        if c.status == "False" then hs.status = "Degraded" end
+      end
+    end
+    return hs
+  resource.customizations.health.argoproj.io_Application: |
+    hs = { status = "Progressing", message = "" }
+    if obj.status ~= nil and obj.status.health ~= nil then
+      hs.status = obj.status.health.status
+      hs.message = obj.status.health.message or ""
+    end
+    return hs</code></pre></div>
+<p>Rollback: re-apply the saved ConfigMap.</p>
+<div class="callout s4"><span class="c-title">Version differences</span>
+<p>3.0: per-resource health is no longer stored in the Application CR. 3.2: a failed CronJob can turn an app <code>Degraded</code>. 3.4: <code>Missing</code> appears only when all resources are missing.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app wait &lt;application-name&gt; --health --timeout 300</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Test Lua checks in CI with healthy, failing and new objects.</li>
+<li>Use <code>argocd.argoproj.io/ignore-healthcheck: &quot;true&quot;</code> rarely: it hides failures.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A check applies to every application, and sync waves depend on it.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 2.8.6</span>Notifications Not Delivered</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Notifications</span> <span class="badge optional">Troubleshooting</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>No message arrives after a failed sync or degraded application.</li>
+<li>The controller logs <code>Failed to notify recipient</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Wrong subscription annotation</td>
+<td>No delivery attempt for the app</td>
+</tr>
+<tr>
+<td>Trigger or template missing</td>
+<td>Not listed by <code>trigger get</code></td>
+</tr>
+<tr>
+<td>Secret key missing</td>
+<td><code>key does not exist in secret</code></td>
+</tr>
+<tr>
+<td>Service not defined</td>
+<td><code>notification service 'xxxx' is not supported</code></td>
+</tr>
+<tr>
+<td>Token, channel or egress problem</td>
+<td><code>succeeded=&quot;false&quot;</code> deliveries</td>
+</tr>
+<tr>
+<td>Already sent (<code>oncePer</code>)</td>
+<td><code>notified.notifications.argoproj.io</code> annotation present</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl logs -n argocd deploy/argocd-notifications-controller --since=1h | grep -iE "error|fail|&lt;application-name&gt;"
+kubectl get application &lt;application-name&gt; -n argocd -o jsonpath='{.metadata.annotations}' | jq</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods/log</code> and Applications in <code>argocd</code></li><li><strong>What it does:</strong> Shows delivery errors and the app's subscriptions.</li><li><strong>Why run it:</strong> Separates &quot;never triggered&quot; from &quot;failed to send&quot;.</li><li><strong>When to use it:</strong> First check for any missing notification.</li><li><strong>Expected output:</strong> Key <code>notifications.argoproj.io/subscribe.&lt;trigger&gt;.&lt;service&gt;</code> with a recipient.</li><li><strong>How to interpret:</strong> No log line for the app points to subscription or trigger. An error names the service or key to fix.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>argocd admin notifications trigger get -n argocd
+argocd admin notifications trigger run on-health-degraded &lt;application-name&gt; -n argocd
+argocd admin notifications template notify app-health-degraded &lt;application-name&gt; -n argocd</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on Applications, notification ConfigMap and Secret</li><li><strong>What it does:</strong> Evaluates the trigger and renders the template to the console.</li><li><strong>Why run it:</strong> Tests configuration without sending a message.</li><li><strong>When to use it:</strong> The controller logs no clear error.</li><li><strong>Expected output:</strong> Trigger condition is true and a message prints.</li><li><strong>How to interpret:</strong> False condition: check the app state. Render error: fix the template. Both fine: test the real recipient.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check that the controller pod is running.</li>
+<li>Check annotations on the Application and AppProject, and global <code>subscriptions</code>.</li>
+<li>Evaluate the trigger, then render the template.</li>
+<li>Send one message to a test channel. This does not prove controller egress.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>argocd admin notifications template notify app-health-degraded &lt;application-name&gt; \
+  -n argocd --recipient slack:&lt;test-channel&gt;</code></pre></div>
+<h3>5. Root Cause Identification</h3>
+<p>The first failing stage is the cause: subscription, trigger, template, then delivery.</p>
+<h3>6. Resolution</h3>
+<p>Fix the failing stage in Git. Example subscription:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl annotate application &lt;application-name&gt; -n argocd \
+  notifications.argoproj.io/subscribe.on-health-degraded.slack=&lt;channel&gt;</code></pre></div>
+<ul>
+<li>Custom Secrets need the label <code>app.kubernetes.io/part-of: argocd</code> and the Argo CD namespace.</li>
+<li>Multi-source apps: use <code>index .app.spec.sources 0</code>, not <code>.app.spec.source</code>.</li>
+<li>Rollback: remove the annotation with <code>&lt;annotation-key&gt;-</code>, or revert the commit.</li>
+</ul>
+<div class="callout s4"><span class="c-title">Version differences</span>
+<p>From 3.0, <code>.app.status.resources[].health</code> is empty in templates unless <code>controller.resource.health.persist</code> is <code>true</code>.</p>
+</div>
+<h3>7. Verification</h3>
+<p>Trigger a sync on a test app. The message arrives, and <code>argocd_notifications_deliveries_total{succeeded=&quot;true&quot;}</code> increases.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert on failed deliveries through <a href="2-8-production-administration.html#s4">Alertmanager</a>.</li>
+<li>Include <code>argocd-notifications-cm</code> and its Secret in <a href="2-8-production-administration.html#s1">backups</a>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Low Risk.</strong> A broad default subscription can flood channels.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Procedure 2.8.7</span>Argo CD Disaster Recovery</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 45 to 120 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Disaster Recovery</span> <span class="badge optional">Production</span></p>
+<h3>Purpose</h3>
+<p>Rebuild Argo CD while running workloads stay untouched.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>Stop the old instance, if it still exists. Two controllers must never manage the same clusters.</li>
+<li>Have ready: decrypted backup files, the exact version, Git access, and network access to all clusters.</li>
+<li>Confirm Git holds the state you want. Old or empty branches cause pruning.</li>
+</ul>
+<div class="callout danger"><span class="c-title">Block automation before the controller starts</span>
+<p>Restored Applications with <code>prune</code> or <code>selfHeal</code> act at once. A wrong revision can then delete production resources, and Argo CD cannot restore lost data.</p>
+</div>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Install the same version, then stop both controllers.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl create namespace argocd
+kubectl apply --namespace=argocd --server-side --force-conflicts \
+  --filename=https://raw.githubusercontent.com/argoproj/argo-cd/&lt;version&gt;/manifests/ha/install.yaml
+kubectl scale -n argocd statefulset/argocd-application-controller --replicas=0
+kubectl scale -n argocd deploy/argocd-applicationset-controller --replicas=0</code></pre></div>
+<ol start="2">
+<li>Restore the extra ConfigMaps and Secrets, then the export. Do not use <code>--prune</code>.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl apply --namespace=argocd --server-side --force-conflicts --filename=argocd-extra.json
+argocd admin import -n argocd --dry-run - &lt; backup.yaml
+argocd admin import -n argocd - &lt; backup.yaml</code></pre></div>
+<ol start="3">
+<li>Add a deny window to <strong>every</strong> project. It blocks automated and manual syncs; extend it if recovery exceeds 24 hours.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>for p in $(argocd proj list -o name); do
+  argocd proj windows add "$p" --kind deny --schedule "* * * * *" --duration 24h --applications "*"
+done</code></pre></div>
+<ol start="4">
+<li>Start the application controller with its original replica count.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl scale -n argocd statefulset/argocd-application-controller --replicas=1</code></pre></div>
+<ol start="5">
+<li>Review the differences per application. Look for resources marked for pruning.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd cluster list
+argocd app list -o wide
+argocd app diff &lt;application-name&gt;</code></pre></div>
+<ol start="6">
+<li>Remove the window project by project, lowest risk first.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>argocd proj windows list &lt;project-name&gt;
+argocd proj windows delete &lt;project-name&gt; &lt;window-id&gt;</code></pre></div>
+<ol start="7">
+<li>Start the ApplicationSet controller last. First set <code>applicationsetcontroller.policy: create-update</code> in <code>argocd-cmd-params-cm</code>, so it cannot delete Applications.</li>
+<li>When the generated list is correct, remove that policy and restart the controller. Securely delete the decrypted files.</li>
+</ol>
+<h3>Verification</h3>
+<ul>
+<li>Application, project and cluster counts match the backup.</li>
+<li>All clusters connect, and no diff shows unexpected pruning.</li>
+<li>Workload pods show no new restarts or deletions.</li>
+</ul>
+<h3>Rollback</h3>
+<p>Scale both controllers to 0. Workloads keep running while you correct the import.</p>
+<h3>Production Risk</h3>
+<p><strong>High Risk.</strong> Skipping steps 1 or 3 can prune production.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Procedure 2.8.8</span>Upgrade Argo CD</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 1 to 3 h</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Upgrade</span> <span class="badge optional">Production</span></p>
+<h3>Purpose</h3>
+<p>Move Argo CD from 2.14 to 3.6 with known breaking changes handled first.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>Read every upgrade note in between. One minor version at a time isolates faults.</li>
+<li><a href="2-8-production-administration.html#s1">Back up</a>, and rehearse in a test instance.</li>
+<li>Check tested Kubernetes versions: 3.4 is 1.32 to 1.35, 3.5 is 1.33 to 1.36, 3.6 is 1.34 to 1.37. Version 1.38 is not listed yet.</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Upgrade</th>
+<th>Act before upgrading</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2.14 to 3.0</td>
+<td>Annotation tracking default; logs RBAC enforced; <code>update</code>/<code>delete</code> exclude sub-resources; repos in <code>argocd-cm</code> ignored; Dex RBAC subject changes; legacy metrics removed</td>
+</tr>
+<tr>
+<td>3.0 to 3.1</td>
+<td>OIDC with PKCE needs <code>/auth/callback</code> as redirect URI</td>
+</tr>
+<tr>
+<td>3.1 to 3.2</td>
+<td>Hydrator paths must not be the repo root; CronJob health added</td>
+</tr>
+<tr>
+<td>3.2 to 3.3</td>
+<td>Server-side apply required; use 3.3.2 or later; hydrator no longer cleans paths</td>
+</tr>
+<tr>
+<td>3.3 to 3.4</td>
+<td>Cluster version label is <code>vMajor.Minor.Patch</code>; <code>Missing</code> health changed</td>
+</tr>
+<tr>
+<td>3.4 to 3.5</td>
+<td>Helm 4: charts can turn <code>OutOfSync</code>; plain HTTP OCI needs a flag; UI extensions need React 19; impersonation covers server operations; SSH repos without credentials use the known hosts ConfigMap</td>
+</tr>
+<tr>
+<td>3.5 to 3.6</td>
+<td><code>ServerSideApply=true</code> now uses server-side diff; Helm 4.3.3 (from 3.6.6) rejects external schema <code>$ref</code>; resources outside <code>resource.selectors</code> are not applied</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Run the 3.0 checks.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get cm argocd-cm -n argocd -o jsonpath='{.data.application\.resourceTrackingMethod}'
+kubectl get cm argocd-cm -n argocd -o jsonpath="[{.data.repositories}, {.data['repository\.credentials']}, {.data['helm\.repositories']}]"
+kubectl get applications -A -o json | jq -r '.items[] | select(.spec.syncPolicy.syncOptions[]? == "ApplyOutOfSyncOnly=true") | .metadata.name'</code></pre></div>
+<ol start="2">
+<li>Save the diff summary and freeze automated syncs (<a href="2-9-incident-techniques-command-reference.html#s2">Freeze Reconciliation</a>).</li>
+<li>Apply the full manifest set. Use <code>manifests/install.yaml</code> for non-HA.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl apply --namespace=argocd --server-side --force-conflicts \
+  --filename=https://raw.githubusercontent.com/argoproj/argo-cd/&lt;version&gt;/manifests/ha/install.yaml
+kubectl rollout status -n argocd deploy/argocd-server --timeout=5m
+kubectl rollout status -n argocd deploy/argocd-repo-server --timeout=5m
+kubectl rollout status -n argocd statefulset/argocd-application-controller --timeout=10m</code></pre></div>
+<ol start="4">
+<li>Self-managed Argo CD: set <code>ServerSideApply=true</code> in its Application instead.</li>
+<li>Compare new diffs with the saved list, then unfreeze.</li>
+<li>After 3.0, sync every app that used label tracking once. This prevents orphaned resources.</li>
+</ol>
+<div class="callout warn"><span class="c-title">Force conflicts</span>
+<p><code>--force-conflicts</code> overwrites local edits to fields in the manifests. Keep customizations in a Kustomize overlay.</p>
+</div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd version
+argocd app list -o wide</code></pre></div>
+<p>Client and server match. No unexpected <code>OutOfSync</code>, <code>Unknown</code> or RBAC denials.</p>
+<h3>Rollback</h3>
+<p>Re-apply the previous version's manifests with the same flags. Then check settings and <a href="2-8-production-administration.html#s1">import the backup</a>, without <code>--prune</code>, only if objects changed.</p>
+<h3>Production Risk</h3>
+<p><strong>High Risk.</strong> Rendering or tracking changes can touch every application.</p>
+  </section>
+
+  <section class="chapter" id="s9">
+    <h2><span class="ch-num">Procedure 2.8.9</span>Investigate an Argo CD Production Incident</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 60 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Incident</span> <span class="badge optional">Production</span></p>
+<h3>Purpose</h3>
+<p>Find out quickly whether Argo CD, Git, the target cluster or the application is at fault.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>Record the start time, affected apps and the last known good revision.</li>
+<li>If resources are being deleted, <a href="2-9-incident-techniques-command-reference.html#s2">freeze reconciliation</a> first.</li>
+<li>Do not restart pods yet: logs and cache state are evidence.</li>
+</ul>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Measure the scope.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app list -o json | jq -r '.[] | [.metadata.name, .spec.destination.server // .spec.destination.name, .status.sync.status, .status.health.status] | @tsv'</code></pre></div>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Pattern</th>
+<th>Likely fault</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>One application</td>
+<td>Manifest or workload</td>
+<td><a href="2-2-application-synchronization.html">Synchronization Issues</a></td>
+</tr>
+<tr>
+<td>All apps of one repository</td>
+<td>Git or credentials</td>
+<td><a href="2-3-git-repository-connectivity.html">Repository Connectivity</a></td>
+</tr>
+<tr>
+<td>All apps of one cluster</td>
+<td>API or credentials</td>
+<td><a href="2-7-cluster-registration-deployment.html#s3">Cluster Connectivity</a></td>
+</tr>
+<tr>
+<td>All applications</td>
+<td>Controller, repo server or Redis</td>
+<td><a href="2-5-controller-repo-server.html">Controller and Repo Server</a></td>
+</tr>
+</tbody>
+</table></div>
+<ol start="2">
+<li>Check components and save evidence.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get pods -n argocd -o wide
+kubectl get events -n argocd --sort-by=.lastTimestamp | tail -40
+kubectl logs -n argocd statefulset/argocd-application-controller --since=2h &gt; controller.log
+kubectl logs -n argocd deploy/argocd-repo-server --since=2h &gt; repo-server.log
+kubectl logs -n argocd &lt;pod-name&gt; --previous &gt; previous.log</code></pre></div>
+<p>With several replicas, <code>deploy/</code> and <code>statefulset/</code> read one pod only. Repeat per pod.</p>
+<ol start="3">
+<li>Build the timeline for an affected app.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app history &lt;application-name&gt;
+argocd app get &lt;application-name&gt; --show-operation
+kubectl get events -n argocd --field-selector involvedObject.name=&lt;application-name&gt;</code></pre></div>
+<ol start="4">
+<li>Match the timeline against Git commits, Argo CD changes and cluster changes.</li>
+<li>Test one hypothesis at a time, on one low-risk application.</li>
+<li>Fix through Git, or use the <a href="2-9-incident-techniques-command-reference.html#s3">emergency change procedure</a>.</li>
+</ol>
+<div class="callout s4"><span class="c-title">Argo CD 3.6</span>
+<p>Health events now name the source, for example <code>(Caused by apps/Deployment:default/api)</code>. Parsers of older messages may need an update.</p>
+</div>
+<h3>Verification</h3>
+<ul>
+<li>The scope query shows the expected status everywhere.</li>
+<li>Alerts stay clear for 30 minutes, with automation enabled again.</li>
+</ul>
+<h3>Rollback</h3>
+<p>Revert the triggering commit. For Argo CD configuration, re-apply the previous version from Git.</p>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk.</strong> Investigation is read-only. Restarts empty caches and can lengthen the outage.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/disaster_recovery/" target="_blank" rel="noopener">Disaster recovery</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/high_availability/" target="_blank" rel="noopener">High availability and scaling</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/metrics/" target="_blank" rel="noopener">Metrics</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/health/" target="_blank" rel="noopener">Resource health</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/notifications/troubleshooting/" target="_blank" rel="noopener">Troubleshooting notifications</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/sync_windows/" target="_blank" rel="noopener">Sync windows</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/upgrading/overview/" target="_blank" rel="noopener">Upgrading overview</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/tested-kubernetes-versions/" target="_blank" rel="noopener">Tested Kubernetes versions</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

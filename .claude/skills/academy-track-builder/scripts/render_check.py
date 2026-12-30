@@ -1,6 +1,7 @@
 """Open every page of a track in headless Chrome (file://), unlock the gate and report problems.
 
-usage: python render_check.py <repo_root> <track_id> <access_code> [--shots <dir>]
+usage: python render_check.py <repo_root> <track_id> <access_code> [--shots <dir>] [--only <prefix,prefix>]
+--only limits the run to files starting with a prefix (e.g. "index,01,1-3"): run several shards in parallel to finish sooner.
 Reports per page: JS page errors, Mermaid diagrams rendered vs total (and Mermaid error boxes),
 horizontal scroll at 1400px and 390px, missing chapters. Needs: pip install playwright; Chrome installed.
 Run WITHOUT python -I (user site-packages) and with PYTHONIOENCODING=utf-8 on Windows.
@@ -12,6 +13,10 @@ repo = pathlib.Path(sys.argv[1]).resolve(); tid = sys.argv[2]; code = sys.argv[3
 shots = pathlib.Path(sys.argv[sys.argv.index("--shots") + 1]) if "--shots" in sys.argv else None
 track = repo / "tracks" / tid
 pages = [track / "index.html"] + sorted((track / "topics").glob("[0-9]*.html"))
+
+if "--only" in sys.argv:
+    pre = tuple(sys.argv[sys.argv.index("--only") + 1].split(","))
+    pages = [f for f in pages if f.name.startswith(pre)]
 
 PROBE = """() => ({
   mermaidTotal: document.querySelectorAll('pre.mermaid').length,

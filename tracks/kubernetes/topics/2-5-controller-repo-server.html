@@ -1,0 +1,703 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Application Controller &amp; Repo Server · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="2-5-controller-repo-server.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 2 · Argo CD · 2.5</div>
+    <h1>Application Controller &amp; Repo Server</h1>
+    <p>Repo server crashes, controller failures, manifest generation, Redis, reconciliation latency, cache and gRPC.</p>
+    <div class="hero-chips"><span>Argo CD</span><span>Repo Server</span><span>Controller</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>This page covers the two components that do the work: the repo server renders manifests, the application controller compares and syncs. Metric names and defaults follow Argo CD 3.6.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Repo server restarts</td>
+<td><code>kubectl describe pod -n argocd &lt;pod-name&gt;</code></td>
+<td><a href="2-5-controller-repo-server.html#s1">Crashes and OOM</a></td>
+</tr>
+<tr>
+<td>No app reconciles</td>
+<td><code>kubectl get statefulset -n argocd</code></td>
+<td><a href="2-5-controller-repo-server.html#s2">Controller Failures</a></td>
+</tr>
+<tr>
+<td><code>ComparisonError</code> with a timeout</td>
+<td><code>argocd app get &lt;application-name&gt;</code></td>
+<td><a href="2-5-controller-repo-server.html#s3">Generation Errors</a></td>
+</tr>
+<tr>
+<td>Redis errors in logs</td>
+<td><code>kubectl get networkpolicy -n argocd</code></td>
+<td><a href="2-5-controller-repo-server.html#s4">Redis Errors</a></td>
+</tr>
+<tr>
+<td>Commits take long to appear</td>
+<td>Check <code>workqueue_depth</code></td>
+<td><a href="2-5-controller-repo-server.html#s5">High Latency</a></td>
+</tr>
+<tr>
+<td>Controller memory or CPU at its limit</td>
+<td><code>kubectl top pod -n argocd --containers</code></td>
+<td><a href="2-5-controller-repo-server.html#s6">Exhaustion</a></td>
+</tr>
+<tr>
+<td>Old manifests after a commit</td>
+<td><code>argocd app get &lt;application-name&gt; --refresh</code></td>
+<td><a href="2-5-controller-repo-server.html#s7">Stale Cache</a></td>
+</tr>
+<tr>
+<td><code>Unavailable</code>, <code>ResourceExhausted</code></td>
+<td><code>argocd version --grpc-web</code></td>
+<td><a href="2-5-controller-repo-server.html#s8">gRPC Failures</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Scenario 2.5.1</span>Repo Server Crashes and OOM</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Repo Server</span> <span class="badge optional">OOM</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>argocd-repo-server</code> restarts, is <code>OOMKilled</code> or evicted.</li>
+<li>Many apps show <code>Unknown</code> with <code>ComparisonError</code> at the same time.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Too many parallel renders</td>
+<td>OOM after a large commit or cache loss</td>
+</tr>
+<tr>
+<td>Large Helm chart or monorepo</td>
+<td>OOM when one app refreshes</td>
+</tr>
+<tr>
+<td><code>/tmp</code> full</td>
+<td>Eviction, <code>no space left on device</code></td>
+</tr>
+<tr>
+<td>Liveness probe fails under CPU pressure</td>
+<td>Restart without <code>OOMKilled</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pods -n argocd -l app.kubernetes.io/name=argocd-repo-server -o custom-columns='NAME:.metadata.name,RESTARTS:.status.containerStatuses[*].restartCount,REASON:.status.containerStatuses[*].lastState.terminated.reason,EXIT:.status.containerStatuses[*].lastState.terminated.exitCode,LIMIT:.spec.containers[*].resources.limits.memory'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows restarts, last exit reason and memory limit.</li><li><strong>Why run it:</strong> Separates OOM from probe and process failures.</li><li><strong>When to use it:</strong> Any repo server restart.</li><li><strong>Expected output:</strong> Zero restarts, no exit reason.</li><li><strong>How to interpret:</strong> <code>OOMKilled</code>: memory. <code>Error</code> with probe events: CPU or a stuck process. <code>Evicted</code> pods: disk.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl exec -n argocd deploy/argocd-repo-server -c argocd-repo-server -- sh -c 'df -h /tmp; du -sh /tmp/_argocd-repo'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> <code>create</code> on <code>pods/exec</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows free space and the size of repository clones.</li><li><strong>Why run it:</strong> Every repository is cloned into <code>/tmp</code>.</li><li><strong>When to use it:</strong> Evictions or disk errors.</li><li><strong>Expected output:</strong> Clear free space on the volume.</li><li><strong>How to interpret:</strong> Clones that fill the volume need a larger volume or shallow clones.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the exit reason on every replica.</li>
+<li>Match the time with commits or Redis loss.</li>
+<li>Find the last rendered app in the previous logs.</li>
+<li>Check disk use.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>All replicas fail together: load or cache loss. They fail one after another: one heavy app moves between them.</p>
+<h3>6. Resolution</h3>
+<p>Limit parallel renders, then size memory. Unlimited is the default:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl patch cm argocd-cmd-params-cm -n argocd --type merge -p '{"data":{"reposerver.parallelism.limit":"10"}}'
+kubectl rollout restart deploy/argocd-repo-server -n argocd</code></pre></div>
+<p>Add replicas for more throughput. Roll back by restoring the old value and restarting.</p>
+<div class="callout warn"><span class="c-title">A low limit moves the problem</span>
+<p>Too few parallel renders cause timeouts. Watch <code>argocd_repo_parallelism_wait_duration_seconds</code>.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl rollout status deploy/argocd-repo-server -n argocd --timeout=5m
+kubectl top pod -n argocd -l app.kubernetes.io/name=argocd-repo-server</code></pre></div>
+<p>No restarts during the next large commit.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Set a memory limit, and <code>GOMEMLIMIT</code> to 80 to 90 percent of it.</li>
+<li>Leave headroom: <code>helm</code> and <code>kustomize</code> child processes ignore <code>GOMEMLIMIT</code>.</li>
+<li>Set <code>depth: &quot;1&quot;</code> on repositories with long history.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Syncs pause during restarts. Workloads are not affected.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Scenario 2.5.2</span>Application Controller Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Controller</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>argocd-application-controller</code> restarts or is not Ready.</li>
+<li><code>status.reconciledAt</code> stops moving, and syncs stay pending.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Out of memory while building the cluster cache</td>
+<td><code>OOMKilled</code> soon after start</td>
+</tr>
+<tr>
+<td>Shard has no running pod</td>
+<td>Only some clusters are stale</td>
+</tr>
+<tr>
+<td>Target cluster unreachable</td>
+<td><code>argocd_cluster_connection_status</code> is 0</td>
+</tr>
+<tr>
+<td>Missing RBAC</td>
+<td><code>forbidden</code> in the logs</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get statefulset argocd-application-controller -n argocd
+kubectl get applications -n argocd --sort-by=.status.reconciledAt -o custom-columns='APP:.metadata.name,SERVER:.spec.destination.server,CLUSTER:.spec.destination.name,RECONCILED:.status.reconciledAt' | head -20</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>statefulsets</code>, <code>applications</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows controller readiness and the most stale apps.</li><li><strong>Why run it:</strong> Tells whether all clusters or one shard stopped.</li><li><strong>When to use it:</strong> Apps do not react to refresh.</li><li><strong>Expected output:</strong> All replicas Ready. Times within a few minutes.</li><li><strong>How to interpret:</strong> All stale: controller fault. One cluster stale: its shard or its connection.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl logs -n argocd argocd-application-controller-0 --previous --tail=50
+kubectl logs -n argocd argocd-application-controller-0 --since=10m | grep -E '"level":"(error|fatal)"' | tail -20</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods/log</code> in <code>argocd</code></li><li><strong>What it does:</strong> Prints the last crash output and recent errors.</li><li><strong>Why run it:</strong> The final lines name the failing call.</li><li><strong>When to use it:</strong> Restarts, or no reconciliation.</li><li><strong>Expected output:</strong> No previous container and few errors.</li><li><strong>How to interpret:</strong> Sudden end without error: OOM. Repeated cluster errors: check <a href="2-6-access-security.html#s7">credentials</a>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check readiness of every replica.</li>
+<li>Find out if one cluster or all are stale.</li>
+<li>Read previous logs and exit reason.</li>
+<li>Compare <code>spec.replicas</code> with <code>ARGOCD_CONTROLLER_REPLICAS</code>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>One shard fails: its clusters or size. All fail: RBAC or configuration.</p>
+<h3>6. Resolution</h3>
+<p>Fix the cause first. Restart one replica only if it is hung:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl delete pod argocd-application-controller-0 -n argocd</code></pre></div>
+<div class="callout warn"><span class="c-title">Restart cost</span>
+<p>Rebuilding the cache peaks memory and API load, so an OOM repeats without more memory. The StatefulSet recreates the pod: no rollback needed.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl rollout status statefulset/argocd-application-controller -n argocd --timeout=10m
+kubectl logs -n argocd argocd-application-controller-0 --since=2m | grep -c "Reconciliation completed"</code></pre></div>
+<p>The count is above 0 and <code>reconciledAt</code> advances.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Upstream has no liveness probe: alert when <code>argocd_app_reconcile_count</code> stops growing.</li>
+<li>Size memory for a cold start, not for steady state.</li>
+<li>Change replicas and <code>ARGOCD_CONTROLLER_REPLICAS</code> together.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> No sync or self-heal during the restart. Running workloads continue.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Scenario 2.5.3</span>Manifest Generation Errors and Timeouts</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Repo Server</span> <span class="badge optional">Timeouts</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>ComparisonError</code> contains <code>context deadline exceeded</code> or <code>DeadlineExceeded</code>.</li>
+<li>The message starts with <code>Manifest generation error (cached)</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Limit</th>
+<th>Default</th>
+<th>Set on</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>controller.repo.server.timeout.seconds</code></td>
+<td>60 s</td>
+<td>Controller</td>
+</tr>
+<tr>
+<td><code>server.repo.server.timeout.seconds</code></td>
+<td>60 s</td>
+<td>API server</td>
+</tr>
+<tr>
+<td><code>ARGOCD_EXEC_TIMEOUT</code></td>
+<td>90 s</td>
+<td>Repo server</td>
+</tr>
+<tr>
+<td><code>reposerver.git.request.timeout</code></td>
+<td>15 s</td>
+<td>Repo server</td>
+</tr>
+</tbody>
+</table></div>
+<p>Common triggers: slow Git or registry, remote bases, queues, CPU throttling.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd app get &lt;application-name&gt; --hard-refresh
+time argocd app manifests &lt;application-name&gt; --source git &gt; /dev/null</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD permission to <code>get</code> applications</li><li><strong>What it does:</strong> Forces a new render, then measures it.</li><li><strong>Why run it:</strong> Removes a cached error from the picture.</li><li><strong>When to use it:</strong> The error may be old or cached.</li><li><strong>Expected output:</strong> No <code>ComparisonError</code>, and seconds, not minutes.</li><li><strong>How to interpret:</strong> Error gone: it was cached. Same error: real fault. Slow: compare with the limits above.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl port-forward -n argocd deploy/argocd-repo-server 8084:8084 &gt;/dev/null &amp; PF=$!
+sleep 3
+curl -s http://localhost:8084/metrics | grep -E '^argocd_(git_request_duration_seconds_(sum|count)|git_fetch_fail_total|repo_pending_request_total|repo_parallelism_wait_duration_seconds_(sum|count))'
+kill $PF</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>create</code> on <code>pods/portforward</code> in <code>argocd</code></li><li><strong>What it does:</strong> Reads Git duration, fetch failures and queue metrics.</li><li><strong>Why run it:</strong> Shows where the time goes: Git, queue or tool.</li><li><strong>When to use it:</strong> Generation is slow or times out.</li><li><strong>Expected output:</strong> Low averages and no pending requests.</li><li><strong>How to interpret:</strong> Slow Git: network or host. High waits: raise parallelism or replicas. Neither: the tool is slow.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the full condition message.</li>
+<li>Hard refresh one app once.</li>
+<li>Rendering error: reproduce it locally, see <a href="2-4-kustomize-integration.html#s1">Kustomize builds</a>.</li>
+<li>Timeout: find the slow stage in the metrics.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>A tool message is a manifest fault. A bare deadline is a capacity or network fault.</p>
+<h3>6. Resolution</h3>
+<p>Fix the slow stage first. Raise limits only if renders are slow by design:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl set env deploy/argocd-repo-server -n argocd ARGOCD_EXEC_TIMEOUT=3m
+kubectl patch cm argocd-cmd-params-cm -n argocd --type merge -p '{"data":{"controller.repo.server.timeout.seconds":"240","server.repo.server.timeout.seconds":"240"}}'
+kubectl rollout restart statefulset/argocd-application-controller deploy/argocd-server -n argocd</code></pre></div>
+<p>Keep the RPC timeout above the exec timeout. Roll back with <code>kubectl set env ... ARGOCD_EXEC_TIMEOUT-</code> and the old values.</p>
+<div class="callout info"><span class="c-title">Cached errors</span>
+<p>After 3 failed attempts the repo server returns the cached error for 60 minutes. Tune with <code>ARGOCD_PAUSE_GEN_AFTER_FAILED_ATTEMPTS</code> and <code>ARGOCD_PAUSE_GEN_MINUTES</code>.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app get &lt;application-name&gt; --refresh</code></pre></div>
+<p>No <code>ComparisonError</code> for three refresh cycles.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Vendor remote bases and chart dependencies.</li>
+<li>Render in CI with the same tool versions.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Long timeouts hold workers and can slow every other app.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Scenario 2.5.4</span>Redis Connectivity Errors</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Redis</span> <span class="badge optional">Networking</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Logs show <code>NOAUTH</code>, <code>WRONGPASS</code>, <code>connection refused</code> or <code>i/o timeout</code> for port 6379.</li>
+<li>Redis is healthy, but one component reports cache errors.</li>
+</ul>
+<p>If Redis itself is down, use <a href="2-1-architecture-health.html#s7">Redis Unavailable</a>.</p>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Error</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>NOAUTH</code></td>
+<td>Client sends no password</td>
+</tr>
+<tr>
+<td><code>WRONGPASS</code></td>
+<td>Secret changed, client not restarted</td>
+</tr>
+<tr>
+<td><code>connection refused</code></td>
+<td>Wrong address or no HAProxy backend</td>
+</tr>
+<tr>
+<td><code>i/o timeout</code></td>
+<td>NetworkPolicy, CNI or DNS path</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>for c in argocd-server argocd-repo-server argocd-application-controller; do
+  echo "== $c"
+  kubectl logs -n argocd -l app.kubernetes.io/name=$c --since=10m --tail=-1 | grep -iE 'redis|:6379|NOAUTH|WRONGPASS' | tail -3
+done</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods/log</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows recent Redis errors for each client.</li><li><strong>Why run it:</strong> Tells whether one client or all are affected.</li><li><strong>When to use it:</strong> Cache errors while Redis pods are Ready.</li><li><strong>Expected output:</strong> No output below each heading.</li><li><strong>How to interpret:</strong> One client: its config or policy. All clients: address, password or Redis itself.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get cm argocd-cmd-params-cm -n argocd -o jsonpath='{.data.redis\.server}{"\n"}'
+kubectl get endpointslices -n argocd | grep redis
+kubectl get networkpolicy -n argocd | grep redis</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>configmaps</code>, <code>endpointslices</code>, <code>networkpolicies</code></li><li><strong>What it does:</strong> Compares the configured address with real endpoints and policies.</li><li><strong>Why run it:</strong> Address and policy errors look the same in logs.</li><li><strong>When to use it:</strong> Errors are <code>refused</code> or <code>timeout</code>.</li><li><strong>Expected output:</strong> <code>argocd-redis:6379</code>, or <code>argocd-redis-ha-haproxy:6379</code> in HA. Empty means the default.</li><li><strong>How to interpret:</strong> Non-HA address in an HA install, or no endpoints: fix the address or HAProxy.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Classify the error with the table.</li>
+<li>Check which clients are affected.</li>
+<li>Compare address, endpoints and policy pod labels.</li>
+<li>Authentication error: compare Secret and pod age.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Authentication errors prove that the network works. Timeouts are path faults.</p>
+<h3>6. Resolution</h3>
+<p>Correct the address if it is wrong (HA example), then restart the clients:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl patch cm argocd-cmd-params-cm -n argocd --type merge -p '{"data":{"redis.server":"argocd-redis-ha-haproxy:6379"}}'
+kubectl rollout restart deploy/argocd-server deploy/argocd-repo-server statefulset/argocd-application-controller -n argocd</code></pre></div>
+<p>For password errors, only the restart is needed. Roll back by restoring the old address.</p>
+<div class="callout warn"><span class="c-title">Do not disable Redis authentication</span>
+<p>Anyone who can write to Redis can change cached manifests. Keep the password and the NetworkPolicy.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get --raw '/api/v1/namespaces/argocd/services/argocd-metrics:8082/proxy/metrics' | grep '^argocd_redis_request_total'</code></pre></div>
+<p>Series with <code>failed=&quot;true&quot;</code> stop growing.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Automate client restarts after Secret rotation.</li>
+<li>Keep upstream pod labels: the policies select them.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Restarting all clients pauses GitOps for minutes.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 2.5.5</span>High Reconciliation Latency</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 20 to 60 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Performance</span> <span class="badge optional">Reconciliation</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Commits take much longer than the polling interval to appear.</li>
+<li><code>workqueue_depth</code> for <code>app_reconciliation_queue</code> stays high.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Too few status processors</td>
+<td>Queue high, CPU has room</td>
+</tr>
+<tr>
+<td>Slow repo server</td>
+<td>Reconcile time dominated by generation</td>
+</tr>
+<tr>
+<td>Watch churn</td>
+<td>Many <code>Requesting app refresh caused by object update</code> lines</td>
+</tr>
+<tr>
+<td>API client throttling</td>
+<td>High <code>argocd_kubectl_rate_limiter_duration_seconds</code></td>
+</tr>
+<tr>
+<td>No webhook</td>
+<td>Delay is close to the polling interval</td>
+</tr>
+</tbody>
+</table></div>
+<p>Polling defaults: <code>timeout.reconciliation</code> 120 s plus up to 60 s jitter.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get --raw '/api/v1/namespaces/argocd/services/argocd-metrics:8082/proxy/metrics' &gt; m.txt
+grep -E '^workqueue_(depth|unfinished_work_seconds)\{.*app_(reconciliation|operation_processing)_queue' m.txt
+grep -E '^argocd_app_reconcile_(sum|count)' m.txt</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>services/proxy</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows queue depth, stuck work and average reconcile time.</li><li><strong>Why run it:</strong> Separates a full queue from slow single reconciles.</li><li><strong>When to use it:</strong> First step for any delay.</li><li><strong>Expected output:</strong> Depth returns to 0 between peaks.</li><li><strong>How to interpret:</strong> Deep queue, fast reconciles: more processors. Slow reconciles: repo server or cluster API. Sharded: query each pod.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl logs -n argocd argocd-application-controller-0 --since=10m \
+  | jq -R -r 'fromjson? | select(.msg | tostring | contains("Requesting app refresh caused by object update")) | "\(."api-version") \(.kind)"' \
+  | sort | uniq -c | sort -rn | head</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods/log</code>, <code>jq</code> installed</li><li><strong>What it does:</strong> Counts refreshes by resource kind.</li><li><strong>Why run it:</strong> Finds the objects that cause constant reconciles.</li><li><strong>When to use it:</strong> Queue is high without new commits.</li><li><strong>Expected output:</strong> Low, even counts.</li><li><strong>How to interpret:</strong> One dominant kind is the churn source: ignore its noisy fields.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Measure queue depth and reconcile time.</li>
+<li>Slow reconciles: check <a href="2-5-controller-repo-server.html#s3">generation</a>.</li>
+<li>Busy queue without commits: find the churning kind.</li>
+<li>CPU at its limit: go to <a href="2-5-controller-repo-server.html#s6">Exhaustion</a>.</li>
+<li>Queue empty but late: fix the <a href="2-3-git-repository-connectivity.html#s8">webhook</a>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The limiting stage is the cause: trigger, queue, generation or cluster API.</p>
+<h3>6. Resolution</h3>
+<p>Too few processors (upstream guide for 1000 apps: 50 and 25):</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl patch cm argocd-cmd-params-cm -n argocd --type merge -p '{"data":{"controller.status.processors":"50","controller.operation.processors":"25"}}'
+kubectl rollout restart statefulset/argocd-application-controller -n argocd</code></pre></div>
+<p>Watch churn, in <code>argocd-cm</code>:</p>
+<div class="code"><div class="code-head"><span>argocd-cm: ignore a noisy status field</span></div><pre><code>data:
+  resource.customizations.ignoreResourceUpdates.external-secrets.io_ExternalSecret: |
+    jsonPointers:
+      - /status/refreshTime</code></pre></div>
+<p>Roll back by restoring the old values.</p>
+<div class="callout warn"><span class="c-title">More processors need more repo server</span>
+<p>Scale the repo server first, or timeouts replace the queue.</p>
+</div>
+<h3>7. Verification</h3>
+<p>Repeat the metric query. Depth returns to 0 and a test commit appears on time.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Use Git webhooks, with polling as fallback.</li>
+<li>Set <code>argocd.argoproj.io/manifest-generate-paths</code> in monorepos.</li>
+<li>Alert on sustained queue depth.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> The restart rebuilds the cache. Higher concurrency adds API server load.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 2.5.6</span>Controller Resource Exhaustion</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 30 to 60 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Sharding</span> <span class="badge optional">Capacity</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Controller memory or CPU stays at its limit, or it is <code>OOMKilled</code>.</li>
+<li>One controller replica is hot while others are idle.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>The cluster cache holds every watched kind, not only managed ones.</li>
+<li>One replica manages too many clusters or objects.</li>
+<li><code>legacy</code> sharding is not uniform. One large cluster cannot be split across shards.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl top pod -n argocd -l app.kubernetes.io/name=argocd-application-controller --containers
+kubectl get --raw '/api/v1/namespaces/argocd/services/argocd-metrics:8082/proxy/metrics' | grep -E '^argocd_cluster_(api_resource_objects|api_resources|events_total)'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>services/proxy</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows usage, plus cached objects and events per cluster.</li><li><strong>Why run it:</strong> Object count drives memory, events drive CPU.</li><li><strong>When to use it:</strong> Usage is near its limit.</li><li><strong>Expected output:</strong> Even usage, stable object counts.</li><li><strong>How to interpret:</strong> One cluster dominates: exclusions or its own shard. All are large: more memory or shards.</li></ul>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd admin cluster stats -n argocd</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> kubeconfig access to <code>argocd</code> Secrets and Redis</li><li><strong>What it does:</strong> Lists clusters with shard, connection and resource counts.</li><li><strong>Why run it:</strong> Shows the real shard distribution.</li><li><strong>When to use it:</strong> Replicas are unevenly loaded.</li><li><strong>Expected output:</strong> Similar totals per shard.</li><li><strong>How to interpret:</strong> Several big clusters on one shard: assign shards by hand.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Memory problem: count cached objects.</li>
+<li>CPU problem: count events, then see <a href="2-5-controller-repo-server.html#s5">Latency</a>.</li>
+<li>Find high-volume kinds that nobody manages in Git.</li>
+<li>Exclude first, shard second.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Memory that follows object count is cache size. Uneven replicas are a sharding fault.</p>
+<h3>6. Resolution</h3>
+<p><strong>Exclude unmanaged kinds.</strong> Argo CD 3.x already excludes EndpointSlice, Lease and similar kinds. Append to that list, do not replace it:</p>
+<div class="code"><div class="code-head"><span>argocd-cm: entry to append to resource.exclusions</span></div><pre><code>data:
+  resource.exclusions: |
+    - apiGroups: ["aquasecurity.github.io"]
+      kinds: ["VulnerabilityReport"]
+      clusters: ["*"]</code></pre></div>
+<div class="callout danger"><span class="c-title">Excluded kinds become invisible</span>
+<p>Excluded kinds are not synced, pruned or shown. Confirm that no Application manages them. Back up first: <code>kubectl get cm argocd-cm -n argocd -o yaml &gt; argocd-cm-backup.yaml</code>. Roll back by removing the entry.</p>
+</div>
+<p><strong>Shard clusters.</strong> Set both values in Git or Helm:</p>
+<div class="code"><div class="code-head"><span>Two controller shards</span></div><pre><code>apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: argocd-application-controller
+  namespace: argocd
+spec:
+  replicas: 2
+  template:
+    spec:
+      containers:
+        - name: argocd-application-controller
+          env:
+            - name: ARGOCD_CONTROLLER_REPLICAS
+              value: "2"</code></pre></div>
+<p>Pin a large cluster with the <code>shard</code> field in its cluster Secret. <code>round-robin</code> and <code>consistent-hashing</code> are still marked experimental.</p>
+<h3>7. Verification</h3>
+<p>Repeat both commands. Object counts drop, and every cluster belongs to a running shard.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Set <code>GOMEMLIMIT</code> to 80 to 90 percent of the memory limit.</li>
+<li>Review object counts when you add an operator.</li>
+<li>See <a href="2-8-production-administration.html#s3">Scaling</a>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Resharding restarts controllers. A wrong exclusion silently stops management of that kind.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Scenario 2.5.7</span>Stale Repository Cache</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 5 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Cache</span> <span class="badge optional">Repo Server</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>The app stays on an old revision after a push.</li>
+<li>The revision is correct, but manifests are old.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cache</th>
+<th>Lifetime</th>
+<th>Stale when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Branch or tag to commit</td>
+<td><code>timeout.reconciliation</code></td>
+<td>New push, no webhook</td>
+</tr>
+<tr>
+<td>Generated manifests</td>
+<td>24 h</td>
+<td>Remote base or mutable chart version changed</td>
+</tr>
+<tr>
+<td>Generation errors</td>
+<td>60 min</td>
+<td>External fault already fixed</td>
+</tr>
+</tbody>
+</table></div>
+<p>A wrong <code>manifest-generate-paths</code> annotation also keeps old manifests.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>git ls-remote &lt;repository-url&gt; refs/heads/&lt;branch&gt;
+argocd app get &lt;application-name&gt; --refresh -o json | jq -r '.status.sync.revision'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git read access, Argo CD <code>get</code> on applications</li><li><strong>What it does:</strong> Compares the Git commit with the Argo CD revision.</li><li><strong>Why run it:</strong> Separates a stale revision from stale manifests.</li><li><strong>When to use it:</strong> A pushed change does not appear.</li><li><strong>Expected output:</strong> Both commit hashes are equal.</li><li><strong>How to interpret:</strong> Different: revision cache, webhook or wrong branch. Equal: test the manifest cache next.</li></ul>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd app manifests &lt;application-name&gt; --source git &gt; before.yaml
+argocd app get &lt;application-name&gt; --hard-refresh &gt; /dev/null
+argocd app manifests &lt;application-name&gt; --source git &gt; after.yaml
+diff before.yaml after.yaml</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD permission to <code>get</code> applications</li><li><strong>What it does:</strong> Compares manifests before and after a hard refresh.</li><li><strong>Why run it:</strong> Proves whether the cached render was stale.</li><li><strong>When to use it:</strong> The revision is right, the content is wrong.</li><li><strong>Expected output:</strong> No difference.</li><li><strong>How to interpret:</strong> A difference proves a mutable external input. No difference: the source or path is wrong.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Compare the commit hashes.</li>
+<li>Check <code>targetRevision</code> and path.</li>
+<li>Check the <code>manifest-generate-paths</code> annotation.</li>
+<li>Hard refresh one app and compare.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>If only a hard refresh changes the output, a build input changed without a new commit. Fix that input.</p>
+<h3>6. Resolution</h3>
+<p>Refresh the affected app only. Without the CLI:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl annotate application &lt;application-name&gt; -n argocd argocd.argoproj.io/refresh=hard --overwrite</code></pre></div>
+<div class="callout warn"><span class="c-title">Auto-sync may deploy the result</span>
+<p>A hard refresh with auto-sync can deploy the new output at once. Review first with <code>argocd app diff &lt;application-name&gt; --hard-refresh</code>. Roll back with a Git revert.</p>
+</div>
+<p>Never hard refresh all apps or restart Redis for one stale app.</p>
+<h3>7. Verification</h3>
+<p>The two hashes match, and the app is <code>Synced</code> with the expected content.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Pin remote bases to commits and charts to exact versions.</li>
+<li>Configure <a href="2-3-git-repository-connectivity.html#s8">Git webhooks</a>.</li>
+<li>Lower <code>reposerver.repo.cache.expiration</code> only if inputs cannot be pinned.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> One hard refresh is cheap. A mass refresh can overload the repo server.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Scenario 2.5.8</span>gRPC Communication Failures</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 15 to 45 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">gRPC</span> <span class="badge optional">TLS</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>The CLI fails while the UI works.</li>
+<li>Errors contain <code>Unavailable</code>, <code>ResourceExhausted</code> or <code>authentication handshake failed</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Error</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CLI to server</td>
+<td><code>Unavailable</code>, unexpected content type</td>
+<td>Proxy without HTTP/2 or gRPC</td>
+</tr>
+<tr>
+<td>Any to repo server</td>
+<td><code>connection refused</code></td>
+<td>No ready endpoint on 8081</td>
+</tr>
+<tr>
+<td>Any to repo server</td>
+<td><code>authentication handshake failed</code></td>
+<td>TLS on one side only, or a certificate fault</td>
+</tr>
+<tr>
+<td>Any</td>
+<td><code>received message larger than max</code></td>
+<td>Message above the limit (default 100 MB)</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd version --server &lt;argocd-host&gt;
+argocd version --server &lt;argocd-host&gt; --grpc-web</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> network access to <code>&lt;argocd-host&gt;</code></li><li><strong>What it does:</strong> Tests native gRPC, then gRPC-web.</li><li><strong>Why run it:</strong> Isolates the proxy in front of the API server.</li><li><strong>When to use it:</strong> CLI errors while the UI works.</li><li><strong>Expected output:</strong> Both print the server version.</li><li><strong>How to interpret:</strong> Only the second works: the proxy blocks gRPC. Both fail: see <a href="2-1-architecture-health.html#s5">UI Unreachable</a>.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get cm argocd-cmd-params-cm -n argocd -o json | jq '.data // {} | with_entries(select(.key | test("tls|plaintext|repo.server")))'
+kubectl get secret -n argocd argocd-repo-server-tls argocd-repo-server-mtls --ignore-not-found
+kubectl get endpointslices -n argocd -l kubernetes.io/service-name=argocd-repo-server</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>configmaps</code>, <code>secrets</code>, <code>endpointslices</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows internal TLS settings, certificates and endpoints.</li><li><strong>Why run it:</strong> Client and server modes must match.</li><li><strong>When to use it:</strong> Components cannot reach the repo server.</li><li><strong>Expected output:</strong> Endpoints on 8081. No TLS keys means self-signed, not verified.</li><li><strong>How to interpret:</strong> <code>reposerver.disable.tls</code> without the <code>plaintext</code> keys, or the reverse, breaks every call.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Name the failing path: CLI, or component to component.</li>
+<li>CLI: test with <code>--grpc-web</code>.</li>
+<li>Internal: check endpoints and NetworkPolicy for 8081.</li>
+<li>Compare TLS settings on both sides, then certificate expiry and DNS names.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Refused: endpoint fault. Timeout: network fault. Handshake: TLS fault.</p>
+<h3>6. Resolution</h3>
+<p><strong>CLI behind a proxy without gRPC:</strong> use <code>--grpc-web</code>, or <code>export ARGOCD_OPTS=--grpc-web</code>.</p>
+<p><strong>Renewed repo server certificate:</strong> it is not reloaded, so restart server and clients:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl rollout restart deploy/argocd-repo-server deploy/argocd-server deploy/argocd-applicationset-controller deploy/argocd-notifications-controller statefulset/argocd-application-controller -n argocd</code></pre></div>
+<p><strong>Message too large:</strong> reduce the manifests first. Otherwise raise the limit on both sides:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl set env deploy/argocd-repo-server deploy/argocd-server statefulset/argocd-application-controller -n argocd ARGOCD_GRPC_MAX_SIZE_MB=200</code></pre></div>
+<p>Roll back with <code>ARGOCD_GRPC_MAX_SIZE_MB-</code> in the same command.</p>
+<div class="callout s4"><span class="c-title">Argo CD 3.4 and later</span>
+<p>gRPC DNS TXT lookups are disabled by default. In older dual-stack clusters they can cause timeouts and repo server crashes.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app get &lt;application-name&gt; --refresh</code></pre></div>
+<p>It returns without <code>ComparisonError</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert before <code>argocd-repo-server-tls</code> expires.</li>
+<li>Never disable TLS on one side only.</li>
+<li>Prefer <code>controller.repo.server.ca.cert.path</code> over the deprecated <code>strict.tls</code> key.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Restarting all components pauses GitOps. Larger messages need more memory.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/high_availability/" target="_blank" rel="noopener">High availability and scaling</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/metrics/" target="_blank" rel="noopener">Metrics</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/reconcile/" target="_blank" rel="noopener">Reconcile optimization</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/argocd-cmd-params-cm-yaml/" target="_blank" rel="noopener">argocd-cmd-params-cm.yaml reference</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/tls/" target="_blank" rel="noopener">TLS configuration</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/mtls/" target="_blank" rel="noopener">Mutual TLS for the repo server</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/declarative-setup/#resource-exclusioninclusion" target="_blank" rel="noopener">Declarative setup: resource exclusions</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

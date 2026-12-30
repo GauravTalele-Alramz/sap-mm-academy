@@ -1,0 +1,793 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build &amp; Manifest Generation Issues · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="3-2-build-manifest-generation.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 3 · Kustomize · 3.2</div>
+    <h1>Build &amp; Manifest Generation Issues</h1>
+    <p>Missing files, invalid YAML, duplicate IDs, accumulation errors, load restrictions, remotes, versions and deprecated fields.</p>
+    <div class="hero-chips"><span>Kustomize</span><span>Troubleshooting</span><span>CI/CD</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>A failed build changes nothing in the cluster, but it blocks delivery. Match the error text here; all messages come from Kustomize v5.8.1 with shortened paths.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Any long nested error</td>
+<td><code>kustomize build &lt;overlay-dir&gt;</code></td>
+<td><a href="3-2-build-manifest-generation.html#s1">Triage</a></td>
+</tr>
+<tr>
+<td><code>unable to find one of 'kustomization.yaml'</code></td>
+<td><code>ls -la &lt;directory&gt;</code></td>
+<td><a href="3-2-build-manifest-generation.html#s2">Missing kustomization.yaml</a></td>
+</tr>
+<tr>
+<td><code>no such file or directory</code></td>
+<td><code>git ls-files &lt;directory&gt;</code></td>
+<td><a href="3-2-build-manifest-generation.html#s3">File Not Found</a></td>
+</tr>
+<tr>
+<td><code>MalformedYAMLError</code></td>
+<td>Open the named file</td>
+<td><a href="3-2-build-manifest-generation.html#s4">Invalid YAML</a></td>
+</tr>
+<tr>
+<td><code>already registered id</code></td>
+<td><code>kustomize cfg tree &lt;directory&gt;</code></td>
+<td><a href="3-2-build-manifest-generation.html#s5">Duplicate IDs</a></td>
+</tr>
+<tr>
+<td><code>accumulating resources</code> with another cause</td>
+<td>Read the last part of the error</td>
+<td><a href="3-2-build-manifest-generation.html#s6">Accumulation Errors</a></td>
+</tr>
+<tr>
+<td><code>security; file ... is not in or below</code></td>
+<td><code>ls -l &lt;file&gt;</code></td>
+<td><a href="3-2-build-manifest-generation.html#s7">Load Restrictions</a></td>
+</tr>
+<tr>
+<td><code>failed to run ... git fetch</code></td>
+<td><code>git ls-remote &lt;repository-url&gt;</code></td>
+<td><a href="3-2-build-manifest-generation.html#s8">Remote Access</a></td>
+</tr>
+<tr>
+<td><code>unknown field</code></td>
+<td><code>kustomize version</code></td>
+<td><a href="3-2-build-manifest-generation.html#s9">Version Compatibility</a></td>
+</tr>
+<tr>
+<td><code>is deprecated</code> warnings</td>
+<td><code>git status</code></td>
+<td><a href="3-2-build-manifest-generation.html#s10">Deprecated Fields</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Procedure 3.2.1</span>Triage a Failing Kustomize Build</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 10 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Troubleshooting</span> <span class="badge optional">CI/CD</span></p>
+<h3>Purpose</h3>
+<p>Get from a long nested error to the one broken file in minutes.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>Check out the exact commit that failed in CI or Argo CD.</li>
+<li>Use the same Kustomize version and flags. See <a href="3-1-fundamentals.html#s6">Versions Disagree</a>.</li>
+</ul>
+<h3>Procedure</h3>
+<ol class="steps">
+<li><strong>Read the error from the end.</strong> The outer text only shows the path through the layers.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Example output (three layers, shortened)</span></div><pre><code>Error: accumulating resources: ... '../l1' ... recursed accumulation of path '/repo/l1':
+... '../l2' ... recursed accumulation of path '/repo/l2': ...
+evalsymlink failure on '/repo/l2/cm.yamll' : lstat /repo/l2/cm.yamll: no such file or directory</code></pre></div>
+<ol start="2">
+<li><strong>Build every kustomization alone</strong> to find the lowest layer that fails:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>find . -name kustomization.yaml -exec dirname {} \; | while read -r d; do
+  kustomize build "$d" &gt; /dev/null 2&gt;&amp;1 &amp;&amp; echo "OK   $d" || echo "FAIL $d"
+done</code></pre></div>
+<div class="code"><div class="code-head"><span>Example output</span></div><pre><code>FAIL ./l2
+FAIL ./l0
+FAIL ./l1
+OK   ./base</code></pre></div>
+<ol start="3">
+<li><strong>Fix the deepest failing layer first.</strong> Its parents usually recover.</li>
+<li><strong>Match the last error phrase</strong> with the overview table of this page.</li>
+<li><strong>Find the commit</strong> that broke it: <code>git log --oneline -5 -- &lt;directory&gt;</code>.</li>
+</ol>
+<div class="callout tip"><span class="c-title">Components can fail alone</span>
+<p>A component that only patches cannot build without a parent. Ignore that <code>FAIL</code> if the overlay builds.</p>
+</div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kustomize build overlays/production &gt; /tmp/rendered.yaml &amp;&amp; grep -c '^kind:' /tmp/rendered.yaml</code></pre></div>
+<p>The exit code is 0 and the object count is as expected.</p>
+<h3>Rollback</h3>
+<p>Run <code>git revert &lt;commit&gt;</code> when the fix is not obvious.</p>
+<h3>Production Risk</h3>
+<p><strong>Low Risk.</strong> Running workloads continue. The danger is a rushed fix that builds but drops objects: compare with <a href="3-7-incident-techniques-command-reference.html#s2">Rendered, Desired and Live State</a>.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Scenario 3.2.2</span>Missing kustomization.yaml</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Troubleshooting</span></p>
+<h3>1. Symptoms</h3>
+<div class="code"><div class="code-head"><span>Example output</span></div><pre><code>Error: unable to find one of 'kustomization.yaml', 'kustomization.yml' or 'Kustomization' in directory '/repo/none'
+Error: Found multiple kustomization files under: /repo/two
+Error: kustomization.yaml is empty</code></pre></div>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Wrong directory, or a parent of the overlays.</li>
+<li>Wrong name or case, for example <code>Kustomize.yaml</code>.</li>
+<li>The file was never committed, or <code>.gitignore</code> excludes it.</li>
+<li>Two valid names exist in one directory.</li>
+<li>The file is empty.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>git ls-files overlays/production base | grep -i kustom</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> read access to the Git checkout</li><li><strong>What it does:</strong> Lists committed kustomization files with their exact case.</li><li><strong>Why run it:</strong> CI and Argo CD only see committed files.</li><li><strong>When to use it:</strong> The build works on a laptop only.</li><li><strong>Expected output:</strong> Exactly one valid file name per directory.</li><li><strong>How to interpret:</strong> No line means the file is not committed. Two lines for one directory explain the &quot;multiple&quot; error.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>git check-ignore -v overlays/production/kustomization.yaml</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> read access to the Git checkout</li><li><strong>What it does:</strong> Shows the ignore rule that matches the file.</li><li><strong>Why run it:</strong> Broad ignore rules hide new files silently.</li><li><strong>When to use it:</strong> The file exists locally but not in Git.</li><li><strong>Expected output:</strong> No output.</li><li><strong>How to interpret:</strong> Any output names the <code>.gitignore</code> file, line and pattern to correct.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Take the directory from the end of the error.</li>
+<li>List its files, including case.</li>
+<li>Compare the directory with the <code>path</code> in the Application or pipeline.</li>
+<li>Check whether Git tracks the file.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>An unexpected directory in the error means a wrong path. Otherwise the file itself is at fault.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>cd base
+kustomize create --autodetect
+git diff --no-index /dev/null kustomization.yaml
+git add kustomization.yaml</code></pre></div>
+<p><code>--autodetect</code> adds every manifest it finds. Remove unwanted ones.</p>
+<div class="callout danger"><span class="c-title">Do not commit an empty placeholder</span>
+<p><code>resources: []</code> builds with no objects, so automated prune can delete live resources. Roll back with <code>git revert &lt;commit&gt;</code>.</p>
+</div>
+<h3>7. Verification</h3>
+<p><code>kustomize build overlays/production</code> returns the expected objects from a fresh clone.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Standardise on <code>kustomization.yaml</code>.</li>
+<li>Keep Argo CD <code>allowEmpty</code> at <code>false</code>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> The error is harmless; a wrong replacement file can prune resources.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Scenario 3.2.3</span>Resource File Not Found</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 10 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Troubleshooting</span></p>
+<h3>1. Symptoms</h3>
+<div class="code"><div class="code-head"><span>Example output (shortened)</span></div><pre><code>Error: accumulating resources: accumulation err='accumulating resources from 'deploymnet.yaml': evalsymlink failure on '/repo/nf/deploymnet.yaml' : lstat /repo/nf/deploymnet.yaml: no such file or directory': must build at directory: not a valid directory: ...</code></pre></div>
+<p>Ignore <code>must build at directory</code>: Kustomize retries the entry as a directory.</p>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Error starts with</th>
+<th>Field to check</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>accumulating resources</code></td>
+<td><code>resources</code></td>
+</tr>
+<tr>
+<td><code>accumulating components: loader.New</code></td>
+<td><code>components</code></td>
+</tr>
+<tr>
+<td><code>trouble configuring builtin PatchTransformer</code></td>
+<td><code>patches[].path</code></td>
+</tr>
+<tr>
+<td><code>loading KV pairs: file sources</code></td>
+<td><code>configMapGenerator</code> or <code>secretGenerator</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Usually a typo, wrong case, an uncommitted file or a glob such as <code>*.properties</code>.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>grep -rn --include='kustomization.y*ml' 'deploymnet.yaml' .
+git ls-files | grep -i 'deploym'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> read access to the Git checkout</li><li><strong>What it does:</strong> Finds the reference and similar committed names.</li><li><strong>Why run it:</strong> Shows typos and case differences side by side.</li><li><strong>When to use it:</strong> The error names a missing file.</li><li><strong>Expected output:</strong> The same spelling in both outputs.</li><li><strong>How to interpret:</strong> Different spelling or case is the cause. No Git result means the file was never committed.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>git log --oneline --diff-filter=DR --name-status -5 -- base/</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> read access to the Git history</li><li><strong>What it does:</strong> Lists recent deletions and renames.</li><li><strong>Why run it:</strong> Finds the commit that removed the file.</li><li><strong>When to use it:</strong> The build worked before.</li><li><strong>Expected output:</strong> No recent <code>D</code> or <code>R</code> lines.</li><li><strong>How to interpret:</strong> A line for your file names the commit to fix or revert.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Use the table to find the field.</li>
+<li>Resolve the path from the directory of that kustomization file, not from your shell.</li>
+<li>Compare spelling and case.</li>
+<li>Check that Git tracks the file.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The path after <code>lstat</code> is what Kustomize looked for. Compare it with <code>git ls-files</code>.</p>
+<h3>6. Resolution</h3>
+<p>Correct the reference or restore the file. Do not just delete the reference: Argo CD may prune the object.</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>git restore --source=&lt;commit&gt; base/deployment.yaml</code></pre></div>
+<h3>7. Verification</h3>
+<p>Build from a fresh clone on Linux, because macOS hides case errors.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Rename with <code>git mv</code> and update references in the same commit.</li>
+<li>List every file explicitly: <code>resources</code> and <code>files</code> do not expand globs.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Low Risk.</strong> Nothing is deployed until the build works.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Scenario 3.2.4</span>Invalid YAML</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 15 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">YAML</span> <span class="badge optional">CI/CD</span></p>
+<h3>1. Symptoms</h3>
+<div class="code"><div class="code-head"><span>Example output</span></div><pre><code>MalformedYAMLError: yaml: line 4: found a tab character that violates indentation in File: d.yaml
+MalformedYAMLError: yaml: line 5: mapping values are not allowed in this context in File: d.yaml</code></pre></div>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Error text</th>
+<th>Usual cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>found a tab character</code></td>
+<td>Tab instead of spaces</td>
+</tr>
+<tr>
+<td><code>mapping values are not allowed</code></td>
+<td>Wrong indentation, or a merge conflict marker</td>
+</tr>
+<tr>
+<td><code>did not find expected node content</code></td>
+<td>Helm template syntax <code>{{ ... }}</code></td>
+</tr>
+<tr>
+<td><code>mapping key &quot;name&quot; already defined</code></td>
+<td>Same key twice in a manifest</td>
+</tr>
+<tr>
+<td><code>missing metadata.name in object</code></td>
+<td>Name missing, or not a manifest</td>
+</tr>
+<tr>
+<td><code>unable to parse SM or JSON patch</code></td>
+<td>Broken YAML inside a patch file</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>grep -rnE --include='*.yaml' $'\t|^(&lt;&lt;&lt;&lt;&lt;&lt;&lt;|=======|&gt;&gt;&gt;&gt;&gt;&gt;&gt;)|[{][{]' base overlays</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> read access to the Git checkout</li><li><strong>What it does:</strong> Finds tabs, conflict markers and template syntax.</li><li><strong>Why run it:</strong> These cause most parser errors.</li><li><strong>When to use it:</strong> The error is <code>MalformedYAMLError</code>.</li><li><strong>Expected output:</strong> No output.</li><li><strong>How to interpret:</strong> Each hit is a line to correct. Quoted braces can be valid.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build overlays/production | kubeconform -strict -summary -kubernetes-version 1.36.0</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> kubeconform and access to its schema location</li><li><strong>What it does:</strong> Checks the rendered objects against Kubernetes schemas.</li><li><strong>Why run it:</strong> Valid YAML can still have wrong types.</li><li><strong>When to use it:</strong> The build succeeds but the API rejects it.</li><li><strong>Expected output:</strong> <code>Invalid: 0, Errors: 0</code>.</li><li><strong>How to interpret:</strong> <code>got number, want null or string</code> means an unquoted value. CRDs need extra schemas, see <a href="3-6-advanced-administration.html#s9">Validation</a>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Open the file named after <code>in File:</code>.</li>
+<li>Check the reported line and the one above it.</li>
+<li>No file named? Check the kustomization file, or <a href="3-2-build-manifest-generation.html#s1">build each layer</a>.</li>
+<li>Fix one error and rebuild: only the first is shown.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Parser errors give a line number. Object errors name the missing field.</p>
+<h3>6. Resolution</h3>
+<p>Quote values that must stay strings. Kustomize renders an unquoted <code>1.10</code> as <code>1.1</code>.</p>
+<div class="code"><div class="code-head"><span>ConfigMap with safe values</span></div><pre><code>apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: checkout-settings
+data:
+  PORT: "8080"
+  RELEASE: "1.10"</code></pre></div>
+<div class="callout warn"><span class="c-title">Duplicate keys in kustomization.yaml are silent</span>
+<p>A second <code>resources:</code> list replaces the first. See the <a href="3-1-fundamentals.html#s3">Field Guide</a>.</p>
+</div>
+<h3>7. Verification</h3>
+<p>The build exits with 0 and kubeconform reports no invalid objects.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Run a YAML linter with a duplicate-key rule before each commit.</li>
+<li>Render Helm templates through <a href="3-6-advanced-administration.html#s4">Helm inflation</a>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Parser errors are safe; silently changed values reach production.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 3.2.5</span>Duplicate Resource IDs</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Troubleshooting</span></p>
+<h3>1. Symptoms</h3>
+<div class="code"><div class="code-head"><span>Example output (shortened)</span></div><pre><code>may not add resource with an already registered id: ConfigMap.v1.[noGrp]/x.[noNs]</code></pre></div>
+<ul>
+<li>Generator variant: <code>behavior must be merge or replace</code>.</li>
+<li>Namespace variant: <code>namespace transformation produces ID conflict</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>The same file is listed twice, or copied into the overlay.</li>
+<li>Two overlays pull in the same base.</li>
+<li>A generator redefines an inherited ConfigMap without <code>behavior</code>.</li>
+<li><code>namespace</code> moves two equal names into one namespace.</li>
+</ul>
+<p>An ID is group, version, kind, name and namespace. <code>[noNs]</code> means no namespace is set.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize cfg grep "metadata.name=checkout-api" . | grep -E "^kind:|^    config.kubernetes.io/path"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> read access to the Git checkout</li><li><strong>What it does:</strong> Lists kind and file path of matching objects.</li><li><strong>Why run it:</strong> Shows copies of the same object.</li><li><strong>When to use it:</strong> The error prints an ID.</li><li><strong>Expected output:</strong> One source file per kind, plus its patches.</li><li><strong>How to interpret:</strong> Two full definitions are a copy. One definition means the base is loaded twice.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>grep -rn --include='kustomization.yaml' -E '^ *- +\.\./' .</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> read access to the Git checkout</li><li><strong>What it does:</strong> Lists every reference to another directory.</li><li><strong>Why run it:</strong> Reveals a base reached by two routes.</li><li><strong>When to use it:</strong> Only one definition exists.</li><li><strong>Expected output:</strong> Each base appears once in an overlay chain.</li><li><strong>How to interpret:</strong> Follow the routes from the failing overlay. Two routes to one base cause the error.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Copy kind and name from the ID.</li>
+<li>Find all definitions.</li>
+<li>Decide: is it one object, or two that need different names?</li>
+<li>Fix it at the layer that adds the second copy.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The path before the ID is the second copy. The first was loaded earlier.</p>
+<h3>6. Resolution</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Intent</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Change the inherited object</td>
+<td>Use <code>patches</code>, delete the copy</td>
+</tr>
+<tr>
+<td>Extend a generated ConfigMap</td>
+<td>Set <code>behavior: merge</code> (<a href="3-5-configmaps-secrets.html#s5">details</a>)</td>
+</tr>
+<tr>
+<td>Share a base once</td>
+<td>Reference it only from the top overlay</td>
+</tr>
+<tr>
+<td>Run two instances</td>
+<td>Set <code>nameSuffix</code> or <code>namespace</code> per instance</td>
+</tr>
+</tbody>
+</table></div>
+<div class="code"><div class="code-head"><span>overlays/instance-a/kustomization.yaml</span></div><pre><code>apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+nameSuffix: -a</code></pre></div>
+<div class="callout danger"><span class="c-title">Renaming creates a new object</span>
+<p>The old object can be pruned, and volumes stay behind. Diff first, and keep the old commit for <code>git revert</code>.</p>
+</div>
+<h3>7. Verification</h3>
+<p><code>kustomize build overlays/production | kustomize cfg count</code> shows the expected number per kind.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Never copy a base file into an overlay.</li>
+<li>Review the rendered diff on each pull request.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk</strong> if names of live objects change. Otherwise <strong>Low Risk</strong>.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 3.2.6</span>Resource Accumulation Errors</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Troubleshooting</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>A long nested error starts with <code>accumulating resources</code> or <code>accumulating components</code>.</li>
+<li>It often ends with <code>file is not directory</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Decisive text</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>missing Resource metadata</code></td>
+<td>A values or config file in <code>resources</code></td>
+</tr>
+<tr>
+<td><code>missing metadata.name in object {{kustomize.config.k8s.io/v1beta1 Kustomization}</code></td>
+<td><code>kustomization.yaml</code> listed as a resource</td>
+</tr>
+<tr>
+<td><code>expected kind != 'Component' for path</code></td>
+<td>Component listed in <code>resources</code></td>
+</tr>
+<tr>
+<td><code>expected kind 'Component' for path ... but got 'Kustomization'</code></td>
+<td>Base listed in <code>components</code></td>
+</tr>
+<tr>
+<td><code>cycle detected: candidate root</code></td>
+<td>Two directories reference each other</td>
+</tr>
+<tr>
+<td><code>already registered id</code></td>
+<td><a href="3-2-build-manifest-generation.html#s5">Duplicate IDs</a></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build overlays/production 2&gt;&amp;1 | tr "'" '\n' | grep -vE '^[ :]*$' | tail -5</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> read access to the Git checkout</li><li><strong>What it does:</strong> Splits the nested error and prints the last parts.</li><li><strong>Why run it:</strong> The real cause is near the end.</li><li><strong>When to use it:</strong> The error is too long to read.</li><li><strong>Expected output:</strong> A path and a short reason.</li><li><strong>How to interpret:</strong> If the end only says <code>file is not directory</code>, read the part just before it. That is the first failure.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>grep -rn --include='kustomization.yaml' '^kind:' .</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> read access to the Git checkout</li><li><strong>What it does:</strong> Shows the kind of every kustomization file.</li><li><strong>Why run it:</strong> Components and Kustomizations are not interchangeable.</li><li><strong>When to use it:</strong> The error mentions <code>expected kind</code>.</li><li><strong>Expected output:</strong> <code>Component</code> only below <code>components/</code>.</li><li><strong>How to interpret:</strong> A <code>Component</code> belongs in <code>components:</code>. A <code>Kustomization</code> belongs in <code>resources:</code>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Find the decisive text in the table.</li>
+<li>Build the innermost path alone.</li>
+<li>For a cycle, write down which directory references which.</li>
+<li>Move the entry to the correct field.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Kustomize tries each entry as a file, then as a directory. For a file entry the first failure is the cause.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>overlays/production/kustomization.yaml</span></div><pre><code>apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+components:
+  - ../../components/hpa</code></pre></div>
+<p>Break a cycle by moving the shared files into a third directory that references neither side. Undo with <code>git revert &lt;commit&gt;</code>.</p>
+<h3>7. Verification</h3>
+<p>Each layer builds alone, and the render diff shows only intended changes.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Point references downward only: overlay to component or base.</li>
+<li>Keep non-manifest files out of <code>resources</code>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Check that restructuring does not drop or rename live objects.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Scenario 3.2.7</span>Load Restriction and Path Traversal Errors</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Security</span> <span class="badge optional">CI/CD</span></p>
+<h3>1. Symptoms</h3>
+<div class="code"><div class="code-head"><span>Example output (shortened)</span></div><pre><code>Error: ... accumulating resources from '../shared/cm.yaml': security; file '/repo/shared/cm.yaml' is not in or below '/repo/l1'</code></pre></div>
+<p>It may work locally with an extra flag, then fail in Argo CD.</p>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li><code>resources</code>, <code>patches</code> or a generator uses a <strong>file</strong> outside its own directory.</li>
+<li>A symbolic link points outside. The error shows only the link path.</li>
+</ul>
+<p>A <strong>directory</strong> outside the root is allowed if it holds a kustomization file.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>grep -rnE --include='kustomization.yaml' '\.\./[^ ]*\.[a-z]+' .</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> read access to the Git checkout</li><li><strong>What it does:</strong> Lists references to files in other directories.</li><li><strong>Why run it:</strong> Each one breaks the default restriction.</li><li><strong>When to use it:</strong> The error contains <code>security; file</code>.</li><li><strong>Expected output:</strong> No output.</li><li><strong>How to interpret:</strong> Every hit outside the root must move or become a base. A match on a remote URL or dotted directory is harmless.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>find . -type l -exec ls -l {} \;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> read access to the Git checkout</li><li><strong>What it does:</strong> Lists symbolic links and their targets.</li><li><strong>Why run it:</strong> Kustomize checks the real target.</li><li><strong>When to use it:</strong> The reported path looks correct.</li><li><strong>Expected output:</strong> No links, or targets inside the same directory.</li><li><strong>How to interpret:</strong> A target outside the kustomization directory causes the error.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Note both paths in the error: the file and the allowed root.</li>
+<li>Check whether the file is a link.</li>
+<li>Turn the shared file into a base or component.</li>
+<li>Rebuild without any extra flag.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>If <code>--load-restrictor LoadRestrictionsNone</code> makes it build, only the restriction blocks it. Use it as a test, not the fix.</p>
+<h3>6. Resolution</h3>
+<p>Add a kustomization to the shared directory, then list <code>../../shared</code> under <code>resources</code>:</p>
+<div class="code"><div class="code-head"><span>shared/kustomization.yaml</span></div><pre><code>apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - cm.yaml</code></pre></div>
+<p>For a shared patch, use a <a href="3-6-advanced-administration.html#s1">component</a>.</p>
+<div class="callout danger"><span class="c-title">Disabling the restriction is a security decision</span>
+<p><code>LoadRestrictionsNone</code> allows reading any file the process can read. In Argo CD, <code>kustomize.buildOptions</code> affects all Applications. Roll back by removing the option.</p>
+</div>
+<h3>7. Verification</h3>
+<p><code>kubectl kustomize overlays/production</code> succeeds with no flags.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Share directories, never single files.</li>
+<li>Reject <code>LoadRestrictionsNone</code> in pipeline reviews.</li>
+</ul>
+<div class="callout s4"><span class="c-title">Flag support</span>
+<p><code>kustomize build</code> and <code>kubectl kustomize</code> accept <code>--load-restrictor</code>. <code>kubectl apply -k</code> does not.</p>
+</div>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk</strong> to disable the restriction on a shared Argo CD. Restructuring is <strong>Low Risk</strong>.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Scenario 3.2.8</span>Remote Repository Access Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Git</span> <span class="badge optional">Networking</span></p>
+<h3>1. Symptoms</h3>
+<div class="code"><div class="code-head"><span>Example output</span></div><pre><code>Error: failed to run '/usr/bin/git fetch --depth=1 https://git.invalid/platform/gitops.git v1.0.0': fatal: unable to access 'https://git.invalid/platform/gitops.git/': Could not resolve host: git.invalid
+: exit status 128</code></pre></div>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Text at the end</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Could not resolve host</code></td>
+<td>DNS or missing proxy</td>
+</tr>
+<tr>
+<td><code>couldn't find remote ref v9.9.9</code></td>
+<td>Tag or branch deleted or misspelled</td>
+</tr>
+<tr>
+<td><code>couldn't find remote ref 3d1ec0f</code></td>
+<td>Short commit hash: use all 40 characters</td>
+</tr>
+<tr>
+<td><code>evalsymlink failure on '.../kustomize-&lt;number&gt;/bse'</code></td>
+<td>Wrong path inside the repository</td>
+</tr>
+<tr>
+<td><code>could not read Username</code></td>
+<td>HTTPS credentials missing</td>
+</tr>
+<tr>
+<td><code>Could not read from remote repository</code></td>
+<td>SSH key, host key, DNS or access</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>GIT_TERMINAL_PROMPT=0 git ls-remote https://git.example.com/platform/gitops.git "v1.0.0*"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git read access to the remote repository</li><li><strong>What it does:</strong> Lists matching remote refs without a prompt.</li><li><strong>Why run it:</strong> Tests DNS, TLS, login and ref together.</li><li><strong>When to use it:</strong> The error contains <code>git fetch</code>.</li><li><strong>Expected output:</strong> One line with a commit hash and the tag.</li><li><strong>How to interpret:</strong> An error means network or credentials. Empty output means a missing ref.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>grep -rnE --include='kustomization.yaml' 'https?://|git@|ssh://' .</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> read access to the Git checkout</li><li><strong>What it does:</strong> Lists all remote references.</li><li><strong>Why run it:</strong> Nested remotes are easy to miss.</li><li><strong>When to use it:</strong> The remote layer is unknown.</li><li><strong>Expected output:</strong> Every URL has <code>?ref=</code> with a tag or full commit.</li><li><strong>How to interpret:</strong> A URL without <code>ref</code> follows the default branch and can change.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Ignore a leading <code>Get &quot;https://...&quot;</code> failure: Git is tried next.</li>
+<li>Run <code>git ls-remote</code> in the failing environment.</li>
+<li>Check DNS, proxy variables and the CA bundle there.</li>
+<li>Check the path after <code>//</code>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>If <code>git ls-remote</code> also fails, the cause is outside Kustomize.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>Pinned remote base with a longer timeout</span></div><pre><code>apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - https://git.example.com/platform/gitops.git//base?ref=v1.0.0&amp;timeout=90s</code></pre></div>
+<ul>
+<li>The default Git timeout is 27 seconds. <code>submodules=false</code> skips submodules.</li>
+<li>During an outage, use a <a href="3-6-advanced-administration.html#s5">vendored copy</a> of the same commit. Undo with <code>git revert &lt;commit&gt;</code>.</li>
+</ul>
+<div class="callout warn"><span class="c-title">Never put a token in the URL</span>
+<p>It leaks into Git history and logs. Use a credential helper or SSH key.</p>
+</div>
+<h3>7. Verification</h3>
+<p>The build succeeds in CI and Argo CD, and the render matches the last good one.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Pin a tag or full commit and protect release tags.</li>
+<li>Argo CD uses the Application's own repository credentials for private remote bases.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Changing a ref can bring in unreviewed changes. Diff first.</p>
+  </section>
+
+  <section class="chapter" id="s9">
+    <h2><span class="ch-num">Scenario 3.2.9</span>Kustomize Version Compatibility</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Upgrade</span> <span class="badge optional">CI/CD</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>invalid Kustomization: json: unknown field &quot;sourceValue&quot;</code> for a documented field.</li>
+<li>The build passes, but the output changed after a tool upgrade.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Version</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>5.1.0</td>
+<td>Components run after generators, not before</td>
+</tr>
+<tr>
+<td>5.7.0</td>
+<td><code>sourceValue</code> in <code>replacements</code> added</td>
+</tr>
+<tr>
+<td>5.8.0</td>
+<td>Replacements inside JSON or YAML strings; namespace regression</td>
+</tr>
+<tr>
+<td>5.8.1</td>
+<td>Namespace regression fixed, Helm v4 supported</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout danger"><span class="c-title">Do not use 5.8.0</span>
+<p>Its release notes warn of a namespace propagation regression. Use 5.8.1 or later.</p>
+</div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation or Argo CD CLI environment</span></div><pre><code>kustomize version
+kubectl version --client
+argocd version</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD login for the server version</li><li><strong>What it does:</strong> Prints standalone, embedded and Argo CD Kustomize versions.</li><li><strong>Why run it:</strong> Three tools can use three versions.</li><li><strong>When to use it:</strong> One environment behaves differently.</li><li><strong>Expected output:</strong> The same version, or a tested combination.</li><li><strong>How to interpret:</strong> The lowest version limits the fields you can use. See the <a href="3-1-fundamentals.html#s6">kubectl table</a>.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>diff &lt;(/opt/kustomize/5.7.1/kustomize build overlays/production) &lt;(/opt/kustomize/5.8.1/kustomize build overlays/production)</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> both binaries installed locally</li><li><strong>What it does:</strong> Compares the output of two versions.</li><li><strong>Why run it:</strong> Finds changes before they reach the cluster.</li><li><strong>When to use it:</strong> Before every upgrade.</li><li><strong>Expected output:</strong> No output.</li><li><strong>How to interpret:</strong> Changed names, selectors or namespaces are critical. A build error in one version shows an unsupported field.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check whether the unknown field is a typo or too new.</li>
+<li>Rebuild the same commit with both versions.</li>
+<li>Read the release notes between them.</li>
+<li>Decide: upgrade the old tool, or avoid the field.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The version is the cause when only the binary changes and the result changes with it.</p>
+<h3>6. Resolution</h3>
+<ol>
+<li>Upgrade the outdated tool, starting with a test pipeline.</li>
+<li>If you cannot upgrade, use an older form, for example a patch instead of <code>sourceValue</code>.</li>
+<li>In Argo CD, pin a <a href="3-6-advanced-administration.html#s10">registered version</a> per Application:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Application source (fragment)</span></div><pre><code>spec:
+  source:
+    kustomize:
+      version: v5.8.1</code></pre></div>
+<p>Roll back by restoring the previous binary or image tag. Keep it available until all overlays are verified.</p>
+<h3>7. Verification</h3>
+<p>All environments give the same render, and Argo CD shows no unexpected diff.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Pin the version and verify its checksum in the CI image.</li>
+<li>Diff all overlays before each upgrade, including Argo CD upgrades.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> An upgrade can change many Applications at once.</p>
+  </section>
+
+  <section class="chapter" id="s10">
+    <h2><span class="ch-num">Scenario 3.2.10</span>Deprecated Configuration Fields</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Migration</span> <span class="badge optional">GitOps</span></p>
+<h3>1. Symptoms</h3>
+<div class="code"><div class="code-head"><span>Example output</span></div><pre><code># Warning: 'bases' is deprecated. Please use 'resources' instead. Run 'kustomize edit fix' to update your Kustomization automatically.</code></pre></div>
+<p>The build still works in 5.8.1. The warning goes to stderr.</p>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Deprecated</th>
+<th>Replacement</th>
+<th>Converted by <code>edit fix</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>bases</code></td>
+<td><code>resources</code></td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>patchesStrategicMerge</code>, <code>patchesJson6902</code></td>
+<td><code>patches</code></td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>commonLabels</code></td>
+<td><code>labels</code> with <code>includeSelectors: true</code></td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>imageTags</code></td>
+<td><code>images</code></td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>vars</code></td>
+<td><code>replacements</code></td>
+<td>Only with <code>--vars</code>, needs review</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>grep -rnE --include='kustomization.yaml' '^(bases|commonLabels|patchesStrategicMerge|patchesJson6902|imageTags|vars):' .</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> read access to the Git checkout</li><li><strong>What it does:</strong> Lists every deprecated field in the repository.</li><li><strong>Why run it:</strong> <code>edit fix</code> handles one directory per run.</li><li><strong>When to use it:</strong> Planning the migration.</li><li><strong>Expected output:</strong> No output after the migration.</li><li><strong>How to interpret:</strong> Each hit is a directory to migrate. Treat <code>vars</code> as a separate task.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build overlays/production &gt; /tmp/before.yaml</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> write access to a temporary directory</li><li><strong>What it does:</strong> Saves the render before the change.</li><li><strong>Why run it:</strong> The migration must not change the output.</li><li><strong>When to use it:</strong> Always before <code>edit fix</code>.</li><li><strong>Expected output:</strong> Exit code 0 and warnings on the terminal only.</li><li><strong>How to interpret:</strong> If this build fails, repair it first. Never migrate a broken overlay.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>From a clean Git tree, save every render.</li>
+<li>Migrate the base first, then the overlays.</li>
+<li>Compare after each directory.</li>
+<li>Handle <code>vars</code> last.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The warning names the field. If your overlay does not use it, search the bases, including remote ones.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>Before</span></div><pre><code>bases:
+  - ../../base
+commonLabels:
+  env: production</code></pre></div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>cd overlays/production
+kustomize edit fix
+git diff kustomization.yaml</code></pre></div>
+<div class="code"><div class="code-head"><span>After</span></div><pre><code>apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+labels:
+  - includeSelectors: true
+    pairs:
+      env: production</code></pre></div>
+<div class="callout danger"><span class="c-title">Keep includeSelectors true on live Deployments</span>
+<p>Removing it changes the immutable <code>spec.selector</code>, so the apply fails. Undo with <code>git restore kustomization.yaml</code>. See <a href="3-4-patches-transformations.html#s7">Labels Break Selectors</a>.</p>
+</div>
+<p><code>kustomize edit fix --vars</code> can rewrite resource files and still produce a broken build:</p>
+<div class="code"><div class="code-head"><span>Example output (shortened)</span></div><pre><code>Warning: 'Fixed' kustomization now produces the error when running `kustomize build`: unable to find field ...</code></pre></div>
+<p>Follow <a href="3-6-advanced-administration.html#s3">Migrating from vars</a> instead.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>diff /tmp/before.yaml &lt;(kustomize build .)</code></pre></div>
+<p>No output means that the migration is safe to merge.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Reject deprecated fields in CI with the search command above.</li>
+<li>Add new labels with <code>kustomize edit add label &lt;key&gt;:&lt;value&gt; --without-selector</code>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk</strong> if selectors change. <strong>Low Risk</strong> when the render diff is empty.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://kubectl.docs.kubernetes.io/references/kustomize/kustomization/" target="_blank" rel="noopener">Kustomize reference: kustomization file</a></li>
+<li><a href="https://github.com/kubernetes-sigs/kustomize/blob/master/examples/remoteBuild.md" target="_blank" rel="noopener">Kustomize remote targets</a></li>
+<li><a href="https://github.com/kubernetes-sigs/kustomize/releases" target="_blank" rel="noopener">Kustomize releases</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/" target="_blank" rel="noopener">Declarative Management with Kustomize</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/kustomize/" target="_blank" rel="noopener">Argo CD: Kustomize</a></li>
+<li><a href="https://github.com/yannh/kubeconform" target="_blank" rel="noopener">kubeconform</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

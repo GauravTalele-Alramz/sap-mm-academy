@@ -1,0 +1,1066 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Application Synchronization Issues · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="2-2-application-synchronization.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 2 · Argo CD · 2.2</div>
+    <h1>Application Synchronization Issues</h1>
+    <p>OutOfSync, SyncFailed, Unknown, Degraded, Progressing, prune, self-heal, waves, hooks, retry and rollback.</p>
+    <div class="hero-chips"><span>Argo CD</span><span>GitOps</span><span>Synchronization</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>Sync status compares Git with the cluster; health status describes the running resources. Commands assume Argo CD runs in namespace <code>argocd</code>: adjust <code>-n</code>, or add <code>-N &lt;namespace&gt;</code> to the CLI for apps in other namespaces.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>OutOfSync</code></td>
+<td><code>argocd app diff &lt;application-name&gt;</code></td>
+<td><a href="2-2-application-synchronization.html#s1">OutOfSync</a></td>
+</tr>
+<tr>
+<td>Last sync <code>Failed</code> or <code>Error</code></td>
+<td><code>argocd app get &lt;application-name&gt; --show-operation</code></td>
+<td><a href="2-2-application-synchronization.html#s2">SyncFailed</a></td>
+</tr>
+<tr>
+<td>Sync status <code>Unknown</code></td>
+<td><code>argocd app get &lt;application-name&gt;</code></td>
+<td><a href="2-2-application-synchronization.html#s3">Unknown</a></td>
+</tr>
+<tr>
+<td><code>Degraded</code></td>
+<td><code>argocd app resources &lt;application-name&gt; --output tree=detailed</code></td>
+<td><a href="2-2-application-synchronization.html#s4">Degraded</a></td>
+</tr>
+<tr>
+<td><code>Progressing</code> for too long</td>
+<td>Same as above</td>
+<td><a href="2-2-application-synchronization.html#s5">Progressing</a></td>
+</tr>
+<tr>
+<td>New commit is not deployed</td>
+<td><code>argocd proj windows list &lt;project-name&gt;</code></td>
+<td><a href="2-2-application-synchronization.html#s6">Auto-sync</a></td>
+</tr>
+<tr>
+<td>Old resources remain</td>
+<td><code>argocd app get &lt;application-name&gt;</code></td>
+<td><a href="2-2-application-synchronization.html#s8">Prune</a></td>
+</tr>
+<tr>
+<td>Live values keep flipping</td>
+<td><code>argocd app diff &lt;application-name&gt;</code></td>
+<td><a href="2-2-application-synchronization.html#s9">Self-heal</a></td>
+</tr>
+<tr>
+<td>Application will not delete</td>
+<td><code>kubectl -n argocd get application &lt;application-name&gt; -o yaml</code></td>
+<td><a href="2-2-application-synchronization.html#s10">Deletion</a></td>
+</tr>
+<tr>
+<td>Sync waits on a hook or wave</td>
+<td><code>argocd app get &lt;application-name&gt; --show-operation</code></td>
+<td><a href="2-2-application-synchronization.html#s11">Hooks</a></td>
+</tr>
+<tr>
+<td>Bad release is live</td>
+<td><code>argocd app history &lt;application-name&gt;</code></td>
+<td><a href="2-2-application-synchronization.html#s12">Rollback</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Scenario 2.2.1</span>Application OutOfSync</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Diff</span> <span class="badge optional">Drift</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Status is <code>OutOfSync</code>, sometimes immediately after a successful sync.</li>
+<li>The same field returns in every diff.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>New commit or manual change</td>
+<td>Diff matches a known edit</td>
+</tr>
+<tr>
+<td>Webhook or controller changes fields</td>
+<td>Same diff after each sync</td>
+</tr>
+<tr>
+<td>Unknown field in the manifest</td>
+<td>API server drops it, diff stays</td>
+</tr>
+<tr>
+<td>Resource removed from Git</td>
+<td>Resource requires pruning</td>
+</tr>
+<tr>
+<td>Random template output</td>
+<td>Diff changes on every refresh</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd app diff &lt;application-name&gt; --refresh</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD <code>applications, get</code></li><li><strong>What it does:</strong> Compares desired manifests with live objects.</li><li><strong>Why run it:</strong> Names the exact field that differs.</li><li><strong>When to use it:</strong> First command for any <code>OutOfSync</code> application.</li><li><strong>Expected output:</strong> Exit code 0 and no output when in sync.</li><li><strong>How to interpret:</strong> Exit 1 means a diff, 2 means an error. Secrets are never shown in this diff.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;namespace&gt; get deployment &lt;deployment-name&gt; --show-managed-fields -o yaml</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on the resource</li><li><strong>What it does:</strong> Shows which manager owns each field.</li><li><strong>Why run it:</strong> Identifies who changes the field.</li><li><strong>When to use it:</strong> The diff returns after a sync.</li><li><strong>Expected output:</strong> <code>managedFields</code> entries with <code>manager</code> and <code>operation</code>.</li><li><strong>How to interpret:</strong> A manager other than Argo CD owning the field is the second writer.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Run the diff and compare it with the latest commit.</li>
+<li>If the change is not in Git, find the field manager.</li>
+<li>Decide the owner: Git or the controller.</li>
+<li>Fix the manifest first; ignore a field only as second choice.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>A diff that clears after one sync was normal drift. A diff that returns has a second writer or an invalid field.</p>
+<h3>6. Resolution</h3>
+<p>Correct Git, or ignore one narrow field:</p>
+<div class="code"><div class="code-head"><span>Application: ignore an injected field</span></div><pre><code>spec:
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      name: checkout-api
+      jqPathExpressions:
+        - .spec.template.spec.initContainers[] | select(.name == "injected-init-container")</code></pre></div>
+<p>For defaulted fields, preview with <code>argocd app diff --server-side-diff</code>, then annotate the Application: <code>argocd.argoproj.io/compare-options: ServerSideDiff=true</code>.</p>
+<div class="callout s4"><span class="c-title">Argo CD 3.6</span>
+<p><code>ServerSideApply=true</code> now turns on server-side diff automatically. <code>ServerSideDiff=false</code> in the same annotation returns to the legacy diff.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app wait &lt;application-name&gt; --sync --timeout 120</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Omit fields another controller owns; avoid random template functions.</li>
+<li>Keep ignore rules narrow: name, kind and exact path.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Syncing reverts manual hotfixes, and broad ignore rules hide real drift.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Scenario 2.2.2</span>Application SyncFailed</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Sync</span> <span class="badge optional">Validation</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Last operation phase is <code>Failed</code> or <code>Error</code>; one or more resources show <code>SyncFailed</code>.</li>
+<li>Message: <code>one or more objects failed to apply</code> or <code>one or more synchronization tasks are not valid</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Message contains</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>field is immutable</code></td>
+<td>Selector, Job template or similar changed</td>
+</tr>
+<tr>
+<td><code>the server could not find the requested resource</code></td>
+<td>CRD or API version missing</td>
+</tr>
+<tr>
+<td><code>admission webhook</code> ... <code>denied the request</code></td>
+<td>Policy rejected the object</td>
+</tr>
+<tr>
+<td><code>metadata.annotations: Too long</code></td>
+<td>Client-side apply exceeds 262144 bytes</td>
+</tr>
+<tr>
+<td><code>is forbidden</code></td>
+<td>Argo CD service account lacks RBAC, or quota</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get application &lt;application-name&gt; -o jsonpath='{.status.operationState.phase}{"\t"}{.status.operationState.message}{"\n"}{range .status.operationState.syncResult.resources[*]}{.status}{"\t"}{.kind}/{.name}{"\t"}{.message}{"\n"}{end}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>applications.argoproj.io</code> in <code>argocd</code></li><li><strong>What it does:</strong> Prints the operation message and each resource result.</li><li><strong>Why run it:</strong> Gives the API server error per resource.</li><li><strong>When to use it:</strong> Right after any failed sync.</li><li><strong>Expected output:</strong> <code>Succeeded</code>, with <code>Synced</code> or <code>Pruned</code> resources.</li><li><strong>How to interpret:</strong> Fix the first <code>SyncFailed</code> line. Later waves never ran.</li></ul>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd app manifests &lt;application-name&gt; --source git</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD <code>applications, get</code></li><li><strong>What it does:</strong> Prints the manifests Argo CD renders.</li><li><strong>Why run it:</strong> Confirms what is really applied.</li><li><strong>When to use it:</strong> The error does not match Git.</li><li><strong>Expected output:</strong> Complete YAML for every resource.</li><li><strong>How to interpret:</strong> Wrong content means a <a href="2-4-kustomize-integration.html#s8">rendering problem</a>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Match the first failed resource with the table above.</li>
+<li>Missing kind: run <code>kubectl api-resources --api-group=&lt;group&gt;</code>.</li>
+<li>Webhook: go to <a href="1-6-security-access.html#s11">Admission Webhook Failures</a>.</li>
+<li>Fix Git, check the diff, then sync.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The API server message is the cause. The sync dry run is client-side, so webhook and immutability errors can appear only at apply time.</p>
+<h3>6. Resolution</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Missing CRD</td>
+<td>Sync the CRD first, or in a lower wave</td>
+</tr>
+<tr>
+<td>CRD created later by a controller</td>
+<td>Resource annotation <code>SkipDryRunOnMissingResource=true</code></td>
+</tr>
+<tr>
+<td>Object too large</td>
+<td><code>ServerSideApply=true</code></td>
+</tr>
+<tr>
+<td>Immutable field</td>
+<td>Revert the field, or recreate the object</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout danger"><span class="c-title">Recreate means downtime</span>
+<p><code>--replace --force</code> deletes and recreates the object, so its pods stop. Save the live object first; never use it on PVCs or namespaces.</p>
+</div>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl -n payments get deployment checkout-api -o yaml &gt; checkout-api-backup.yaml
+argocd app sync checkout-api-prod --resource apps:Deployment:checkout-api --replace --force</code></pre></div>
+<p>Rollback: revert Git, delete the new object if the field is immutable, then sync again.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app wait &lt;application-name&gt; --operation --sync --health --timeout 300</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Run <code>kubectl diff --server-side</code> in CI.</li>
+<li>Never change selectors in place; create a new Deployment.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk</strong> for force and replace. Fixing Git and syncing is Medium Risk.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Scenario 2.2.3</span>Application Status Unknown</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 5 to 20 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">ComparisonError</span> <span class="badge optional">Repository</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Sync status is <code>Unknown</code>, usually with a <code>ComparisonError</code> condition.</li>
+<li>Workloads keep running, but auto-sync and self-heal stop.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Condition text points to</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Failed to load target state</code></td>
+<td>Git, credentials, revision or rendering</td>
+</tr>
+<tr>
+<td><code>Failed to load live state</code></td>
+<td>Target cluster unreachable or RBAC</td>
+</tr>
+<tr>
+<td><code>InvalidSpecError</code></td>
+<td>Bad project, destination or source</td>
+</tr>
+<tr>
+<td>Many apps at once</td>
+<td>Repo server, Redis or a shared cluster</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get application &lt;application-name&gt; -o jsonpath='{range .status.conditions[*]}{.lastTransitionTime}{"\t"}{.type}{"\t"}{.message}{"\n"}{end}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>applications.argoproj.io</code> in <code>argocd</code></li><li><strong>What it does:</strong> Prints every application condition.</li><li><strong>Why run it:</strong> Separates a Git fault from a cluster fault.</li><li><strong>When to use it:</strong> Sync status is <code>Unknown</code>.</li><li><strong>Expected output:</strong> No output on a healthy application.</li><li><strong>How to interpret:</strong> Target state means the repo server path. Live state means the destination cluster path.</li></ul>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd app list -o wide | grep Unknown
+argocd repo list
+argocd cluster list</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD <code>get</code> on applications, repositories and clusters</li><li><strong>What it does:</strong> Lists affected apps, repositories and clusters.</li><li><strong>Why run it:</strong> Shows the shared dependency.</li><li><strong>When to use it:</strong> Directly after reading the conditions.</li><li><strong>Expected output:</strong> Repositories and clusters report <code>Successful</code>.</li><li><strong>How to interpret:</strong> A <code>Failed</code> repository or cluster that all affected apps share is the cause.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the condition message.</li>
+<li>Count affected apps and find what they share.</li>
+<li>Git fault: go to <a href="2-3-git-repository-connectivity.html#s3">Repository Connection Failures</a>.</li>
+<li>Rendering fault: go to <a href="2-4-kustomize-integration.html#s8">Manifest Generation Failures</a>.</li>
+<li>Cluster fault: go to <a href="2-7-cluster-registration-deployment.html#s3">Cluster Connectivity</a>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The condition names the failed side: target (Git) or live (cluster).</p>
+<h3>6. Resolution</h3>
+<p>Fix the dependency, then clear cached errors:</p>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge config">Diagnostic</span></span></div><pre><code>argocd app get &lt;application-name&gt; --hard-refresh</code></pre></div>
+<div class="callout warn"><span class="c-title">Avoid mass hard refresh</span>
+<p>Each hard refresh discards cached manifests and renders again. Refresh one app, then small groups.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl -n argocd get application &lt;application-name&gt; -o jsonpath='{.status.sync.status}{"\n"}'</code></pre></div>
+<p>Expect <code>Synced</code> or <code>OutOfSync</code>, and no <code>ComparisonError</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert on <code>argocd_app_info{sync_status=&quot;Unknown&quot;}</code> for 10 minutes.</li>
+<li>Track expiry dates of Git and cluster credentials.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Low Risk.</strong> Auto-sync may deploy waiting commits once comparison recovers.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Scenario 2.2.4</span>Application Degraded</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Health</span> <span class="badge optional">Workloads</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Health is <code>Degraded</code>, while sync status can still be <code>Synced</code>.</li>
+<li><code>argocd app wait --health</code> times out.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Resource</th>
+<th>Reported Degraded when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Deployment</td>
+<td><code>ProgressDeadlineExceeded</code></td>
+</tr>
+<tr>
+<td>Pod</td>
+<td><code>CrashLoopBackOff</code>, <code>ImagePullBackOff</code> and similar</td>
+</tr>
+<tr>
+<td>Job</td>
+<td>Failed</td>
+</tr>
+<tr>
+<td>CronJob</td>
+<td>Last job failed (Argo CD 3.2 and later)</td>
+</tr>
+<tr>
+<td>HPA</td>
+<td>Metric failure persists, or target cannot be scaled</td>
+</tr>
+<tr>
+<td>Custom resource</td>
+<td>Lua health check returns <code>Degraded</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd app resources &lt;application-name&gt; --output tree=detailed</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD <code>applications, get</code></li><li><strong>What it does:</strong> Shows the resource tree with health and reason.</li><li><strong>Why run it:</strong> Finds the unhealthy leaf quickly.</li><li><strong>When to use it:</strong> The application is <code>Degraded</code> or <code>Progressing</code>.</li><li><strong>Expected output:</strong> <code>Healthy</code> on every resource with a health check.</li><li><strong>How to interpret:</strong> Follow the tree down. The lowest unhealthy child is where to investigate.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;namespace&gt; describe pod &lt;pod-name&gt;
+kubectl -n &lt;namespace&gt; logs &lt;pod-name&gt; --previous --tail=50</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on pods, pods/log and events in the namespace</li><li><strong>What it does:</strong> Shows pod state, events and last crash log.</li><li><strong>Why run it:</strong> Argo CD only reports what Kubernetes knows.</li><li><strong>When to use it:</strong> The unhealthy leaf is a pod.</li><li><strong>Expected output:</strong> Containers ready, no warning events.</li><li><strong>How to interpret:</strong> Use the reason to choose the matching pod chapter below.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Find the lowest unhealthy resource.</li>
+<li>Check whether it started with the last sync: <code>argocd app history &lt;application-name&gt;</code>.</li>
+<li>Pod fault: <a href="1-3-pod-workload-troubleshooting.html#s1">CrashLoopBackOff</a>, <a href="1-3-pod-workload-troubleshooting.html#s2">ImagePullBackOff</a> or <a href="1-3-pod-workload-troubleshooting.html#s10">Rollout Stuck</a>.</li>
+<li>Healthy workload but wrong status: <a href="2-8-production-administration.html#s5">Incorrect Health Status</a>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>If health broke just after a sync, suspect the release. If nothing was synced, suspect a dependency, node or expired credential.</p>
+<h3>6. Resolution</h3>
+<p>Fix in Git and sync, or <a href="2-2-application-synchronization.html#s12">roll back</a> if users are affected. For a known-irrelevant resource, exclude it from app health:</p>
+<div class="code"><div class="code-head"><span>Resource annotation</span></div><pre><code>metadata:
+  annotations:
+    argocd.argoproj.io/ignore-healthcheck: "true"</code></pre></div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app wait &lt;application-name&gt; --health --timeout 300</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Set realistic <code>progressDeadlineSeconds</code> and readiness probes.</li>
+<li>Alert on <code>Degraded</code>, not only on <code>OutOfSync</code>.</li>
+<li>Add custom health checks for important CRDs.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Another sync of the same revision does not repair a bad release.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 2.2.5</span>Application Progressing Indefinitely</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Health</span> <span class="badge optional">Rollout</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Health stays <code>Progressing</code> long after the sync.</li>
+<li>Later sync waves or PostSync hooks never start.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Resource</th>
+<th>Waiting for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Deployment</td>
+<td>Updated and available replicas</td>
+</tr>
+<tr>
+<td>StatefulSet, DaemonSet</td>
+<td>Updated replicas; <code>OnDelete</code> strategy never completes alone</td>
+</tr>
+<tr>
+<td>Service <code>LoadBalancer</code></td>
+<td>IP or hostname in status</td>
+</tr>
+<tr>
+<td>Ingress</td>
+<td><code>status.loadBalancer.ingress</code></td>
+</tr>
+<tr>
+<td>PVC</td>
+<td><code>Bound</code>; <code>WaitForFirstConsumer</code> needs a pod</td>
+</tr>
+<tr>
+<td>Pod with <code>Never</code> or <code>OnFailure</code></td>
+<td>Completion</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<p>Find the waiting resource with the tree from <a href="2-2-application-synchronization.html#s4">Application Degraded</a>, then:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;namespace&gt; rollout status deployment/&lt;deployment-name&gt; --timeout=30s</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> and <code>watch</code> on <code>deployments</code></li><li><strong>What it does:</strong> Reports what the rollout is waiting for.</li><li><strong>Why run it:</strong> Separates a slow rollout from a stuck one.</li><li><strong>When to use it:</strong> The waiting resource is a Deployment.</li><li><strong>Expected output:</strong> <code>successfully rolled out</code>.</li><li><strong>How to interpret:</strong> A count that does not change means pods are not becoming ready: inspect the new pods.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;namespace&gt; get service,ingress,pvc</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on services, ingresses and PVCs</li><li><strong>What it does:</strong> Shows addresses and binding state.</li><li><strong>Why run it:</strong> These three often block health silently.</li><li><strong>When to use it:</strong> All pods are ready.</li><li><strong>Expected output:</strong> External address present, PVCs <code>Bound</code>.</li><li><strong>How to interpret:</strong> <code>&lt;pending&gt;</code> or an empty address points to the load balancer or ingress controller.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Find the resource that is <code>Progressing</code>.</li>
+<li>Compare it with the table above.</li>
+<li>No address: <a href="1-4-networking.html#s7">LoadBalancer Stuck</a>.</li>
+<li>PVC pending: <a href="1-5-storage.html#s1">PVC Stuck in Pending</a>.</li>
+<li>Pods not ready: <a href="1-3-pod-workload-troubleshooting.html#s10">Rollout Stuck</a>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Either the workload does not converge, or its controller never writes the status Argo CD reads.</p>
+<h3>6. Resolution</h3>
+<ul>
+<li>Fix the blocked workload, or make the ingress controller publish its address.</li>
+<li>For Traefik, enable <code>publishedService</code>.</li>
+<li>For operator-created, long-running pods with <code>restartPolicy: Never</code>, set the annotation <code>argocd.argoproj.io/ignore-restart-policy: &quot;true&quot;</code>.</li>
+<li>Use a <a href="2-8-production-administration.html#s5">custom health check</a> only when the controller cannot be fixed.</li>
+</ul>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app wait &lt;application-name&gt; --health --timeout 300</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Do not put a <code>WaitForFirstConsumer</code> PVC in an earlier wave than its pod.</li>
+<li>Alert when <code>Progressing</code> lasts over 15 minutes.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A health override that always returns <code>Healthy</code> hides real outages.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 2.2.6</span>Automatic Synchronization Not Triggering</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 5 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Auto-Sync</span> <span class="badge optional">Sync Windows</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>A new commit is in Git, but no sync starts.</li>
+<li>The app stays <code>OutOfSync</code> with automation configured.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>automated</code> missing or <code>enabled: false</code></td>
+<td>Application spec</td>
+</tr>
+<tr>
+<td>Sync window blocks it</td>
+<td><code>SyncWindow</code> shows denied</td>
+</tr>
+<tr>
+<td>Same revision already failed</td>
+<td><code>SyncError</code>: <code>Failed last sync attempt to</code></td>
+</tr>
+<tr>
+<td>Only pruning remains, <code>prune</code> is off</td>
+<td>Controller log says so</td>
+</tr>
+<tr>
+<td>Status is <code>Unknown</code></td>
+<td>Auto-sync acts only on <code>OutOfSync</code></td>
+</tr>
+<tr>
+<td>Everything would be pruned</td>
+<td><code>auto-sync will wipe out all resources</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get application &lt;application-name&gt; -o jsonpath='{.spec.syncPolicy}{"\n"}{.operation}{"\n"}'
+kubectl -n argocd logs -l app.kubernetes.io/name=argocd-application-controller --tail=5000 --prefix | grep "Skipping auto-sync" | grep &lt;application-name&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on applications and pods/log in <code>argocd</code></li><li><strong>What it does:</strong> Prints the policy, pending operation and skip reasons.</li><li><strong>Why run it:</strong> The controller logs why it skipped.</li><li><strong>When to use it:</strong> Auto-sync is configured but idle.</li><li><strong>Expected output:</strong> <code>automated</code> present; no recent skip lines.</li><li><strong>How to interpret:</strong> The text after <code>Skipping auto-sync</code> is the root cause.</li></ul>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd proj windows list &lt;project-name&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD <code>projects, get</code></li><li><strong>What it does:</strong> Lists sync windows and their current state.</li><li><strong>Why run it:</strong> Active deny windows override allow windows.</li><li><strong>When to use it:</strong> <code>argocd app get</code> shows a denied window.</li><li><strong>Expected output:</strong> No active deny window for this app.</li><li><strong>How to interpret:</strong> If any allow window matches the app, syncs run only while one is active.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Run <code>argocd app get &lt;application-name&gt; --refresh</code>; polling takes up to 3 minutes.</li>
+<li>Wrong revision shown: see <a href="2-3-git-repository-connectivity.html#s8">Webhooks</a>.</li>
+<li>Read the policy, windows and controller skip reason.</li>
+<li>Check whether an ApplicationSet or parent app overwrites the policy.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>After its retries fail, auto-sync waits for a new commit or a manual sync.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>argocd app diff &lt;application-name&gt;
+argocd app sync &lt;application-name&gt;</code></pre></div>
+<p>To enable automation, change it in Git:</p>
+<div class="code"><div class="code-head"><span>Application</span></div><pre><code>spec:
+  syncPolicy:
+    automated:
+      enabled: true
+      prune: false
+      selfHeal: true</code></pre></div>
+<div class="callout danger"><span class="c-title">Do not bypass the wipe-out guard</span>
+<p><code>allowEmpty: true</code> with <code>prune: true</code> lets an empty render delete every resource. Find out why the render is empty first.</p>
+</div>
+<h3>7. Verification</h3>
+<p>The newest entry in <code>argocd app history &lt;application-name&gt;</code> shows your revision.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Configure Git webhooks; keep polling as a fallback.</li>
+<li>Set <code>retry.refresh: true</code> so retries use the newest commit.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Enabling automation deploys all waiting changes: review the diff first.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Procedure 2.2.7</span>Manual Synchronization and Sync Options</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 15 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Sync Options</span> <span class="badge optional">Change</span></p>
+<h3>Purpose</h3>
+<p>Sync by hand with the smallest scope and the right options.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>Confirm the diff, the target cluster and open sync windows.</li>
+<li>With auto-sync on, <code>--revision</code> accepts only the configured target revision.</li>
+<li>A selective sync runs no hooks and is not recorded in history.</li>
+</ul>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Preview.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app diff &lt;application-name&gt; --refresh
+argocd app sync &lt;application-name&gt; --dry-run</code></pre></div>
+<ol start="2">
+<li>Sync everything, or one resource.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>argocd app sync &lt;application-name&gt; --timeout 300
+argocd app sync checkout-api-prod --resource apps:Deployment:checkout-api</code></pre></div>
+<ol start="3">
+<li>Add an option only when needed.</li>
+</ol>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Effect</th>
+<th>Risk</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ApplyOutOfSyncOnly=true</code></td>
+<td>Applies only changed resources; hooks still run</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>CreateNamespace=true</code></td>
+<td>Creates the destination namespace</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>ServerSideApply=true</code></td>
+<td>Server-side apply with forced conflicts</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>Validate=false</code></td>
+<td>Skips schema validation</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>RespectIgnoreDifferences=true</code></td>
+<td>Keeps ignored live fields during sync</td>
+<td>Medium</td>
+</tr>
+<tr>
+<td><code>FailOnSharedResource=true</code></td>
+<td>Fails if another app owns a resource</td>
+<td>Low</td>
+</tr>
+<tr>
+<td><code>--prune</code></td>
+<td>Deletes resources missing from Git</td>
+<td>High</td>
+</tr>
+<tr>
+<td><code>Replace=true</code></td>
+<td><code>kubectl replace</code> or <code>create</code></td>
+<td>High</td>
+</tr>
+<tr>
+<td><code>Force=true,Replace=true</code></td>
+<td>Delete and recreate</td>
+<td>High</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout danger"><span class="c-title">Replace, force and prune</span>
+<p>Replace can recreate objects, force deletes them first, and prune removes them: expect outage or data loss. Save live manifests and take volume snapshots before use. <code>Replace=true</code> overrides <code>ServerSideApply=true</code>.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl -n &lt;namespace&gt; get &lt;resource-type&gt; &lt;resource-name&gt; -o yaml &gt; backup.yaml</code></pre></div>
+<p>Prefer the per-resource annotation over an application-wide option:</p>
+<div class="code"><div class="code-head"><span>Resource annotation</span></div><pre><code>metadata:
+  annotations:
+    argocd.argoproj.io/sync-options: ServerSideApply=true</code></pre></div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app wait &lt;application-name&gt; --sync --health --timeout 300</code></pre></div>
+<h3>Rollback</h3>
+<p>Revert the commit, or use <a href="2-2-application-synchronization.html#s12">Rollback</a>. Recreate deleted objects from Git or your backup; volume data needs a snapshot.</p>
+<h3>Production Risk</h3>
+<p><strong>High Risk</strong> with prune, replace or force. <strong>Medium Risk</strong> otherwise. The dry run does not test admission webhooks.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Scenario 2.2.8</span>Prune Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Prune</span> <span class="badge optional">Data Protection</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>A resource deleted from Git still exists, and the app stays <code>OutOfSync</code>.</li>
+<li>Sync message: <code>ignored (requires pruning)</code>, <code>ignored (no prune)</code> or <code>waiting for pruning confirmation of</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Evidence</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ignored (requires pruning)</code></td>
+<td>Sync ran without prune</td>
+</tr>
+<tr>
+<td><code>ignored (no prune)</code></td>
+<td><code>Prune=false</code> on resource or app</td>
+</tr>
+<tr>
+<td><code>waiting for pruning confirmation of</code></td>
+<td><code>Prune=confirm</code></td>
+</tr>
+<tr>
+<td>Prune never starts</td>
+<td><code>PruneLast=true</code>, earlier wave unhealthy</td>
+</tr>
+<tr>
+<td>Object in <code>Terminating</code></td>
+<td>Finalizer blocks deletion</td>
+</tr>
+<tr>
+<td>Whole app skipped</td>
+<td>Allow-empty guard, see <a href="2-2-application-synchronization.html#s6">Auto-sync</a></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get application &lt;application-name&gt; -o jsonpath='{range .status.resources[?(@.requiresPruning==true)]}{.kind}{"\t"}{.namespace}/{.name}{"\n"}{end}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>applications.argoproj.io</code> in <code>argocd</code></li><li><strong>What it does:</strong> Lists every resource that prune would delete.</li><li><strong>Why run it:</strong> This is the deletion list to review.</li><li><strong>When to use it:</strong> Always, before any prune.</li><li><strong>Expected output:</strong> Only resources you removed from Git.</li><li><strong>How to interpret:</strong> An unexpected entry means a wrong path, overlay or render. Stop and fix Git.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;namespace&gt; get &lt;resource-type&gt; &lt;resource-name&gt; -o jsonpath='{.metadata.annotations}{"\n"}{.metadata.deletionTimestamp}{"\n"}{.metadata.finalizers}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on the resource</li><li><strong>What it does:</strong> Shows sync options, deletion time and finalizers.</li><li><strong>Why run it:</strong> Explains why one object survives.</li><li><strong>When to use it:</strong> Prune ran but the object remains.</li><li><strong>Expected output:</strong> <code>NotFound</code> after a successful prune.</li><li><strong>How to interpret:</strong> A deletion timestamp with finalizers means its controller has not finished cleanup.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Review the prune list with the service owner.</li>
+<li>Read the sync message.</li>
+<li>Check <code>Prune</code> options: the resource overrides the app.</li>
+<li>If <code>Terminating</code>, repair the controller that owns the finalizer.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The skip message separates policy (often intentional protection) from failure (blocked).</p>
+<h3>6. Resolution</h3>
+<div class="callout danger"><span class="c-title">Prune deletes live resources</span>
+<p>Pruning a PVC can delete its data, and pruning a Namespace deletes everything in it. Snapshot volumes and export manifests first.</p>
+</div>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge mandatory">Destructive</span></span></div><pre><code>argocd app manifests &lt;application-name&gt; --source live &gt; live-backup.yaml
+argocd app sync &lt;application-name&gt; --prune</code></pre></div>
+<p>For <code>Prune=confirm</code>, approve with <code>argocd app confirm-deletion &lt;application-name&gt;</code>.</p>
+<p>Rollback: restore Git and sync; restore data from the snapshot. Do not rely on the export for Secret values.</p>
+<h3>7. Verification</h3>
+<p>Run the first diagnostic command again: expect no output and status <code>Synced</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Set <code>Prune=confirm</code> on Namespaces and CRDs.</li>
+<li>Set <code>Prune=false,Delete=false</code> on PVCs.</li>
+<li>Use <code>PruneLast=true</code> to delete only after new resources are healthy.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Prune is irreversible for data. See <a href="5-incident-playbooks.html#s7">Pruned Resources Playbook</a>.</p>
+  </section>
+
+  <section class="chapter" id="s9">
+    <h2><span class="ch-num">Scenario 2.2.9</span>Self-Heal Fighting Other Controllers</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Self-Heal</span> <span class="badge optional">HPA</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Replicas or other fields flip between two values.</li>
+<li>Syncs repeat with no new commit; pods scale down under load.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li><code>spec.replicas</code> is in Git while an HPA controls it.</li>
+<li>An operator, webhook or VPA rewrites a managed field.</li>
+<li><code>ignoreDifferences</code> is set without <code>RespectIgnoreDifferences=true</code>.</li>
+<li>Two applications manage the same object: <a href="2-7-cluster-registration-deployment.html#s6">Ownership Conflicts</a>.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;namespace&gt; get hpa
+kubectl -n &lt;namespace&gt; get deployment &lt;deployment-name&gt; --show-managed-fields -o jsonpath='{range .metadata.managedFields[*]}{.manager}{"\t"}{.operation}{"\t"}{.subresource}{"\t"}{.time}{"\n"}{end}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on deployments and HPAs</li><li><strong>What it does:</strong> Lists HPAs and every field manager with timestamps.</li><li><strong>Why run it:</strong> Shows the two writers.</li><li><strong>When to use it:</strong> A value changes without a commit.</li><li><strong>Expected output:</strong> One writer per field.</li><li><strong>How to interpret:</strong> Two managers with alternating recent times are fighting. Subresource <code>scale</code> indicates a scaler.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd logs -l app.kubernetes.io/name=argocd-application-controller --since=30m --tail=-1 --prefix | grep "Initiated automated sync" | grep &lt;application-name&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods/log</code> in <code>argocd</code></li><li><strong>What it does:</strong> Lists recent automated syncs.</li><li><strong>Why run it:</strong> Repeated syncs of one revision prove self-heal.</li><li><strong>When to use it:</strong> You suspect a loop.</li><li><strong>Expected output:</strong> One line per new commit.</li><li><strong>How to interpret:</strong> The same revision many times confirms the fight. Growing gaps are the self-heal backoff.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Capture the diff and identify the second writer.</li>
+<li>Decide one owner per field.</li>
+<li>Under active impact, <a href="2-9-incident-techniques-command-reference.html#s2">freeze reconciliation</a>, then fix Git.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p><code>ignoreDifferences</code> affects only the comparison. Any sync, for any reason, still applies the Git value unless <code>RespectIgnoreDifferences=true</code> is set.</p>
+<h3>6. Resolution</h3>
+<p>Best fix: remove <code>spec.replicas</code> from Git. If the field must stay in Git:</p>
+<div class="code"><div class="code-head"><span>Application</span></div><pre><code>spec:
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      name: checkout-api
+      jsonPointers:
+        - /spec/replicas
+  syncPolicy:
+    syncOptions:
+      - RespectIgnoreDifferences=true</code></pre></div>
+<p>On first creation no live object exists, so the Git value is still applied.</p>
+<div class="callout danger"><span class="c-title">Removing replicas can scale to 1</span>
+<p>With client-side apply, removing <code>spec.replicas</code> can reset it to the default 1. Apply the ignore rule above first, then remove the field at low traffic. Rollback: restore the field, or run <code>kubectl scale</code>.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl -n &lt;namespace&gt; get deployment &lt;deployment-name&gt; --watch</code></pre></div>
+<p>Replicas follow the HPA only, and no new automated syncs appear for 15 minutes.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Reject manifests with both an HPA and <code>replicas</code> in CI.</li>
+<li>Alert on many syncs without a new revision.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> The fight can cut capacity during peak load.</p>
+  </section>
+
+  <section class="chapter" id="s10">
+    <h2><span class="ch-num">Scenario 2.2.10</span>Application Deletion Stuck and Orphaned Resources</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Finalizers</span> <span class="badge optional">Deletion</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>The Application has a <code>deletionTimestamp</code> but does not disappear.</li>
+<li><code>DeletionError</code> condition, or resources remain after the app is gone.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Child resource has a blocked finalizer</td>
+<td>App waits</td>
+</tr>
+<tr>
+<td>Destination cluster unreachable</td>
+<td>App waits</td>
+</tr>
+<tr>
+<td>PreDelete or PostDelete hook fails</td>
+<td>App waits, <code>DeletionError</code></td>
+</tr>
+<tr>
+<td><code>Delete=confirm</code> set</td>
+<td>App waits for approval</td>
+</tr>
+<tr>
+<td>Finalizer missing, or non-cascade delete</td>
+<td>Resources are left behind</td>
+</tr>
+<tr>
+<td>Destination cluster no longer registered</td>
+<td>App goes, resources stay</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get application &lt;application-name&gt; -o jsonpath='{.metadata.deletionTimestamp}{"\n"}{.metadata.finalizers}{"\n"}{.status.conditions}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>applications.argoproj.io</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows deletion time, finalizers and conditions.</li><li><strong>Why run it:</strong> Tells you which step is blocked.</li><li><strong>When to use it:</strong> Deletion takes longer than expected.</li><li><strong>Expected output:</strong> <code>NotFound</code> when deletion is complete.</li><li><strong>How to interpret:</strong> <code>resources-finalizer.argocd.argoproj.io</code> present means the controller is still deleting resources.</li></ul>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd app resources &lt;application-name&gt;
+argocd app resources &lt;other-application-name&gt; --orphaned</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD <code>applications, get</code></li><li><strong>What it does:</strong> Lists remaining resources, then untracked ones.</li><li><strong>Why run it:</strong> Finds the blocker or the leftovers.</li><li><strong>When to use it:</strong> During, then after, a deletion.</li><li><strong>Expected output:</strong> Empty lists.</li><li><strong>How to interpret:</strong> <code>--orphaned</code> needs an existing app in that namespace and <code>orphanedResources</code> enabled in its project.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Confirm the destination cluster is registered and reachable.</li>
+<li>Fix the controller of children stuck in <code>Terminating</code>.</li>
+<li>Check delete hooks and pending confirmation.</li>
+<li>Remove the Application finalizer only as a last resort.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>One child, hook or cluster connection usually blocks the application.</p>
+<h3>6. Resolution</h3>
+<div class="callout danger"><span class="c-title">Cascade is the default</span>
+<p><code>argocd app delete</code> deletes all managed resources unless you add <code>--cascade=false</code>. Back up the Application, manifests and volumes first.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n argocd get application &lt;application-name&gt; -o yaml &gt; app-backup.yaml
+argocd app delete &lt;application-name&gt; --cascade=false        # keep the workloads</code></pre></div>
+<p>For <code>Delete=confirm</code>, approve with <code>argocd app confirm-deletion &lt;application-name&gt;</code>.</p>
+<p>Last resort. This drops all finalizers, cleans up nothing and leaves orphans:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl -n argocd patch application &lt;application-name&gt; --type merge -p '{"metadata":{"finalizers":null}}'</code></pre></div>
+<p>Rollback: recreate the Application from Git. The next sync adopts matching live resources.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl -n argocd get application &lt;application-name&gt;
+kubectl get all,pvc,configmap,secret -n &lt;namespace&gt;</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Delete applications before you <a href="2-7-cluster-registration-deployment.html#s2">remove their cluster</a>.</li>
+<li>Set <code>Delete=false</code> on PVCs and <code>Delete=confirm</code> on Namespaces.</li>
+<li>Monitor <code>orphanedResources</code> on well-scoped projects only: large namespaces cost performance.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Cascade deletion of an app of apps can remove many services.</p>
+  </section>
+
+  <section class="chapter" id="s11">
+    <h2><span class="ch-num">Scenario 2.2.11</span>Sync Wave and Hook Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Hooks</span> <span class="badge optional">Sync Waves</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Operation stays <code>Running</code>: <code>waiting for completion of hook</code> or <code>waiting for healthy state of</code>.</li>
+<li>Main resources are not applied, or PostSync never runs.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Phase</th>
+<th>Typical fault</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>PreSync</code></td>
+<td>Needs a Secret or ConfigMap that is applied later, in <code>Sync</code></td>
+</tr>
+<tr>
+<td><code>Sync</code> waves</td>
+<td>Lower wave never becomes <code>Healthy</code></td>
+</tr>
+<tr>
+<td><code>PostSync</code></td>
+<td>App is not healthy yet</td>
+</tr>
+<tr>
+<td>Any</td>
+<td><code>ttlSecondsAfterFinished</code> removed the Job, or no deadline set</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd app get &lt;application-name&gt; --show-operation</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD <code>applications, get</code></li><li><strong>What it does:</strong> Shows operation state plus hook and resource results.</li><li><strong>Why run it:</strong> Names the hook or wave being waited on.</li><li><strong>When to use it:</strong> A sync runs longer than normal.</li><li><strong>Expected output:</strong> Phase <code>Succeeded</code>.</li><li><strong>How to interpret:</strong> The resource named after <code>waiting for</code> is the blocker.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;namespace&gt; describe job &lt;job-name&gt;
+kubectl -n &lt;namespace&gt; logs job/&lt;job-name&gt; --all-containers --tail=100</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on jobs, pods/log and events</li><li><strong>What it does:</strong> Shows Job status, events and output.</li><li><strong>Why run it:</strong> The hook error is in the Job.</li><li><strong>When to use it:</strong> The blocker is a Job hook.</li><li><strong>Expected output:</strong> Condition <code>Complete</code>.</li><li><strong>How to interpret:</strong> <code>CreateContainerConfigError</code> means a missing Secret or ConfigMap. No pods means quota or admission.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the hook logs first: the next sync may delete them.</li>
+<li>Check that dependencies exist in an earlier phase or wave.</li>
+<li>Check whether the hook changed external state.</li>
+<li>Fix Git, terminate the operation, then sync.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Order is phase, then wave, then kind, then name. A PreSync hook runs before every Sync resource, whatever its wave number.</p>
+<h3>6. Resolution</h3>
+<div class="callout warn"><span class="c-title">Terminating does not undo work</span>
+<p>A started migration can continue. Confirm its state before the next sync.</p>
+</div>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>argocd app terminate-op &lt;application-name&gt;
+argocd app sync &lt;application-name&gt;</code></pre></div>
+<div class="code"><div class="code-head"><span>Safe migration hook</span></div><pre><code>apiVersion: batch/v1
+kind: Job
+metadata:
+  name: checkout-db-migrate
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 600
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: registry.example.com/checkout-migrate:1.8.0</code></pre></div>
+<p>Delete policies: <code>BeforeHookCreation</code> (default), <code>HookSucceeded</code>, <code>HookFailed</code> (deletes the evidence).</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app wait &lt;application-name&gt; --operation --health --timeout 600</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Make hooks idempotent: they can run on every full sync.</li>
+<li>Set <code>activeDeadlineSeconds</code>; avoid <code>ttlSecondsAfterFinished</code> on hooks.</li>
+<li>For app-of-apps waves, restore the <a href="2-8-production-administration.html#s5">Application health check</a>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Risk is High when the hook changes a database: back it up first.</p>
+  </section>
+
+  <section class="chapter" id="s12">
+    <h2><span class="ch-num">Procedure 2.2.12</span>Retry, Rollback and Recovery</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 5 to 20 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Rollback</span> <span class="badge optional">Retry</span></p>
+<h3>Purpose</h3>
+<p>Recover from a bad release, and tune retries for temporary failures.</p>
+<h3>Before You Start</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Situation</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Normal case, auto-sync on</td>
+<td>Git revert</td>
+</tr>
+<tr>
+<td>Git or CI unavailable, impact is high</td>
+<td><code>argocd app rollback</code></td>
+</tr>
+<tr>
+<td>Temporary API or webhook error</td>
+<td>Retry</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>Check database compatibility with the old version.</li>
+<li>History keeps 10 entries by default (<code>revisionHistoryLimit</code>).</li>
+</ul>
+<h3>Procedure</h3>
+<p><strong>Option A: Git revert (preferred).</strong></p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>git revert &lt;bad-commit&gt;
+git push origin &lt;branch&gt;
+argocd app get &lt;application-name&gt; --refresh
+argocd app sync &lt;application-name&gt;</code></pre></div>
+<p><strong>Option B: Argo CD rollback.</strong> It is refused while automated sync is on: <code>rollback cannot be initiated when auto-sync is enabled</code>.</p>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n argocd get application &lt;application-name&gt; -o yaml &gt; app-backup.yaml
+argocd app history &lt;application-name&gt;
+argocd app manifests &lt;application-name&gt; --revision &lt;old-commit&gt;
+argocd app set &lt;application-name&gt; --sync-policy none
+argocd app rollback &lt;application-name&gt; &lt;history-id&gt; --timeout 300</code></pre></div>
+<p>If a parent app or ApplicationSet manages this app, change the policy there, or it is reverted.</p>
+<div class="callout danger"><span class="c-title">Rollback limits</span>
+<p>Rollback runs no hooks and does not restore data or reverse migrations. Adding <code>--prune</code> deletes resources that the old revision lacks: back them up first.</p>
+</div>
+<p><strong>Retry policy.</strong> Automated syncs retry 5 times by default. These settings also follow new commits:</p>
+<div class="code"><div class="code-head"><span>Application</span></div><pre><code>spec:
+  syncPolicy:
+    retry:
+      limit: 5
+      refresh: true
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m</code></pre></div>
+<p>Without <code>refresh: true</code>, retries keep using the original failing revision.</p>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app wait &lt;application-name&gt; --health --timeout 300
+argocd app get &lt;application-name&gt;</code></pre></div>
+<p>After Option B the app is healthy but <code>OutOfSync</code> until Git is reverted.</p>
+<h3>Rollback</h3>
+<p>Fix Git first, check that <code>argocd app diff</code> is empty, then restore the original policy:</p>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>argocd app set &lt;application-name&gt; --sync-policy automated --self-heal</code></pre></div>
+<p>Add <code>--auto-prune</code> only if <code>app-backup.yaml</code> shows it was on.</p>
+<h3>Production Risk</h3>
+<p><strong>High Risk.</strong> If auto-sync returns before Git is fixed, the bad release is deployed again.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/" target="_blank" rel="noopener">Sync Options</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/" target="_blank" rel="noopener">Automated Sync Policy</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/sync-waves/" target="_blank" rel="noopener">Sync Phases and Waves</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/diffing/" target="_blank" rel="noopener">Diffing Customization</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/diff-strategies/" target="_blank" rel="noopener">Diff Strategies</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/sync_windows/" target="_blank" rel="noopener">Sync Windows</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/app_deletion/" target="_blank" rel="noopener">App Deletion</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/orphaned-resources/" target="_blank" rel="noopener">Orphaned Resources Monitoring</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/selective_sync/" target="_blank" rel="noopener">Selective Sync</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/health/" target="_blank" rel="noopener">Resource Health</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

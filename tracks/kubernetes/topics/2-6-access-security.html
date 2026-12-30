@@ -1,0 +1,683 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Argo CD Access &amp; Security · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="2-6-access-security.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 2 · Argo CD · 2.6</div>
+    <h1>Argo CD Access &amp; Security</h1>
+    <p>Login, admin reset, SSO, RBAC, AppProject restrictions, cluster credentials and TLS.</p>
+    <div class="hero-chips"><span>Argo CD</span><span>Security</span><span>RBAC</span><span>Troubleshooting</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>Access faults fall into three layers: who you are (login, SSO), what you may do (RBAC, AppProject) and what Argo CD may do (cluster credentials, TLS). Never fix one by granting <code>role:admin</code> or turning off verification.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Login rejected or loops</td>
+<td><code>argocd account get-user-info</code></td>
+<td><a href="2-6-access-security.html#s1">Login Failures</a></td>
+</tr>
+<tr>
+<td>Admin password lost</td>
+<td><code>kubectl -n argocd get cm argocd-cm -o yaml</code></td>
+<td><a href="2-6-access-security.html#s2">Reset the Admin Password</a></td>
+</tr>
+<tr>
+<td>SSO works, no applications visible</td>
+<td><code>argocd account get-user-info</code></td>
+<td><a href="2-6-access-security.html#s3">SSO Failures</a></td>
+</tr>
+<tr>
+<td><code>permission denied</code></td>
+<td><code>argocd admin settings rbac can</code></td>
+<td><a href="2-6-access-security.html#s4">RBAC Denials</a></td>
+</tr>
+<tr>
+<td>Pipeline token rejected</td>
+<td><code>argocd proj role list-tokens</code></td>
+<td><a href="2-6-access-security.html#s5">Role Tokens</a></td>
+</tr>
+<tr>
+<td><code>is not permitted in project</code></td>
+<td><code>argocd proj get &lt;project-name&gt;</code></td>
+<td><a href="2-6-access-security.html#s6">AppProject Restrictions</a></td>
+</tr>
+<tr>
+<td>Cluster shows <code>Failed</code></td>
+<td><code>argocd cluster list</code></td>
+<td><a href="2-6-access-security.html#s7">Cluster Credentials</a></td>
+</tr>
+<tr>
+<td><code>x509</code> errors</td>
+<td><code>openssl s_client</code></td>
+<td><a href="2-6-access-security.html#s8">TLS Problems</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Scenario 2.6.1</span>Argo CD Login Failures</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Security</span> <span class="badge optional">Login</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>UI or CLI returns <code>Invalid username or password</code>.</li>
+<li>Existing sessions stop with <code>token is revoked, please re-login</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Wrong password, or initial secret outdated</td>
+<td><code>argocd-initial-admin-secret</code> is not updated after a change</td>
+</tr>
+<tr>
+<td><code>admin.enabled: &quot;false&quot;</code></td>
+<td>Account shows as disabled</td>
+</tr>
+<tr>
+<td>Account lacks the <code>login</code> capability</td>
+<td><code>accounts.&lt;name&gt;: apiKey</code> only</td>
+</tr>
+<tr>
+<td>Rate limit after 5 failures in 300 seconds</td>
+<td>Correct password also rejected</td>
+</tr>
+<tr>
+<td>Proxy without HTTP/2</td>
+<td>UI works, CLI hangs or fails</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>curl -s -o /dev/null -w '%{http_code}\n' https://&lt;argocd-host&gt;/healthz
+argocd account get-user-info --grpc-web</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> network access to the Argo CD URL</li><li><strong>What it does:</strong> Tests reachability, then shows the current identity.</li><li><strong>Why run it:</strong> Separates network faults from credential faults.</li><li><strong>When to use it:</strong> First check for any login problem.</li><li><strong>Expected output:</strong> <code>200</code>, then <code>Logged In: true</code>.</li><li><strong>How to interpret:</strong> No <code>200</code> means ingress or server. <code>Logged In: false</code> means an expired or missing session.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get cm argocd-cm -o yaml | grep -E "^  (url|admin.enabled|accounts)"
+kubectl -n argocd logs deploy/argocd-server --since=15m | grep -iE "login|session|token" | tail -20</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on ConfigMaps, <code>get</code> on <code>pods/log</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows account settings and recent login messages.</li><li><strong>Why run it:</strong> Server logs give more detail than the client.</li><li><strong>When to use it:</strong> The server is reachable but rejects the login.</li><li><strong>Expected output:</strong> The account exists, is enabled and has <code>login</code>.</li><li><strong>How to interpret:</strong> Missing <code>login</code> is configuration. Many failures for one user suggest rate limiting or an attack.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check <code>/healthz</code>. If it fails, go to <a href="2-1-architecture-health.html#s5">API Server and UI Unreachable</a>.</li>
+<li>Compare UI and CLI. Only the CLI fails: retry with <code>--grpc-web</code>.</li>
+<li>Check that the account is enabled and has <code>login</code>.</li>
+<li>Wait five minutes to rule out rate limiting.</li>
+<li>SSO users: go to <a href="2-6-access-security.html#s3">SSO Integration Failures</a>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The first failing layer is the cause: network, TLS, account settings, then password.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>argocd login &lt;argocd-host&gt; --username &lt;user&gt; --grpc-web
+argocd login &lt;argocd-host&gt; --sso --grpc-web</code></pre></div>
+<p>Lost admin password: <a href="2-6-access-security.html#s2">Reset the Admin Password</a>. If the API server is down, <code>argocd login --core</code> uses your Kubernetes RBAC instead.</p>
+<h3>7. Verification</h3>
+<p><code>argocd account get-user-info</code> shows <code>Logged In: true</code>, and <code>argocd app list</code> returns applications.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Use SSO for people and short-lived tokens for pipelines.</li>
+<li>Disable <code>admin</code> after SSO works, and document break-glass access.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Diagnosis is read-only. Do not use <code>--insecure</code>: it sends credentials to an unverified server.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Procedure 2.6.2</span>Reset the Admin Password</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Security</span> <span class="badge optional">Recovery</span></p>
+<h3>Purpose</h3>
+<p>Restore <code>admin</code> access by writing a new bcrypt hash to <code>argocd-secret</code>, the method in the Argo CD FAQ.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>You need <code>get</code> and <code>patch</code> on Secrets in <code>argocd</code>. Get approval and record the change.</li>
+<li>Fresh install only: <code>argocd admin initial-password -n argocd</code> may still work.</li>
+<li>Confirm that <code>admin.enabled</code> is not <code>&quot;false&quot;</code> in <code>argocd-cm</code>.</li>
+<li>Find out what manages <code>argocd-secret</code> (Helm, External Secrets). It may revert your patch.</li>
+</ul>
+<div class="callout danger"><span class="c-title">Back up first, and protect the backup</span>
+<p><code>argocd-secret</code> also holds the token signing key and SSO secrets. Changing <code>admin.passwordMtime</code> ends all existing admin sessions.</p>
+</div>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Back up the Secret to an encrypted location.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>umask 077
+kubectl -n argocd get secret argocd-secret -o yaml &gt; argocd-secret.backup.yaml</code></pre></div>
+<ol start="2">
+<li>Create the hash without saving the password in shell history.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>printf 'New password: '; read -rs NEWPW; echo
+HASH=$(argocd account bcrypt --password "$NEWPW")</code></pre></div>
+<ol start="3">
+<li>Patch the hash and the change time.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n argocd patch secret argocd-secret -p "{\"stringData\":{\"admin.password\":\"$HASH\",\"admin.passwordMtime\":\"$(date -u +%FT%TZ)\"}}"
+unset NEWPW HASH</code></pre></div>
+<div class="callout warn"><span class="c-title">Use an RFC 3339 time</span>
+<p>Argo CD ignores a time it cannot parse, and old admin tokens then stay valid. <code>date +%FT%T%Z</code> can print a zone name such as <code>IST</code>, so use the UTC form above.</p>
+</div>
+<p><strong>Alternative:</strong> remove both <code>admin.password</code> and <code>admin.passwordMtime</code>, then restart <code>argocd-server</code>. It writes a random password to <code>argocd-initial-admin-secret</code>.</p>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd login &lt;argocd-host&gt; --username admin --grpc-web
+argocd account get-user-info</code></pre></div>
+<h3>Rollback</h3>
+<p>Patch the old <code>admin.password</code> and <code>admin.passwordMtime</code> values from the backup. Do not re-apply the whole file: it can overwrite newer keys.</p>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk.</strong> Applications keep syncing. Delete the backup, store the password in a vault, and disable <code>admin</code> again if policy requires it.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Scenario 2.6.3</span>SSO Integration Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 45 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">SSO</span> <span class="badge optional">OIDC</span> <span class="badge optional">Security</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>The identity provider shows a redirect URI error.</li>
+<li>Login returns to Argo CD with an error.</li>
+<li>Login works but no applications are visible.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Wrong redirect URI</td>
+<td>Provider error page before returning</td>
+</tr>
+<tr>
+<td>Wrong <code>url</code> in <code>argocd-cm</code></td>
+<td>Redirect goes to another host</td>
+</tr>
+<tr>
+<td>Client secret expired or reference wrong</td>
+<td>Token exchange error in the log</td>
+</tr>
+<tr>
+<td><code>groups</code> claim missing</td>
+<td>User info shows no groups</td>
+</tr>
+<tr>
+<td>Provider uses a private CA</td>
+<td><code>x509</code> in the log</td>
+</tr>
+</tbody>
+</table></div>
+<p>Redirect URIs: Dex <code>/api/dex/callback</code>, direct OIDC <code>/auth/callback</code>, CLI <code>http://localhost:8085/auth/callback</code>.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd logs deploy/argocd-server --since=15m | grep -iE "oidc|callback|token|x509"
+kubectl -n argocd logs deploy/argocd-dex-server --since=15m | tail -30</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods/log</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows SSO errors on both sides.</li><li><strong>Why run it:</strong> Browser errors hide the real reason.</li><li><strong>When to use it:</strong> Right after a failed login attempt.</li><li><strong>Expected output:</strong> No errors for a successful login.</li><li><strong>How to interpret:</strong> <code>x509</code> is trust. <code>invalid_client</code> is the client secret. No entry means the user never came back.</li></ul>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd account get-user-info -o json</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> an SSO session</li><li><strong>What it does:</strong> Lists the username and groups Argo CD received.</li><li><strong>Why run it:</strong> RBAC can match only these exact strings.</li><li><strong>When to use it:</strong> Login works but access is missing.</li><li><strong>Expected output:</strong> The groups used in <code>policy.csv</code>.</li><li><strong>How to interpret:</strong> Empty is a claim problem. Present: go to <a href="2-6-access-security.html#s4">RBAC</a>. Entra ID normally sends object IDs, not names.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Note where it fails: at the provider or after.</li>
+<li>Match the redirect URI and <code>url</code> in <code>argocd-cm</code> exactly.</li>
+<li>Check the client secret expiry.</li>
+<li>Check groups, then log in again: Dex refreshes groups only at login.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Provider error: redirect URI. Error after return: secret or trust. Success without access: groups or RBAC.</p>
+<h3>6. Resolution</h3>
+<p>Request the groups claim for direct OIDC:</p>
+<div class="code"><div class="code-head"><span>argocd-cm (extract)</span></div><pre><code>data:
+  oidc.config: |
+    name: SSO
+    issuer: https://idp.example.com
+    clientID: argocd
+    clientSecret: $oidc.clientSecret
+    requestedScopes: ["openid", "profile", "email", "groups"]</code></pre></div>
+<p>Dex OIDC connector: set <code>insecureEnableGroups: true</code> and the <code>groups</code> scope. Private CA: set <code>rootCA</code> in <code>oidc.config</code>.</p>
+<div class="callout s4"><span class="c-title">Version differences</span>
+<p>3.0: with Dex, the RBAC user is <code>federated_claims.user_id</code>, not <code>sub</code>. 3.1: PKCE logins also need <code>/auth/callback</code>.</p>
+</div>
+<h3>7. Verification</h3>
+<p>Run <code>argocd login &lt;argocd-host&gt; --sso</code>, then <code>argocd account get-user-info</code>. Expect the right groups.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert before the client secret expires.</li>
+<li>Never set <code>oidc.tls.insecure.skip.verify</code> in production.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A bad <code>argocd-cm</code> change locks out all SSO users. Keep an admin session open.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Scenario 2.6.4</span>RBAC Policy Denials</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">RBAC</span> <span class="badge optional">Security</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>permission denied: applications, sync, payments/checkout-api-prod, sub: &lt;user&gt;</code>.</li>
+<li>After an upgrade to 3.x, logs or Pod deletion stop working.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Group has <code>p</code> rules but no <code>g</code> rule</td>
+<td>Group rules are ignored</td>
+</tr>
+<tr>
+<td>Claim not listed in <code>scopes</code></td>
+<td>Default is <code>[groups]</code></td>
+</tr>
+<tr>
+<td>Wrong object format</td>
+<td>Needs <code>&lt;project&gt;/&lt;app&gt;</code>; with apps in any namespace <code>&lt;project&gt;/&lt;namespace&gt;/&lt;app&gt;</code></td>
+</tr>
+<tr>
+<td>3.x sub-resource change</td>
+<td><code>delete</code> no longer covers Pods</td>
+</tr>
+<tr>
+<td>A <code>deny</code> rule matches</td>
+<td><code>deny</code> beats every <code>allow</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd admin settings rbac can &lt;group-or-role&gt; sync applications '&lt;project-name&gt;/&lt;application-name&gt;' --namespace argocd</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on ConfigMap <code>argocd-rbac-cm</code></li><li><strong>What it does:</strong> Tests a subject against the live policy.</li><li><strong>Why run it:</strong> No need to log in as that user.</li><li><strong>When to use it:</strong> Any <code>permission denied</code> for a known user.</li><li><strong>Expected output:</strong> <code>Yes</code> (exit 0) or <code>No</code> (exit 1).</li><li><strong>How to interpret:</strong> <code>Yes</code> but user denied: the claim is not arriving. AppProject roles are not tested.</li></ul>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd account can-i sync applications '&lt;project-name&gt;/&lt;application-name&gt;'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> the affected user's session</li><li><strong>What it does:</strong> Asks the live API server as the current user.</li><li><strong>Why run it:</strong> Includes groups and project roles.</li><li><strong>When to use it:</strong> Confirming the real result.</li><li><strong>Expected output:</strong> <code>yes</code> or <code>no</code>.</li><li><strong>How to interpret:</strong> If results differ, compare groups, <code>scopes</code> and project roles.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Copy resource, action and object from the error.</li>
+<li>Get the user's groups with <code>argocd account get-user-info</code>.</li>
+<li>Run both tests, then look for a missing <code>g</code> line or a <code>deny</code>.</li>
+<li>Test the corrected file before applying it.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>One value in the error (resource, action or object) matches no <code>allow</code> rule.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>argocd-rbac-cm (3.x)</span></div><pre><code>apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-rbac-cm
+  namespace: argocd
+data:
+  scopes: '[groups]'
+  policy.csv: |
+    p, role:payments-dev, applications, get, payments/*, allow
+    p, role:payments-dev, applications, delete/*/Pod/*/*, payments/*, allow
+    p, role:payments-dev, logs, get, payments/*, allow
+    g, payments-developers, role:payments-dev</code></pre></div>
+<p>Back up the live ConfigMap, then test the file:</p>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl -n argocd get cm argocd-rbac-cm -o yaml &gt; rbac.backup.yaml
+argocd admin settings rbac validate --policy-file argocd-rbac-cm.yaml
+argocd admin settings rbac can role:payments-dev get logs 'payments/checkout-api-prod' --policy-file argocd-rbac-cm.yaml
+argocd admin settings rbac can role:payments-dev delete applications 'payments/checkout-api-prod' --policy-file argocd-rbac-cm.yaml</code></pre></div>
+<p>Expect <code>Yes</code>, then <code>No</code>. CLI 3.5.2 needs a valid kubeconfig even with <code>--policy-file</code>.</p>
+<div class="callout warn"><span class="c-title">Default role cannot be denied</span>
+<p>Every signed-in user gets <code>policy.default</code>; <code>deny</code> cannot remove it.</p>
+</div>
+<h3>7. Verification</h3>
+<p>As the user, run <code>argocd account can-i</code>. Check one allowed and one denied action.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Run <code>rbac validate</code> and <code>rbac can</code> in CI, with expected <code>No</code> cases.</li>
+<li>Grant <code>exec</code> and <code>override</code> rarely: both bypass Git.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A broad rule grants production write access at once. Rollback: re-apply the backed-up policy.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 2.6.5</span>Project-Level Permission and Role Token Problems</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">RBAC</span> <span class="badge optional">CI/CD</span> <span class="badge optional">Security</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>A pipeline gets <code>permission denied</code> or an authentication error.</li>
+<li>A token that worked yesterday is rejected.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Token expired, or its ID was removed from the project.</li>
+<li>Policy subject is not <code>proj:&lt;project-name&gt;:&lt;role-name&gt;</code>.</li>
+<li>Policy object points to another project.</li>
+<li>Role has no <code>groups</code> entry for SSO users.</li>
+<li>Role lacks <code>logs, get</code> or <code>applications, delete/*</code> rules needed in 3.x.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd proj role get &lt;project-name&gt; &lt;role-name&gt;
+argocd proj role list-tokens &lt;project-name&gt; &lt;role-name&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>projects, get</code> for the project</li><li><strong>What it does:</strong> Shows policies, then token IDs and expiry.</li><li><strong>Why run it:</strong> A token works only while its ID is listed.</li><li><strong>When to use it:</strong> Any role or pipeline access failure.</li><li><strong>Expected output:</strong> The policy covers the action; the token is unexpired.</li><li><strong>How to interpret:</strong> Token missing means revoked. <code>Never</code> in <code>EXPIRES AT</code> is a security finding.</li></ul>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd account get-user-info
+argocd account can-i sync applications '&lt;project-name&gt;/&lt;application-name&gt;'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> the pipeline token in <code>ARGOCD_AUTH_TOKEN</code></li><li><strong>What it does:</strong> Tests the token exactly as the pipeline uses it.</li><li><strong>Why run it:</strong> Separates a bad token from a missing policy.</li><li><strong>When to use it:</strong> After confirming that the token is listed.</li><li><strong>Expected output:</strong> <code>Logged In: true</code>, then <code>yes</code>.</li><li><strong>How to interpret:</strong> <code>false</code> means replace the token. <code>no</code> means fix the policy.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Confirm server and project in the pipeline.</li>
+<li>Check token ID and expiry.</li>
+<li>Check policy subject and object.</li>
+<li>Test with the token.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Authentication failure points to the token. <code>permission denied</code> with a valid login points to the role policy.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>AppProject role (extract)</span></div><pre><code>spec:
+  roles:
+    - name: ci-deploy
+      policies:
+        - p, proj:payments:ci-deploy, applications, get, payments/*, allow
+        - p, proj:payments:ci-deploy, applications, sync, payments/*, allow
+      groups:
+        - payments-release</code></pre></div>
+<p>Create the new token, update the pipeline, then revoke the old one:</p>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>argocd proj role create-token payments ci-deploy --expires-in 24h --token-only
+argocd proj role list-tokens payments ci-deploy --unixtime
+argocd proj role delete-token payments ci-deploy &lt;issued-at&gt;</code></pre></div>
+<div class="callout danger"><span class="c-title">Revoking is immediate</span>
+<p>Every job using the old token fails at once, and the token cannot be restored. Confirm that the new token works first.</p>
+</div>
+<h3>7. Verification</h3>
+<p>Run the second diagnostic command with the new token. Test an action that must be denied, such as <code>delete</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Always set <code>--expires-in</code>: the default is no expiry.</li>
+<li>Prefer Dex token exchange, so pipelines store no long-lived secret.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A leaked role token can deploy to every application its policy covers.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 2.6.6</span>AppProject Source and Destination Restrictions</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">AppProject</span> <span class="badge optional">Security</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>application repo &lt;repository-url&gt; is not permitted in project '&lt;project-name&gt;'</code></li>
+<li><code>application destination server '...' and namespace '...' do not match any of the allowed destinations in project '...'</code></li>
+<li><code>resource &lt;group&gt;:&lt;kind&gt; is not permitted in project &lt;project-name&gt;</code></li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Message</th>
+<th>Field to check</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Repo not permitted</td>
+<td><code>sourceRepos</code></td>
+</tr>
+<tr>
+<td>Destination does not match</td>
+<td><code>destinations</code></td>
+</tr>
+<tr>
+<td>Cluster-scoped kind not permitted</td>
+<td><code>clusterResourceWhitelist</code> (empty means none)</td>
+</tr>
+<tr>
+<td>Namespaced kind not permitted</td>
+<td><code>namespaceResourceBlacklist</code>, <code>namespaceResourceWhitelist</code></td>
+</tr>
+<tr>
+<td>Application not permitted to use project</td>
+<td><code>sourceNamespaces</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get applications.argoproj.io &lt;application-name&gt; -o json | jq '{project: .spec.project, source: .spec.source, sources: .spec.sources, destination: .spec.destination, conditions: .status.conditions}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>applications</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows project, source, destination and errors together.</li><li><strong>Why run it:</strong> The message names the exact failing rule.</li><li><strong>When to use it:</strong> <code>InvalidSpecError</code> or a failed sync.</li><li><strong>Expected output:</strong> No conditions on a healthy application.</li><li><strong>How to interpret:</strong> Compare every character: protocol, <code>.git</code> suffix, port and trailing slash.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get appprojects.argoproj.io &lt;project-name&gt; -o yaml
+kubectl -n argocd get cm argocd-cm -o jsonpath='{.data.globalProjects}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>appprojects</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows project rules and any inherited global project.</li><li><strong>Why run it:</strong> Global projects add rules you do not see locally.</li><li><strong>When to use it:</strong> The local rules look correct.</li><li><strong>Expected output:</strong> One allow rule matches and no <code>!</code> rule does.</li><li><strong>How to interpret:</strong> A matching <code>!</code> rule always wins. A global project can add blacklists.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the condition and pick the field from the table.</li>
+<li>Compare Application and project values.</li>
+<li>Check <code>!</code> deny rules and global projects.</li>
+<li>Confirm that the request is legitimate before widening the project.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Either the Application is wrong or the project is too narrow. In <code>sourceRepos</code>, <code>*</code> matches one path segment and <code>**</code> matches many.</p>
+<h3>6. Resolution</h3>
+<p>Change the AppProject in Git. Add only what is needed:</p>
+<div class="code"><div class="code-head"><span>AppProject</span></div><pre><code>apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: payments
+  namespace: argocd
+spec:
+  sourceRepos:
+    - https://git.example.com/platform/gitops.git
+  destinations:
+    - server: https://prod-apac-01.example.com:6443
+      namespace: payments
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+      name: payments</code></pre></div>
+<div class="callout danger"><span class="c-title">Never allow everything to stop an error</span>
+<p><code>'*'</code> for sources, destinations and cluster resources lets any repository install cluster-admin RBAC. Keep the previous project file for rollback.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app get &lt;application-name&gt; --refresh
+argocd app sync &lt;application-name&gt; --dry-run</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Empty the permissive <code>default</code> project.</li>
+<li>Set <code>permitOnlyProjectScopedClusters: true</code> where projects own their clusters.</li>
+<li>Require security review for AppProject changes.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk</strong> when widening a project. Narrowing one can block syncs for every application in it.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Scenario 2.6.7</span>Cluster Credential Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 45 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Clusters</span> <span class="badge optional">Security</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>argocd cluster list</code> shows <code>Failed</code> for one cluster.</li>
+<li>All applications on that cluster become <code>Unknown</code>.</li>
+<li>Message contains <code>the server has asked for the client to provide credentials</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Token Secret or ServiceAccount deleted</td>
+<td>401</td>
+</tr>
+<tr>
+<td>RBAC on the target reduced</td>
+<td>403, <code>forbidden</code></td>
+</tr>
+<tr>
+<td>API server CA rotated</td>
+<td><code>x509: certificate signed by unknown authority</code></td>
+</tr>
+<tr>
+<td>Cloud IAM role or access entry changed</td>
+<td>Exec or token error in controller log</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd cluster list
+argocd cluster get &lt;cluster-name&gt; -o json | jq '.connectionState'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>clusters, get</code></li><li><strong>What it does:</strong> Shows connection status and message.</li><li><strong>Why run it:</strong> The message separates 401, 403, TLS and timeout.</li><li><strong>When to use it:</strong> Several applications on one cluster fail.</li><li><strong>Expected output:</strong> <code>Successful</code>. <code>Unknown</code> is normal with no applications.</li><li><strong>How to interpret:</strong> Timeout: go to <a href="2-7-cluster-registration-deployment.html#s3">Cluster Connectivity</a>. 401, 403 or <code>x509</code>: continue here.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl --context &lt;target-context&gt; -n kube-system get sa,secret | grep argocd-manager
+kubectl --context &lt;target-context&gt; auth can-i '*' '*' --as=system:serviceaccount:kube-system:argocd-manager</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> admin on the target, including <code>impersonate</code></li><li><strong>What it does:</strong> Checks identity, token Secret and rights on the target.</li><li><strong>Why run it:</strong> Finds deleted or reduced access without reading tokens.</li><li><strong>When to use it:</strong> The error is 401 or 403.</li><li><strong>Expected output:</strong> Both objects exist. <code>yes</code> only for the default broad role.</li><li><strong>How to interpret:</strong> Missing objects explain 401. <code>no</code> is correct for a least-privilege setup.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the connection message.</li>
+<li>Identify the method: token, <code>awsAuthConfig</code> or <code>execProviderConfig</code>.</li>
+<li>Token: check the ServiceAccount and its Secret.</li>
+<li>Cloud IAM: check the role, trust policy and access entry.</li>
+<li><code>x509</code>: compare <code>caData</code> with the current cluster CA.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>401 is identity, 403 is authorization, <code>x509</code> is trust.</p>
+<h3>6. Resolution</h3>
+<p>Token still valid and needs rotation:</p>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>argocd cluster rotate-auth &lt;cluster-name&gt;</code></pre></div>
+<div class="callout danger"><span class="c-title">Rotation deletes the old token</span>
+<p>If Git or a secret operator manages the cluster Secret, it restores the deleted token and access breaks. In that case create a new token first, update the source, then delete the old one.</p>
+</div>
+<p>It needs a working bearer token that can manage Secrets and the ServiceAccount, not cloud IAM. Token already invalid: recreate it as in <a href="2-7-cluster-registration-deployment.html#s1">Add a Kubernetes Cluster</a>.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd cluster get &lt;cluster-name&gt; -o json | jq -r '.connectionState.status'
+argocd app get &lt;application-name&gt; --refresh</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Prefer cloud IAM, which has no stored long-lived token.</li>
+<li>Alert when <code>argocd_cluster_connection_status</code> is 0.</li>
+<li>Restrict Secret reads in <code>argocd</code>: they expose every cluster.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Workloads keep running, but no deployment or self-heal reaches the cluster.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Scenario 2.6.8</span>TLS Certificate Problems</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 40 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">TLS</span> <span class="badge optional">Security</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>x509: certificate signed by unknown authority</code> in the CLI, repo or component log.</li>
+<li>All manifest generation fails after a repo-server certificate change.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Connection</th>
+<th>Configured in</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>User to <code>argocd-server</code></td>
+<td>Secret <code>argocd-server-tls</code>, or the ingress</td>
+</tr>
+<tr>
+<td>Repo server to Git or Helm</td>
+<td>ConfigMap <code>argocd-tls-certs-cm</code>, key is the hostname</td>
+</tr>
+<tr>
+<td>Components to repo server</td>
+<td>Secret <code>argocd-repo-server-tls</code></td>
+</tr>
+<tr>
+<td>Repo-server mTLS (3.5+)</td>
+<td>Secret <code>argocd-repo-server-mtls</code></td>
+</tr>
+<tr>
+<td>Argo CD to a cluster</td>
+<td><code>caData</code>, see <a href="2-6-access-security.html#s7">Cluster Credentials</a></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>openssl s_client -connect &lt;host&gt;:443 -servername &lt;host&gt; &lt;/dev/null 2&gt;/dev/null | openssl x509 -noout -subject -issuer -enddate -ext subjectAltName</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> network access to the endpoint</li><li><strong>What it does:</strong> Prints the certificate that is really served.</li><li><strong>Why run it:</strong> The served one can differ from the Secret.</li><li><strong>When to use it:</strong> Any browser, CLI or Git TLS error.</li><li><strong>Expected output:</strong> Valid date, expected issuer, matching SAN.</li><li><strong>How to interpret:</strong> Unexpected issuer means an ingress or proxy answers.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get secret argocd-repo-server-tls -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -enddate -ext subjectAltName
+argocd cert list --cert-type https</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on Secrets and ConfigMaps in <code>argocd</code></li><li><strong>What it does:</strong> Shows the repo-server certificate and trusted repository CAs.</li><li><strong>Why run it:</strong> Finds missing, expired or wrongly named entries.</li><li><strong>When to use it:</strong> After you know which connection fails.</li><li><strong>Expected output:</strong> Repo-server SAN includes <code>argocd-repo-server</code>.</li><li><strong>How to interpret:</strong> No Secret means the default self-signed certificate, which clients do not verify.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Find the failing connection in the component log.</li>
+<li>Check served date, issuer and SAN.</li>
+<li>Compare with the configured Secret or ConfigMap.</li>
+<li>Check for a restart after the change.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Expired, wrong name, unknown CA, or not reloaded. <code>argocd-server</code> reloads automatically; <code>argocd-repo-server</code> and <code>argocd-dex-server</code> need a restart.</p>
+<h3>6. Resolution</h3>
+<p>Renewed server certificate (<code>create</code> alone if it is new), and a private CA for a Git host:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n argocd create secret tls argocd-server-tls --cert=tls.crt --key=tls.key --dry-run=client -o yaml | kubectl replace -f -
+argocd cert add-tls git.example.com --from ca.pem</code></pre></div>
+<p>Repo-server certificate: back up the Secret, update it, then restart.</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n argocd rollout restart deploy/argocd-repo-server
+kubectl -n argocd rollout status deploy/argocd-repo-server</code></pre></div>
+<div class="callout danger"><span class="c-title">Restart impact</span>
+<p>With one replica, manifest generation pauses. With strict verification, restart clients too. Rollback: restore the old Secret, restart again.</p>
+</div>
+<div class="callout s4"><span class="c-title">Version differences</span>
+<p>3.5 deprecates <code>--repo-server-strict-tls</code> for <code>--repo-server-ca-cert-path</code>. 3.5 mTLS turns on as soon as its Secret exists.</p>
+</div>
+<h3>7. Verification</h3>
+<p>Repeat the <code>openssl</code> check, then run <code>argocd repo list</code> and <code>argocd app get &lt;application-name&gt; --hard-refresh</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Issue certificates with cert-manager and alert 21 days before expiry.</li>
+<li>Automate the repo-server restart after renewal.</li>
+<li>Add the CA instead of <code>--insecure-skip-server-verification</code>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A wrong repo-server certificate stops manifest generation for all applications.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/user-management/" target="_blank" rel="noopener">User management and SSO</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/rbac/" target="_blank" rel="noopener">RBAC configuration</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/projects/" target="_blank" rel="noopener">Projects</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/security/" target="_blank" rel="noopener">Security</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/tls/" target="_blank" rel="noopener">TLS configuration</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/mtls/" target="_blank" rel="noopener">Mutual TLS for the repo server</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/faq/" target="_blank" rel="noopener">FAQ: admin password reset</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/upgrading/2.14-3.0/" target="_blank" rel="noopener">Upgrade notes 2.14 to 3.0</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

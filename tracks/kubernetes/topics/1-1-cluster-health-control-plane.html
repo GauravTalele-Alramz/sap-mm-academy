@@ -1,0 +1,859 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cluster Health &amp; Control Plane · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="1-1-cluster-health-control-plane.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 1 · Kubernetes Cluster · 1.1</div>
+    <h1>Cluster Health &amp; Control Plane</h1>
+    <p>Health baselines, API server, controller manager, scheduler, etcd quorum, node registration, version skew, certificates and kubeconfig.</p>
+    <div class="hero-chips"><span>Kubernetes</span><span>Control Plane</span><span>etcd</span><span>Troubleshooting</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>Faults in the API server, etcd, controllers, scheduler, certificates and client access. Snapshots and restore are in <a href="1-8-maintenance-disaster-recovery.html#s3">Maintenance and Disaster Recovery</a>.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kubectl</code> refused or timing out</td>
+<td><code>curl -vk https://&lt;api-server&gt;:6443/livez</code></td>
+<td><a href="1-1-cluster-health-control-plane.html#s2">API Server Unreachable</a></td>
+</tr>
+<tr>
+<td>Deployments create no ReplicaSets</td>
+<td><code>kubectl -n kube-system get lease</code></td>
+<td><a href="1-1-cluster-health-control-plane.html#s3">Controller Manager</a></td>
+</tr>
+<tr>
+<td>Pods Pending with no events</td>
+<td><code>kubectl -n kube-system get lease</code></td>
+<td><a href="1-1-cluster-health-control-plane.html#s4">Scheduler</a></td>
+</tr>
+<tr>
+<td>API server up, etcd check failing</td>
+<td><code>curl -s http://127.0.0.1:2381/health</code></td>
+<td><a href="1-1-cluster-health-control-plane.html#s5">etcd Quorum</a></td>
+</tr>
+<tr>
+<td><code>database space exceeded</code></td>
+<td><code>etcdctl alarm list</code></td>
+<td><a href="1-1-cluster-health-control-plane.html#s6">etcd NOSPACE</a></td>
+</tr>
+<tr>
+<td>New node never appears</td>
+<td>Kubelet log on the new node</td>
+<td><a href="1-1-cluster-health-control-plane.html#s7">Node Registration</a></td>
+</tr>
+<tr>
+<td>Failure after an upgrade</td>
+<td><code>kubectl version</code></td>
+<td><a href="1-1-cluster-health-control-plane.html#s8">Version Skew</a></td>
+</tr>
+<tr>
+<td><code>certificate has expired</code></td>
+<td><code>kubeadm certs check-expiration</code></td>
+<td><a href="1-1-cluster-health-control-plane.html#s9">Expired Certificates</a></td>
+</tr>
+<tr>
+<td><code>Unauthorized</code> for one user</td>
+<td><code>kubectl config view --minify</code></td>
+<td><a href="1-1-cluster-health-control-plane.html#s10">kubeconfig Failures</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Procedure 1.1.1</span>Establish a Cluster Health Baseline</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 15 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Control Plane</span> <span class="badge optional">Production</span></p>
+<h3>Purpose</h3>
+<p>Record what healthy looks like, so an incident can be compared with facts.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>Use read-only access that includes the <code>/livez</code>, <code>/readyz</code> and <code>/metrics</code> URLs.</li>
+<li>Do not use <code>kubectl get componentstatuses</code>: deprecated, and it does not see every instance.</li>
+</ul>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Check API server health and versions.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get --raw='/livez?verbose'
+kubectl get --raw='/readyz?verbose'
+kubectl version</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on non-resource URLs <code>/livez</code>, <code>/readyz</code></li><li><strong>What it does:</strong> Lists each health check, then client and server versions.</li><li><strong>Why run it:</strong> Names the failing dependency directly.</li><li><strong>When to use it:</strong> Baseline, and first minute of an incident.</li><li><strong>Expected output:</strong> Every line starts with <code>[+]</code>.</li><li><strong>How to interpret:</strong> Failed <code>/readyz</code> means do not send traffic. Failed <code>/livez</code> means the process needs a restart.</li></ul>
+<ol start="2">
+<li>Inventory nodes, leaders and system pods.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get nodes -o wide
+kubectl -n kube-system get pods -o wide
+kubectl -n kube-system get lease
+kubectl get apiservices</code></pre></div>
+<ol start="3">
+<li>Test each API server directly, because the load balancer hides a bad one.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge enduser">Read-only</span></span></div><pre><code>curl -k https://127.0.0.1:6443/livez      # 401 still proves it is serving
+curl -k https://127.0.0.1:10257/healthz   # controller manager
+curl -k https://127.0.0.1:10259/healthz   # scheduler
+curl -s http://127.0.0.1:2381/health      # etcd</code></pre></div>
+<ol start="4">
+<li>Save the output with the date, and repeat after every upgrade.</li>
+</ol>
+<div class="callout s4"><span class="c-title">Distribution differences</span>
+<ul>
+<li><strong>kubeadm:</strong> all commands apply.</li>
+<li><strong>RKE2:</strong> also check <code>systemctl status rke2-server</code>. Hardened servers can answer 401 to anonymous calls.</li>
+<li><strong>EKS, AKS, GKE:</strong> only the <code>kubectl</code> checks apply. Use provider status and control plane logs for the rest.</li>
+</ul>
+</div>
+<h3>Verification</h3>
+<p>All <code>/readyz</code> checks pass, nodes are <code>Ready</code>, and <code>kubectl get apiservices</code> shows <code>True</code> everywhere.</p>
+<h3>Rollback</h3>
+<p>Nothing to roll back: every command is read-only.</p>
+<h3>Production Risk</h3>
+<p><strong>Low Risk.</strong> Read-only.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Scenario 1.1.2</span>API Server Unreachable</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 10 to 40 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Control Plane</span> <span class="badge optional">API Server</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Every <code>kubectl</code> command fails, for all users.</li>
+<li>Running pods keep serving, but nothing is rescheduled or updated.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Client sees</th>
+<th>Likely cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>connection refused</code></td>
+<td>API server down, or load balancer without backends</td>
+</tr>
+<tr>
+<td><code>i/o timeout</code></td>
+<td>Firewall, VIP, routing or dead host</td>
+</tr>
+<tr>
+<td><code>TLS handshake timeout</code></td>
+<td>Overloaded API server or broken load balancer</td>
+</tr>
+<tr>
+<td><code>x509</code> error</td>
+<td><a href="1-1-cluster-health-control-plane.html#s9">Expired</a> or <a href="1-1-cluster-health-control-plane.html#s10">untrusted</a> certificate</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation or Kubernetes control-plane node</span></div><pre><code>curl -vk --connect-timeout 5 https://&lt;api-server&gt;:6443/livez</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> network access to port 6443</li><li><strong>What it does:</strong> Tests TCP, TLS and HTTP separately.</li><li><strong>Why run it:</strong> Splits network faults from process faults.</li><li><strong>When to use it:</strong> First, via the VIP, then each node.</li><li><strong>Expected output:</strong> <code>ok</code>, or any HTTP status.</li><li><strong>How to interpret:</strong> Only VIP fails: load balancer. One node fails: that host. All fail: etcd or certificates.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node</span></div><pre><code>crictl ps -a --name 'kube-apiserver|etcd'
+crictl logs --tail 50 &lt;container-id&gt;
+ls /var/log/pods/ | grep -E 'kube-apiserver|etcd'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root</li><li><strong>What it does:</strong> Shows static pod containers and their logs.</li><li><strong>Why run it:</strong> Works without the API server.</li><li><strong>When to use it:</strong> <code>kubectl</code> is dead and SSH works.</li><li><strong>Expected output:</strong> Both <code>Running</code>, with stable attempt counts.</li><li><strong>How to interpret:</strong> No container: check the kubelet and manifest. Restarting API server with etcd errors: go to <a href="1-1-cluster-health-control-plane.html#s5">etcd</a>.</li></ul>
+<div class="callout s4"><span class="c-title">Paths and access</span>
+<ul>
+<li><strong>kubeadm:</strong> manifests in <code>/etc/kubernetes/manifests</code>, kubelet under <code>systemctl status kubelet</code>.</li>
+<li><strong>RKE2:</strong> <code>export CRI_CONFIG_FILE=/var/lib/rancher/rke2/agent/etc/crictl.yaml PATH=$PATH:/var/lib/rancher/rke2/bin</code>, then read <code>journalctl -u rke2-server</code>. Manifests are generated in <code>/var/lib/rancher/rke2/agent/pod-manifests</code>.</li>
+<li><strong>Managed:</strong> no host access. Check cluster status, endpoint allowlists and private DNS, then open a provider ticket.</li>
+</ul>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Test the VIP, then every control plane node.</li>
+<li>Check load balancer backends and firewall rules for 6443.</li>
+<li>On a failing host, check disk space, then the kubelet or <code>rke2-server</code>.</li>
+<li>Read the last log in <code>/var/log/pods</code>. If it names etcd, fix etcd first.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The last fatal line before the container exits names the cause.</p>
+<h3>6. Resolution</h3>
+<p>Back up, then correct the proven fault.</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code># kubeadm: keep the backup OUTSIDE the manifests directory
+sudo cp /etc/kubernetes/manifests/kube-apiserver.yaml /root/kube-apiserver.yaml.bak
+sudo vi /etc/kubernetes/manifests/kube-apiserver.yaml
+# RKE2: edit config, never the generated manifest
+sudo cp /etc/rancher/rke2/config.yaml /root/rke2-config.yaml.bak
+sudo vi /etc/rancher/rke2/config.yaml
+sudo systemctl restart rke2-server</code></pre></div>
+<p>Rollback: copy the backup back (RKE2: restart the service again).</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get --raw='/readyz?verbose'
+kubectl get nodes</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Health check <code>/readyz</code> on the load balancer, not only TCP.</li>
+<li>Change one control plane node at a time.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A bad edit on the last healthy server is a full control plane outage.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Scenario 1.1.3</span>Controller Manager Not Reconciling</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 25 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Control Plane</span> <span class="badge optional">Controllers</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>New Deployments get no ReplicaSet, and no events.</li>
+<li>Dead nodes stay <code>Ready</code>, endpoints go stale, Jobs do not start.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>No leader: every instance is crashing.</li>
+<li>Leader cannot renew its lease: slow API server or etcd.</li>
+<li>Expired <code>controller-manager.conf</code> certificate.</li>
+<li>Invalid flag or feature gate after an upgrade.</li>
+<li>A failing admission webhook rejects controller writes.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n kube-system get lease kube-controller-manager kube-scheduler -o custom-columns=NAME:.metadata.name,HOLDER:.spec.holderIdentity,RENEWED:.spec.renewTime,TRANSITIONS:.spec.leaseTransitions</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>leases</code> in <code>kube-system</code></li><li><strong>What it does:</strong> Shows the current leader and last renewal.</li><li><strong>Why run it:</strong> Only the leader reconciles.</li><li><strong>When to use it:</strong> Objects are accepted but nothing follows.</li><li><strong>Expected output:</strong> <code>RENEWED</code> is a few seconds old.</li><li><strong>How to interpret:</strong> Stale: no working leader. Fresh with rising transitions: slow etcd or crashes. Fresh and stable: check the leader's log.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n kube-system logs kube-controller-manager-&lt;node-name&gt; --tail=100
+kubectl -n kube-system logs kube-controller-manager-&lt;node-name&gt; --previous --tail=50</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code> and <code>pods/log</code> in <code>kube-system</code></li><li><strong>What it does:</strong> Reads the current and previous container logs.</li><li><strong>Why run it:</strong> Shows lost leases, authentication errors and rejected writes.</li><li><strong>When to use it:</strong> After you know the leader's node.</li><li><strong>Expected output:</strong> No repeating errors.</li><li><strong>How to interpret:</strong> <code>leader election lost</code>: check API and etcd latency. <code>Unauthorized</code> or <code>x509</code>: certificates. Webhook errors: <a href="1-6-security-access.html#s11">Admission Webhooks</a>.</li></ul>
+<div class="callout s4"><span class="c-title">Distribution differences</span>
+<ul>
+<li><strong>kubeadm and RKE2:</strong> static pod on each control plane node. Use <code>crictl logs</code> if <code>kubectl</code> fails.</li>
+<li><strong>Managed:</strong> the pod is not visible. Enable and read provider controller manager logs, then raise a ticket.</li>
+</ul>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check the lease age and holder.</li>
+<li>Rule out a paused Deployment (<code>.spec.paused: true</code>).</li>
+<li>Read the leader's log.</li>
+<li>Check <a href="1-7-resource-performance.html#s9">API latency</a> and <a href="1-7-resource-performance.html#s10">etcd performance</a>.</li>
+<li>Check <a href="1-1-cluster-health-control-plane.html#s9">certificates</a>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>A stale lease means a process or connectivity fault. A fresh lease means one controller is blocked, and its log names the object.</p>
+<h3>6. Resolution</h3>
+<p>Fix the flag, certificate or webhook first. If the leader is hung, restart only that instance so a standby takes over.</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code>crictl ps --name kube-controller-manager
+sudo crictl stop &lt;container-id&gt;   # kubelet recreates it</code></pre></div>
+<p>Rollback for a manifest edit: restore the copy, as in <a href="1-1-cluster-health-control-plane.html#s2">API Server Unreachable</a>.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl -n kube-system get lease kube-controller-manager
+kubectl get deploy -A</code></pre></div>
+<p>The lease renews and ready counts match the desired counts.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert when the lease is not renewed for one minute.</li>
+<li>Check removed feature gates before each upgrade.</li>
+<li>Scope webhooks to exclude <code>kube-system</code>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> After recovery, queued evictions and rollouts can start at once.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Scenario 1.1.4</span>Scheduler Not Placing Pods</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Control Plane</span> <span class="badge optional">Scheduling</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Pods stay <code>Pending</code> with no node and <strong>no events</strong>.</li>
+<li>A <code>FailedScheduling</code> event means the scheduler works: use <a href="1-3-pod-workload-troubleshooting.html#s3">Pods Stuck in Pending</a>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Scheduler down or no leader</td>
+<td>Stale <code>kube-scheduler</code> lease</td>
+</tr>
+<tr>
+<td>Wrong <code>schedulerName</code></td>
+<td>Pod names a scheduler that does not exist</td>
+</tr>
+<tr>
+<td>Invalid scheduler configuration</td>
+<td>Container exits at start</td>
+</tr>
+<tr>
+<td>Expired <code>scheduler.conf</code></td>
+<td><code>Unauthorized</code> in the log</td>
+</tr>
+<tr>
+<td>Scheduling gate</td>
+<td>Status <code>SchedulingGated</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pods -A --field-selector=status.phase=Pending -o custom-columns=NS:.metadata.namespace,POD:.metadata.name,SCHEDULER:.spec.schedulerName,NODE:.spec.nodeName,GATES:.spec.schedulingGates[*].name</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>pods</code> (cluster-scoped)</li><li><strong>What it does:</strong> Lists pending pods with scheduler, node and gates.</li><li><strong>Why run it:</strong> Separates pod settings from a scheduler fault.</li><li><strong>When to use it:</strong> Pending pods show no events.</li><li><strong>Expected output:</strong> <code>default-scheduler</code>, no gates.</li><li><strong>How to interpret:</strong> Other scheduler name: check that scheduler. Gates set: their owner must remove them. Node set: scheduling is done, check the kubelet.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n kube-system get lease kube-scheduler -o yaml
+kubectl -n kube-system logs kube-scheduler-&lt;node-name&gt; --tail=100</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>leases</code> and <code>pods/log</code> in <code>kube-system</code></li><li><strong>What it does:</strong> Shows the scheduler leader and its log.</li><li><strong>Why run it:</strong> Confirms whether anything is scheduling.</li><li><strong>When to use it:</strong> Pods use <code>default-scheduler</code> and have no gates.</li><li><strong>Expected output:</strong> Recent <code>renewTime</code>, no fatal errors.</li><li><strong>How to interpret:</strong> Stale lease: fix the process. Config parse error: revert the file. API timeouts: check the control plane.</li></ul>
+<div class="callout s4"><span class="c-title">Distribution differences</span>
+<ul>
+<li><strong>kubeadm:</strong> <code>/etc/kubernetes/manifests/kube-scheduler.yaml</code>.</li>
+<li><strong>RKE2:</strong> set <code>kube-scheduler-arg</code> in <code>/etc/rancher/rke2/config.yaml</code>.</li>
+<li><strong>Managed:</strong> read provider scheduler logs. You cannot change the default scheduler, only add a second one.</li>
+</ul>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Confirm that there are no events: <code>kubectl events -n &lt;namespace&gt; --for pod/&lt;pod-name&gt;</code>.</li>
+<li>Check the scheduler name and gates.</li>
+<li>Check the lease, then the leader's log.</li>
+<li>Compare the scheduler config with the last change.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>All new pods stuck means the scheduler. Only some pods stuck means their <code>schedulerName</code> or gates.</p>
+<h3>6. Resolution</h3>
+<p>Restore the last good config from backup.</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code># kubeadm
+sudo cp /etc/kubernetes/manifests/kube-scheduler.yaml /root/kube-scheduler.yaml.bad
+sudo cp &lt;last-good-copy&gt; /etc/kubernetes/manifests/kube-scheduler.yaml
+# RKE2, after correcting config.yaml
+sudo systemctl restart rke2-server</code></pre></div>
+<p>Rollback: put the <code>.bad</code> copy back.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl -n kube-system get lease kube-scheduler
+kubectl get pods -A --field-selector=status.phase=Pending</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert on lease age and on pending pods without events.</li>
+<li>Test scheduler config changes on one control plane node.</li>
+<li>Run custom schedulers with two replicas and leader election.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Running pods are safe, but no failed pod is replaced until it is fixed.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 1.1.5</span>etcd Quorum Loss and Member Failure</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 20 to 60 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">etcd</span> <span class="badge optional">Control Plane</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>One member lost: still working, less tolerance.</li>
+<li>Quorum lost: API writes fail and <code>/readyz</code> reports etcd failing.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Members</th>
+<th>Quorum</th>
+<th>Failures tolerated</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>1</td>
+<td>0</td>
+</tr>
+<tr>
+<td>3</td>
+<td>2</td>
+<td>1</td>
+</tr>
+<tr>
+<td>5</td>
+<td>3</td>
+<td>2</td>
+</tr>
+</tbody>
+</table></div>
+<p>Triggers: dead host, bad disk, blocked port 2380, expired certificate.</p>
+<h3>3. Diagnostic Commands</h3>
+<p>Define this helper once in a root shell:</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge enduser">Read-only</span></span></div><pre><code># kubeadm
+P=/etc/kubernetes/pki/etcd; CA=$P/ca.crt; CRT=$P/server.crt; KEY=$P/server.key
+# RKE2: use these lines instead
+# export CRI_CONFIG_FILE=/var/lib/rancher/rke2/agent/etc/crictl.yaml PATH=$PATH:/var/lib/rancher/rke2/bin
+# P=/var/lib/rancher/rke2/server/tls/etcd; CA=$P/server-ca.crt; CRT=$P/server-client.crt; KEY=$P/server-client.key
+etcdctl() { crictl exec "$(crictl ps -q --name '^etcd$')" etcdctl --cacert "$CA" --cert "$CRT" --key "$KEY" "$@"; }</code></pre></div>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node</span></div><pre><code>etcdctl member list --consistency=s -w table
+etcdctl endpoint status -w table
+etcdctl endpoint status --cluster -w table</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root, helper above</li><li><strong>What it does:</strong> Lists members, then local and cluster status.</li><li><strong>Why run it:</strong> Shows leader and reachable members.</li><li><strong>When to use it:</strong> Any etcd error in the API server log.</li><li><strong>Expected output:</strong> One leader, same raft term, no errors.</li><li><strong>How to interpret:</strong> One endpoint missing: that member failed. No leader: quorum lost, so check each node locally.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node</span></div><pre><code>crictl ps -a --name '^etcd$'
+crictl logs --tail 50 &lt;container-id&gt;
+df -h /var/lib</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root</li><li><strong>What it does:</strong> Shows etcd state, log and disk space.</li><li><strong>Why run it:</strong> Works without quorum or API server.</li><li><strong>When to use it:</strong> On every node with a failed member.</li><li><strong>Expected output:</strong> <code>Running</code>, no repeating errors.</li><li><strong>How to interpret:</strong> Peer dial errors: port 2380. Slow fsync: disk. <code>x509</code>: <a href="1-1-cluster-health-control-plane.html#s9">certificates</a>.</li></ul>
+<div class="callout s4"><span class="c-title">Managed clusters</span>
+<p>EKS, AKS and GKE run etcd for you: collect timestamped API errors and open a ticket.</p>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Count healthy members.</li>
+<li><strong>Quorum lost:</strong> repair an existing member first. Change no membership.</li>
+<li><strong>Quorum held:</strong> repair the failed member, or snapshot and replace it.</li>
+<li>Majority permanently lost: go to <a href="1-8-maintenance-disaster-recovery.html#s5">Total Control Plane Loss</a>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The first member to fail, and its log at that time, shows the cause.</p>
+<h3>6. Resolution</h3>
+<div class="callout danger"><span class="c-title">Remove only a member that is permanently dead</span>
+<p>Removing a healthy member can destroy quorum. Take a <a href="1-8-maintenance-disaster-recovery.html#s3">snapshot</a> and match the ID to the dead node first.</p>
+</div>
+<p>Remove the dead member <strong>before</strong> adding a new one: adding first raises quorum from 2 to 3.</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge mandatory">Destructive</span></span></div><pre><code># kubeadm
+etcdctl member list -w table
+etcdctl member remove &lt;member-id&gt;
+kubectl delete node &lt;node-name&gt;
+# RKE2: deleting the node also removes its etcd member
+kubectl delete node &lt;node-name&gt;</code></pre></div>
+<p>Rejoin a clean host with <a href="1-8-maintenance-disaster-recovery.html#s7">Replace a Failed Node</a>. Rollback for a wrong removal: rejoin that node with an empty data directory.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge enduser">Read-only</span></span></div><pre><code>etcdctl endpoint health --cluster
+etcdctl member list -w table</code></pre></div>
+<p>All members are <code>started</code>, none a learner.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Run 3 or 5 members in separate failure domains.</li>
+<li>Alert on any member down.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> With 2 members left, no failure is tolerated until the join completes.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 1.1.6</span>etcd NOSPACE Alarm</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 20 to 45 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">etcd</span> <span class="badge optional">Storage</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Writes fail with <code>etcdserver: mvcc: database space exceeded</code>. Reads still work.</li>
+<li>Leases cannot renew, so controllers lose leadership.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Default quota is 2 GB, and 8 GB is the suggested maximum.</li>
+<li>Free space inside the file was never defragmented.</li>
+<li>Too many objects: Events, Secrets, custom resources.</li>
+<li>A controller writes in a loop.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<p>Load the <code>etcdctl</code> helper from <a href="1-1-cluster-health-control-plane.html#s5">etcd Quorum Loss</a> first.</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node</span></div><pre><code>etcdctl alarm list
+etcdctl endpoint status --cluster -w table</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root, <code>etcdctl</code> helper</li><li><strong>What it does:</strong> Shows alarms, database size, space in use, quota.</li><li><strong>Why run it:</strong> Separates fragmentation from real data growth.</li><li><strong>When to use it:</strong> Any <code>space exceeded</code> error.</li><li><strong>Expected output:</strong> No alarm, and size well below quota.</li><li><strong>How to interpret:</strong> Large size, low <code>IN USE</code>: defragment. High <code>IN USE</code>: delete objects or raise the quota as well.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get --raw /metrics | grep -E '^apiserver_(storage_objects|resource_objects)' | sort -t' ' -k2 -g | tail -15</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on the <code>/metrics</code> URL</li><li><strong>What it does:</strong> Lists stored object counts per resource.</li><li><strong>Why run it:</strong> Finds what fills the database.</li><li><strong>When to use it:</strong> Space in use is high.</li><li><strong>Expected output:</strong> No resource far above your baseline.</li><li><strong>How to interpret:</strong> One huge resource: find its writer. The pattern covers old and new metric names.</li></ul>
+<div class="callout s4"><span class="c-title">Distribution differences</span>
+<ul>
+<li><strong>kubeadm:</strong> set <code>quota-backend-bytes</code> under <code>etcd.local.extraArgs</code>, or in the etcd manifest.</li>
+<li><strong>RKE2:</strong> set <code>etcd-arg</code> in <code>config.yaml</code>. Recent releases disarm the local alarm at start, without fixing the cause.</li>
+<li><strong>Managed:</strong> delete excess objects and contact the provider.</li>
+</ul>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Confirm the alarm and compare size with space in use.</li>
+<li>Stop the controller that floods the API.</li>
+<li>Take a <a href="1-8-maintenance-disaster-recovery.html#s3">snapshot</a>.</li>
+<li>Compact, defragment one member at a time, then disarm.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Low <code>IN USE</code> means fragmentation. High <code>IN USE</code> means object growth.</p>
+<h3>6. Resolution</h3>
+<div class="callout danger"><span class="c-title">Defragmentation blocks the member</span>
+<p>The member stops serving while it defragments. Take a snapshot, confirm all members are healthy, avoid <code>--cluster</code>, and do the leader last.</p>
+</div>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge mandatory">Destructive</span></span></div><pre><code>REV=$(etcdctl endpoint status -w json | grep -o '"revision":[0-9]*' | head -1 | cut -d: -f2)
+etcdctl compaction "$REV"
+# run on each node in turn, followers first
+etcdctl defrag --command-timeout=120s
+etcdctl endpoint health
+# once, after all members are done
+etcdctl alarm disarm</code></pre></div>
+<p>Compaction cannot be rolled back. If a member does not recover, replace it (<a href="1-1-cluster-health-control-plane.html#s5">etcd Quorum Loss</a>).</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge enduser">Read-only</span></span></div><pre><code>etcdctl alarm list
+etcdctl endpoint status --cluster -w table</code></pre></div>
+<p>The alarm list is empty and size is below quota.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert at 80 percent of <code>etcd_server_quota_backend_bytes</code>.</li>
+<li>Set object count quotas for noisy namespaces.</li>
+<li>Defragment in a maintenance window, only when much space is free.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Defragmenting several members together can cause quorum loss.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Scenario 1.1.7</span>Node Registration Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Nodes</span> <span class="badge optional">Control Plane</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>kubeadm join</code> or <code>rke2-agent</code> hangs or exits.</li>
+<li>The node is absent from <code>kubectl get nodes</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Expired bootstrap token (24 h default)</td>
+<td><code>kubeadm token list</code> is empty</td>
+</tr>
+<tr>
+<td>Port blocked: 6443, plus 9345 on RKE2</td>
+<td>Timeout from the new node</td>
+</tr>
+<tr>
+<td>Wrong CA hash or RKE2 token</td>
+<td>CA or authorization error</td>
+</tr>
+<tr>
+<td>Hostname already used</td>
+<td><code>already exists</code> or <code>Node password rejected</code></td>
+</tr>
+<tr>
+<td>Clock skew</td>
+<td><code>x509</code> not yet valid</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>curl -vk --connect-timeout 5 https://&lt;api-server&gt;:6443/livez
+curl -vk --connect-timeout 5 https://&lt;rke2-server&gt;:9345/cacerts   # RKE2 only
+timedatectl
+hostname
+journalctl -u kubelet -u rke2-agent --since "15 min ago" --no-pager | tail -40</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root</li><li><strong>What it does:</strong> Checks ports, clock, name and join log.</li><li><strong>Why run it:</strong> Covers the common causes in one pass.</li><li><strong>When to use it:</strong> First, on the node that will not join.</li><li><strong>Expected output:</strong> HTTP answers, synchronised clock, unique hostname.</li><li><strong>How to interpret:</strong> Timeout: firewall. HTTP answer but join fails: token, CA hash or name.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get csr --sort-by=.metadata.creationTimestamp
+kubectl get nodes -o wide</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>certificatesigningrequests</code></li><li><strong>What it does:</strong> Lists certificate requests and existing nodes.</li><li><strong>Why run it:</strong> Shows whether the node reached the API.</li><li><strong>When to use it:</strong> The network and token look correct.</li><li><strong>Expected output:</strong> Recent client request is <code>Approved,Issued</code>.</li><li><strong>How to interpret:</strong> No request: it never authenticated. <code>Pending</code> client request: approver problem. <code>Pending</code> serving request does not block joining.</li></ul>
+<div class="callout s4"><span class="c-title">Distribution differences</span>
+<ul>
+<li><strong>kubeadm:</strong> bootstrap token, then CSR. Control plane joins also need a certificate key, valid for 2 hours.</li>
+<li><strong>RKE2:</strong> token in <code>/var/lib/rancher/rke2/server/node-token</code>, server URL on port 9345.</li>
+<li><strong>Managed:</strong> check node role or identity mapping, subnet routes, and the bootstrap log on the instance.</li>
+</ul>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Test ports, clock and hostname.</li>
+<li>Find the first error in the join log.</li>
+<li>Check the token and CSR state.</li>
+<li>If the kubelet itself fails, use <a href="1-2-node-troubleshooting.html#s5">Kubelet Failing to Start</a>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Check in order: network, trust, token, CSR, name. The first failure is the cause.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code># kubeadm: new worker join command
+sudo kubeadm token create --print-join-command
+# kubeadm: new certificate key for a control plane join
+sudo kubeadm init phase upload-certs --upload-certs</code></pre></div>
+<div class="callout danger"><span class="c-title">Name clash</span>
+<p>Delete a Node only if the old machine is gone: its pods, and on RKE2 servers its etcd member, are removed too. Otherwise rename the new host.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl get node &lt;node-name&gt; -o yaml &gt; &lt;node-name&gt;.yaml   # backup
+kubectl delete node &lt;node-name&gt;</code></pre></div>
+<p>Rollback: restart a live kubelet to register again, then reapply labels and taints from the backup.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl wait --for=condition=Ready node/&lt;node-name&gt; --timeout=5m</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Enforce unique hostnames and time sync in provisioning.</li>
+<li>Verify requester and names before approving any CSR.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Deleting the wrong Node object evicts live workloads.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Scenario 1.1.8</span>Version Skew and Component Incompatibility</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 40 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Upgrades</span> <span class="badge optional">Control Plane</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>no matches for kind</code> errors after an upgrade.</li>
+<li>A component exits at start on upgraded nodes only.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Allowed against the API server</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Other API servers (HA)</td>
+<td>Within 1 minor version</td>
+</tr>
+<tr>
+<td>kubelet, kube-proxy</td>
+<td>Not newer, up to 3 minor older</td>
+</tr>
+<tr>
+<td>Controller manager, scheduler</td>
+<td>Not newer, up to 1 minor older</td>
+</tr>
+<tr>
+<td>kubectl</td>
+<td>1 minor newer or older</td>
+</tr>
+</tbody>
+</table></div>
+<p>Also: removed APIs, feature gates or flags, cgroup v1, containerd 1.x.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl version
+kubectl get nodes -o custom-columns=NAME:.metadata.name,KUBELET:.status.nodeInfo.kubeletVersion,RUNTIME:.status.nodeInfo.containerRuntimeVersion,OS:.status.nodeInfo.osImage</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>nodes</code></li><li><strong>What it does:</strong> Shows API server, kubelet, runtime and OS versions.</li><li><strong>Why run it:</strong> Finds every node outside the policy.</li><li><strong>When to use it:</strong> Any failure after an upgrade.</li><li><strong>Expected output:</strong> All rows inside the skew table.</li><li><strong>How to interpret:</strong> Kubelet newer than an API server: upgrade the control plane. <code>containerd://1.x</code>: upgrade the runtime.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get --raw /metrics | grep '^apiserver_requested_deprecated_apis'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on the <code>/metrics</code> URL</li><li><strong>What it does:</strong> Lists deprecated APIs requested since server start.</li><li><strong>Why run it:</strong> <code>removed_release</code> shows when clients break.</li><li><strong>When to use it:</strong> Before each upgrade, on every API server.</li><li><strong>Expected output:</strong> No rows for your target release.</li><li><strong>How to interpret:</strong> Row at or below the target: fix that client. Restarts clear the data, so check Git too.</li></ul>
+<div class="code"><div class="code-head"><span>Any cluster node</span></div><pre><code>stat -fc %T /sys/fs/cgroup/
+containerd --version</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> shell access</li><li><strong>What it does:</strong> Shows cgroup version and containerd version.</li><li><strong>Why run it:</strong> Both can stop a newer kubelet.</li><li><strong>When to use it:</strong> Kubelet fails after upgrade.</li><li><strong>Expected output:</strong> <code>cgroup2fs</code> and containerd 2.x.</li><li><strong>How to interpret:</strong> <code>tmpfs</code> means cgroup v1: the kubelet refuses to start by default since 1.35.</li></ul>
+<div class="callout s4"><span class="c-title">Version and distribution notes</span>
+<ul>
+<li>containerd 1.x lacks the <code>RuntimeConfig</code> CRI call. Kubelet fallback removal is planned for 1.39.</li>
+<li><strong>RKE2:</strong> bundles matching components, including containerd. Upgrade servers before agents.</li>
+<li><strong>Managed:</strong> check node pools and add-ons, which can lag the control plane.</li>
+</ul>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Stop the rollout.</li>
+<li>Compare versions with the skew table.</li>
+<li>Find the first fatal line, then check the changelog for it.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Compare version, flags and OS image with a node that works.</p>
+<h3>6. Resolution</h3>
+<ul>
+<li><strong>Skew:</strong> control plane first (<a href="1-8-maintenance-disaster-recovery.html#s1">Upgrade a Cluster</a>).</li>
+<li><strong>Removed API:</strong> change <code>apiVersion</code> in Git, then apply.</li>
+<li><strong>cgroup v1:</strong> rebuild the node with cgroup v2.</li>
+</ul>
+<p>Temporary cgroup v1 exception (kubeadm): back up the file, edit, restart the kubelet.</p>
+<div class="code"><div class="code-head"><span>/var/lib/kubelet/config.yaml (excerpt)</span></div><pre><code>apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+failCgroupV1: false</code></pre></div>
+<p>Rollback: restore the backup file. Do not downgrade a control plane in place: see <a href="1-8-maintenance-disaster-recovery.html#s2">Failed Upgrade</a>.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get nodes
+kubectl get --raw='/readyz?verbose'</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Check API metrics and feature gates before each upgrade.</li>
+<li>Upgrade one minor version at a time, with OS and runtime.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Fixing skew restarts components: drain and upgrade one node at a time.</p>
+  </section>
+
+  <section class="chapter" id="s9">
+    <h2><span class="ch-num">Scenario 1.1.9</span>Expired Control Plane Certificates</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 20 to 45 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Certificates</span> <span class="badge optional">Control Plane</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>x509: certificate has expired or is not yet valid</code>.</li>
+<li>Total failure, often one year after install or upgrade.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>kubeadm leaf certificates expired (1 year default).</li>
+<li>RKE2 not restarted within the renewal window.</li>
+<li>Files renewed, but static pods not restarted.</li>
+<li>Kubelet client rotation failed.</li>
+<li>Wrong host clock, or expired CA (10 years default).</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node</span></div><pre><code>date -u
+kubeadm certs check-expiration              # kubeadm
+rke2 certificate check --output table       # RKE2</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root</li><li><strong>What it does:</strong> Shows time, then expiry of each certificate.</li><li><strong>Why run it:</strong> Finds the expired file without the API.</li><li><strong>When to use it:</strong> Any <code>x509</code> expiry error.</li><li><strong>Expected output:</strong> Positive residual time, CA included.</li><li><strong>How to interpret:</strong> Leaf expired: renew it. CA expired: use <a href="1-8-maintenance-disaster-recovery.html#s6">Rotate Cluster Certificates</a>. All valid: check the served certificate.</li></ul>
+<div class="code"><div class="code-head"><span>Any cluster node</span></div><pre><code>echo | openssl s_client -connect &lt;api-server&gt;:6443 2&gt;/dev/null | openssl x509 -noout -subject -enddate
+openssl x509 -noout -enddate -in /var/lib/kubelet/pki/kubelet-client-current.pem</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root for the kubelet file</li><li><strong>What it does:</strong> Reads the served and kubelet client certificates.</li><li><strong>Why run it:</strong> Processes can hold old certificates.</li><li><strong>When to use it:</strong> After renewal, or when one node fails.</li><li><strong>Expected output:</strong> Both dates in the future.</li><li><strong>How to interpret:</strong> Old date served: restart the static pod. Kubelet file expired: issue new credentials.</li></ul>
+<div class="callout s4"><span class="c-title">Distribution differences</span>
+<ul>
+<li><strong>kubeadm:</strong> renews during upgrades only. <code>check-expiration</code> does not list the kubelet certificate.</li>
+<li><strong>RKE2:</strong> renews at service start when under 120 days remain (90 before May 2025 releases). Kubelet file: <code>/var/lib/rancher/rke2/agent/client-kubelet.crt</code>.</li>
+<li><strong>Managed:</strong> follow the provider's certificate rotation guide.</li>
+</ul>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check the clock.</li>
+<li>Check leaf and CA expiry on <strong>every</strong> control plane node.</li>
+<li>Back up, then renew one node at a time.</li>
+<li>Check kubelets, then update copied kubeconfig files.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The expiry date matches the outage start. If not, suspect the clock or an unrestarted process.</p>
+<h3>6. Resolution</h3>
+<div class="callout danger"><span class="c-title">Restarts the control plane on this node</span>
+<p>Do one node at a time, and confirm etcd health before the next, or you can lose quorum.</p>
+</div>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code># kubeadm
+sudo cp -a /etc/kubernetes /root/kubernetes-backup
+sudo kubeadm certs renew all
+sudo mkdir -p /root/manifests-hold
+sudo mv /etc/kubernetes/manifests/*.yaml /root/manifests-hold/
+sleep 30; sudo crictl ps     # wait until the four static pods are gone
+sudo mv /root/manifests-hold/*.yaml /etc/kubernetes/manifests/</code></pre></div>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code># RKE2 (agents: systemctl restart rke2-agent)
+sudo cp -a /var/lib/rancher/rke2/server/tls /root/rke2-tls-backup
+sudo systemctl restart rke2-server</code></pre></div>
+<p>Rollback: restore the backup and restart the same components. Expired kubelet client certificate: follow the <a href="https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/troubleshooting-kubeadm/#kubelet-client-cert" target="_blank" rel="noopener">kubeadm guide</a>.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge enduser">Read-only</span></span></div><pre><code>sudo kubeadm certs check-expiration
+sudo kubectl --kubeconfig /etc/kubernetes/admin.conf get nodes</code></pre></div>
+<p>RKE2: <code>rke2 certificate check</code> and <code>/etc/rancher/rke2/rke2.yaml</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert 60 and 30 days before expiry.</li>
+<li>Upgrade kubeadm clusters yearly at least.</li>
+<li>On RKE2, alert on <code>CertificateExpirationWarning</code> events.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A single-node control plane has a full API outage during the restart.</p>
+  </section>
+
+  <section class="chapter" id="s10">
+    <h2><span class="ch-num">Scenario 1.1.10</span>kubeconfig and Client Authentication Failures</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 15 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Authentication</span> <span class="badge optional">kubectl</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>You must be logged in to the server (Unauthorized)</code>.</li>
+<li><code>x509: certificate signed by unknown authority</code>.</li>
+<li>One user or pipeline fails while others work.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Wrong context or <code>KUBECONFIG</code></td>
+<td>Unexpected server URL</td>
+</tr>
+<tr>
+<td>Expired client certificate or token</td>
+<td>401</td>
+</tr>
+<tr>
+<td>Cluster rebuilt, or TLS inspection proxy</td>
+<td>Unknown authority</td>
+</tr>
+<tr>
+<td>Exec plugin missing or logged out</td>
+<td>Error starts with <code>exec:</code></td>
+</tr>
+<tr>
+<td>Authenticated but not allowed</td>
+<td>403: see <a href="1-6-security-access.html#s2">RBAC Forbidden</a></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>echo "$KUBECONFIG"
+kubectl config get-contexts
+kubectl config view --minify
+kubectl auth whoami</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> local kubeconfig only</li><li><strong>What it does:</strong> Shows active context, server and authenticated identity.</li><li><strong>Why run it:</strong> Wrong context is the most common cause.</li><li><strong>When to use it:</strong> First, for any single-client failure.</li><li><strong>Expected output:</strong> Correct server, and your user name.</li><li><strong>How to interpret:</strong> Wrong server: switch context. <code>Unauthorized</code>: credentials. Valid name but 403: RBAC.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl config view --minify --raw -o jsonpath='{.users[0].user.client-certificate-data}' | base64 -d | openssl x509 -noout -subject -enddate
+kubectl get --raw=/version -v=6</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> local kubeconfig only</li><li><strong>What it does:</strong> Decodes the client certificate, then traces one request.</li><li><strong>Why run it:</strong> Shows expiry, URL and HTTP status.</li><li><strong>When to use it:</strong> The context is correct but access fails.</li><li><strong>Expected output:</strong> Future end date, and status 200.</li><li><strong>How to interpret:</strong> Expired: issue a new file. Empty: a token, file path or exec plugin is used.</li></ul>
+<div class="callout warn"><span class="c-title">Do not share raw output</span>
+<p><code>kubectl config view --raw</code> prints private keys and tokens. Never paste it, and never &quot;fix&quot; TLS with <code>--insecure-skip-tls-verify</code>.</p>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check context and server URL.</li>
+<li>Test with another known-good kubeconfig. If it also fails, use <a href="1-1-cluster-health-control-plane.html#s2">API Server Unreachable</a>.</li>
+<li>Check expiry, exec plugin, CA and <code>HTTPS_PROXY</code>.</li>
+<li>For server-side 401, use <a href="1-6-security-access.html#s1">API Authentication Failures</a>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Another identity works here: the credential. The same file works elsewhere: machine, proxy or plugin.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>cp ~/.kube/config ~/.kube/config.bak
+kubectl config use-context &lt;context-name&gt;
+# managed clusters
+aws eks update-kubeconfig --name &lt;cluster-name&gt; --region &lt;region&gt;
+az aks get-credentials --resource-group &lt;group&gt; --name &lt;cluster-name&gt;
+gcloud container clusters get-credentials &lt;cluster-name&gt; --location &lt;location&gt;</code></pre></div>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code># kubeadm: personal kubeconfig, still needs RBAC
+sudo kubeadm kubeconfig user --client-name &lt;user-name&gt; --validity-period 24h &gt; &lt;user-name&gt;.conf</code></pre></div>
+<ul>
+<li><strong>RKE2:</strong> copy <code>/etc/rancher/rke2/rke2.yaml</code> (full admin) and replace <code>127.0.0.1</code>.</li>
+<li><strong>AKS</strong> with Entra ID needs <code>kubelogin</code>. <strong>GKE</strong> needs <code>gke-gcloud-auth-plugin</code>.</li>
+</ul>
+<p>Rollback: <code>cp ~/.kube/config.bak ~/.kube/config</code>.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl auth whoami
+kubectl auth can-i --list -n &lt;namespace&gt;</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Use OIDC or cloud identity for people, not shared <code>admin.conf</code>.</li>
+<li>Keep one tested emergency kubeconfig offline.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Low Risk.</strong> Changes are local. The danger is commands in the wrong context.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://kubernetes.io/docs/reference/using-api/health-checks/" target="_blank" rel="noopener">Kubernetes API health endpoints</a></li>
+<li><a href="https://kubernetes.io/releases/version-skew-policy/" target="_blank" rel="noopener">Version skew policy</a></li>
+<li><a href="https://kubernetes.io/docs/reference/using-api/deprecation-guide/" target="_blank" rel="noopener">Deprecated API migration guide</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/administer-cluster/configure-upgrade-etcd/" target="_blank" rel="noopener">Operating etcd clusters for Kubernetes</a></li>
+<li><a href="https://etcd.io/docs/v3.6/op-guide/maintenance/" target="_blank" rel="noopener">etcd 3.6 maintenance</a></li>
+<li><a href="https://etcd.io/docs/v3.6/op-guide/runtime-configuration/" target="_blank" rel="noopener">etcd 3.6 runtime reconfiguration</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/kubeadm-certs/" target="_blank" rel="noopener">Certificate management with kubeadm</a></li>
+<li><a href="https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/troubleshooting-kubeadm/#kubelet-client-cert" target="_blank" rel="noopener">Troubleshooting kubeadm: kubelet client certificate rotation</a></li>
+<li><a href="https://docs.rke2.io/security/certificates" target="_blank" rel="noopener">RKE2 certificate management</a></li>
+<li><a href="https://docs.rke2.io/security/token" target="_blank" rel="noopener">RKE2 token management</a></li>
+<li><a href="https://docs.rke2.io/install/ha" target="_blank" rel="noopener">RKE2 high availability</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

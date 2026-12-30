@@ -1,0 +1,1379 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pod &amp; Workload Troubleshooting · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="1-3-pod-workload-troubleshooting.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 1 · Kubernetes Cluster · 1.3</div>
+    <h1>Pod &amp; Workload Troubleshooting</h1>
+    <p>Every common pod failure state plus Deployments, StatefulSets, DaemonSets, Jobs, scheduling and resource limits.</p>
+    <div class="hero-chips"><span>Kubernetes</span><span>Workloads</span><span>Troubleshooting</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>This page maps each pod status and workload controller fault to its cause and fix. If many workloads fail at once, start with <a href="1-9-incident-techniques-command-reference.html#s2">Incident Isolation</a>.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>CrashLoopBackOff</code></td>
+<td><code>kubectl logs &lt;pod-name&gt; --previous</code></td>
+<td><a href="1-3-pod-workload-troubleshooting.html#s1">Restart loops</a></td>
+</tr>
+<tr>
+<td><code>ImagePullBackOff</code>, <code>ErrImagePull</code></td>
+<td><code>kubectl describe pod &lt;pod-name&gt;</code></td>
+<td><a href="1-3-pod-workload-troubleshooting.html#s2">Image pulls</a></td>
+</tr>
+<tr>
+<td><code>Pending</code></td>
+<td><code>kubectl describe pod &lt;pod-name&gt;</code></td>
+<td><a href="1-3-pod-workload-troubleshooting.html#s3">Pending</a></td>
+</tr>
+<tr>
+<td><code>CreateContainerConfigError</code></td>
+<td><code>kubectl describe pod &lt;pod-name&gt;</code></td>
+<td><a href="1-3-pod-workload-troubleshooting.html#s4">Config errors</a></td>
+</tr>
+<tr>
+<td><code>ContainerCreating</code></td>
+<td><code>kubectl events --for pod/&lt;pod-name&gt;</code></td>
+<td><a href="1-3-pod-workload-troubleshooting.html#s5">ContainerCreating</a></td>
+</tr>
+<tr>
+<td><code>OOMKilled</code> or <code>Evicted</code></td>
+<td><code>kubectl describe pod &lt;pod-name&gt;</code></td>
+<td><a href="1-3-pod-workload-troubleshooting.html#s6">OOMKilled</a>, <a href="1-3-pod-workload-troubleshooting.html#s7">Evicted</a></td>
+</tr>
+<tr>
+<td><code>Init:0/1</code>, <code>Init:CrashLoopBackOff</code></td>
+<td><code>kubectl logs &lt;pod-name&gt; -c &lt;init-container&gt;</code></td>
+<td><a href="1-3-pod-workload-troubleshooting.html#s8">Init containers</a></td>
+</tr>
+<tr>
+<td><code>Running</code> but not Ready</td>
+<td><code>kubectl describe pod &lt;pod-name&gt;</code></td>
+<td><a href="1-3-pod-workload-troubleshooting.html#s9">Probes</a></td>
+</tr>
+<tr>
+<td>Rollout does not finish</td>
+<td><code>kubectl rollout status deployment/&lt;deployment-name&gt;</code></td>
+<td><a href="1-3-pod-workload-troubleshooting.html#s10">Deployment</a>, <a href="1-3-pod-workload-troubleshooting.html#s12">StatefulSet</a></td>
+</tr>
+<tr>
+<td>Fewer pods than desired, none Pending</td>
+<td><code>kubectl describe rs &lt;replicaset-name&gt;</code></td>
+<td><a href="1-3-pod-workload-troubleshooting.html#s11">ReplicaSet</a>, <a href="1-3-pod-workload-troubleshooting.html#s13">DaemonSet</a></td>
+</tr>
+<tr>
+<td>Job failed or CronJob silent</td>
+<td><code>kubectl describe cronjob &lt;cronjob-name&gt;</code></td>
+<td><a href="1-3-pod-workload-troubleshooting.html#s14">Jobs</a></td>
+</tr>
+<tr>
+<td><code>Terminating</code> for a long time</td>
+<td><code>kubectl get pod &lt;pod-name&gt; -o yaml</code></td>
+<td><a href="1-3-pod-workload-troubleshooting.html#s17">Terminating</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Scenario 1.3.1</span>CrashLoopBackOff and Restart Loops</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Pods</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Pod status is <code>CrashLoopBackOff</code>, <code>Error</code> or <code>Completed</code>, and <code>RESTARTS</code> grows.</li>
+<li>Events show reason <code>BackOff</code>: <code>Back-off restarting failed container</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Exit code</th>
+<th>Meaning</th>
+<th>Look at</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>Process finished normally</td>
+<td>Wrong command, or the workload should be a Job</td>
+</tr>
+<tr>
+<td>1</td>
+<td>Application error</td>
+<td>Previous logs, configuration, dependencies</td>
+</tr>
+<tr>
+<td>125</td>
+<td>Container tool failed (<code>docker run</code>, <code>podman run</code> convention)</td>
+<td>Wrapper scripts: the kubelet does not set it</td>
+</tr>
+<tr>
+<td>126</td>
+<td>Command found, not executable</td>
+<td>File mode, wrong interpreter</td>
+</tr>
+<tr>
+<td>127</td>
+<td>Command not found by the shell</td>
+<td>Path, missing binary in the image</td>
+</tr>
+<tr>
+<td>137</td>
+<td>SIGKILL (128+9)</td>
+<td><a href="1-3-pod-workload-troubleshooting.html#s6">OOMKilled</a>, failed liveness probe, grace period exceeded</td>
+</tr>
+<tr>
+<td>139</td>
+<td>SIGSEGV (128+11)</td>
+<td>Native crash, library or architecture mismatch</td>
+</tr>
+<tr>
+<td>143</td>
+<td>SIGTERM (128+15)</td>
+<td>Normal stop, or a liveness probe kill</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pod &lt;pod-name&gt; -n &lt;namespace&gt; -o jsonpath='{range .status.containerStatuses[*]}{.name}{"\t"}{.restartCount}{"\t"}{.lastState.terminated.exitCode}{"\t"}{.lastState.terminated.reason}{"\t"}{.lastState.terminated.finishedAt}{"\n"}{end}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code></li><li><strong>What it does:</strong> Prints restarts, last exit code and reason per container.</li><li><strong>Why run it:</strong> The exit code selects the branch.</li><li><strong>When to use it:</strong> First command for any restarting pod.</li><li><strong>Expected output:</strong> Empty exit code on a container that never restarted.</li><li><strong>How to interpret:</strong> <code>OOMKilled</code> means memory. <code>Error</code> with 137 means an external kill. <code>StartError</code> means the process never started.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl logs &lt;pod-name&gt; -n &lt;namespace&gt; -c &lt;container-name&gt; --previous --tail=100</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code> and <code>pods/log</code></li><li><strong>What it does:</strong> Shows output of the crashed container instance.</li><li><strong>Why run it:</strong> Current logs may be empty after a restart.</li><li><strong>When to use it:</strong> Exit code is known, cause is not.</li><li><strong>Expected output:</strong> A stack trace or fatal message near the end.</li><li><strong>How to interpret:</strong> Empty output suggests a start failure or a kill: read the events. Connection errors point to a dependency.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Record exit code, reason and previous logs before changing anything.</li>
+<li>For 137 or 143, search events for <code>Unhealthy</code> and <code>Killing</code>.</li>
+<li>Compare the first crash time with the last rollout or config change.</li>
+<li>Compare replicas: one failing suggests the node, all suggest the release.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The cause explains the exit code and matches the time of the first crash.</p>
+<h3>6. Resolution</h3>
+<p>Debug on a copy, so the original stays untouched. The copy uses real Secrets and may reach production systems.</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge config">Diagnostic</span></span></div><pre><code>kubectl debug &lt;pod-name&gt; -n &lt;namespace&gt; -it --copy-to=&lt;pod-name&gt;-debug --container=&lt;container-name&gt; -- sh
+kubectl delete pod &lt;pod-name&gt;-debug -n &lt;namespace&gt;</code></pre></div>
+<p>If a release caused it, roll back as in <a href="1-3-pod-workload-troubleshooting.html#s10">Deployment Rollout Stuck</a>. Otherwise fix the command, config or dependency.</p>
+<h3>7. Verification</h3>
+<ul>
+<li>Pod stays Ready without restarts for more than 10 minutes.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Set <code>terminationMessagePolicy: FallbackToLogsOnError</code>.</li>
+<li>Retry dependencies inside the application instead of exiting.</li>
+</ul>
+<div class="callout s4"><span class="c-title">Backoff limit</span>
+<p>Restart delay doubles from 10s to 5 minutes. From 1.35 the kubelet field <code>crashLoopBackOff.maxContainerRestartPeriod</code> can lower the maximum per node (beta).</p>
+</div>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Diagnosis is read-only. A debug copy can touch live dependencies.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Scenario 1.3.2</span>ImagePullBackOff and ErrImagePull</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 20 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Images</span> <span class="badge optional">Registry</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Status alternates between <code>ErrImagePull</code> and <code>ImagePullBackOff</code>.</li>
+<li>Events show reason <code>Failed</code> with <code>Failed to pull image</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Text in the event</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>not found</code>, <code>manifest unknown</code></td>
+<td>Wrong name, tag or digest, or image deleted</td>
+</tr>
+<tr>
+<td><code>401 Unauthorized</code>, <code>403 Forbidden</code>, <code>pull access denied</code></td>
+<td>Missing or expired credentials</td>
+</tr>
+<tr>
+<td><code>x509:</code></td>
+<td>Registry CA not trusted by the node</td>
+</tr>
+<tr>
+<td><code>429 Too Many Requests</code></td>
+<td>Registry rate limit</td>
+</tr>
+<tr>
+<td><code>no match for platform in manifest</code></td>
+<td>Image not built for the node architecture</td>
+</tr>
+<tr>
+<td><code>i/o timeout</code>, <code>no such host</code></td>
+<td>Node egress, proxy or DNS</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>InvalidImageName</code> is a malformed reference. <code>ErrImageNeverPull</code> means <code>imagePullPolicy: Never</code> and no local image.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl events -n &lt;namespace&gt; --for pod/&lt;pod-name&gt; --types=Warning</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>events</code></li><li><strong>What it does:</strong> Lists warning events for one pod.</li><li><strong>Why run it:</strong> The runtime error text names the failing layer.</li><li><strong>When to use it:</strong> First command for any pull failure.</li><li><strong>Expected output:</strong> One <code>Failed</code> event with the full registry error.</li><li><strong>How to interpret:</strong> Match the text with the table above.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>sudo crictl pull &lt;image&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> root</li><li><strong>What it does:</strong> Pulls the image through the node's container runtime.</li><li><strong>Why run it:</strong> Uses the node's proxy, CA and mirror settings.</li><li><strong>When to use it:</strong> The image exists but only some nodes fail.</li><li><strong>Expected output:</strong> <code>Image is up to date for</code> and a digest.</li><li><strong>How to interpret:</strong> Same TLS or timeout error proves a node problem. Success points to pull Secrets. A 401 is normal here for private images.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the event text.</li>
+<li>Count failing nodes: one node, one architecture, or all.</li>
+<li>For 401 or 403, follow <a href="1-6-security-access.html#s6">Image Pull Secret Failures</a>.</li>
+<li>For <code>x509</code> or timeout, test from the node as above.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Same image fails everywhere: registry, tag or credentials. It fails on some nodes only: node trust, egress or architecture.</p>
+<h3>6. Resolution</h3>
+<p>Correct the image, preferably in Git:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl set image deployment/&lt;deployment-name&gt; -n &lt;namespace&gt; &lt;container-name&gt;=&lt;registry&gt;/&lt;repository&gt;:&lt;tag&gt;</code></pre></div>
+<p>Rollback: <code>kubectl rollout undo deployment/&lt;deployment-name&gt; -n &lt;namespace&gt;</code>. For a rate limit, authenticate the pull or use a mirror.</p>
+<h3>7. Verification</h3>
+<ul>
+<li>Events show <code>Pulled</code>, then <code>Started</code>.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Pin digests and block registry cleanup of deployed images.</li>
+<li>Use a pull-through cache for public images.</li>
+</ul>
+<div class="callout s4"><span class="c-title">Cached private images</span>
+<p>From 1.35 (beta) a pod without valid credentials can fail even when the image is on the node.</p>
+</div>
+<h3>9. Production Risk</h3>
+<p><strong>Low Risk.</strong> Running pods are not affected, but drains and scale-outs fail until it is fixed.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Scenario 1.3.3</span>Pods Stuck in Pending</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Scheduling</span> <span class="badge optional">Capacity</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Pod is <code>Pending</code> and <code>NODE</code> shows <code>&lt;none&gt;</code>.</li>
+<li>Events show <code>FailedScheduling</code> with <code>0/12 nodes are available: ...</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Event text</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Insufficient cpu</code>, <code>Insufficient memory</code></td>
+<td>Requests exceed free allocatable</td>
+</tr>
+<tr>
+<td><code>untolerated taint</code></td>
+<td>Missing toleration, or cordoned or unhealthy nodes</td>
+</tr>
+<tr>
+<td><code>didn't match Pod's node affinity/selector</code></td>
+<td>Label missing or wrong</td>
+</tr>
+<tr>
+<td><code>pod has unbound immediate PersistentVolumeClaims</code></td>
+<td><a href="1-5-storage.html#s1">PVC Pending</a></td>
+</tr>
+<tr>
+<td><code>volume node affinity conflict</code> or <code>didn't match PersistentVolume's node affinity</code></td>
+<td>Volume is in another zone</td>
+</tr>
+<tr>
+<td><code>pod anti-affinity</code>, <code>topology spread</code></td>
+<td><a href="1-3-pod-workload-troubleshooting.html#s15">Placement conflicts</a></td>
+</tr>
+</tbody>
+</table></div>
+<p>Wording varies by version. Status <code>SchedulingGated</code> means <code>schedulingGates</code> are still set.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl events -n &lt;namespace&gt; --for pod/&lt;pod-name&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>events</code></li><li><strong>What it does:</strong> Shows scheduler messages for the pod.</li><li><strong>Why run it:</strong> It counts nodes rejected per reason.</li><li><strong>When to use it:</strong> First command for a Pending pod.</li><li><strong>Expected output:</strong> One <code>FailedScheduling</code> line covering all nodes.</li><li><strong>How to interpret:</strong> The counts show which rule blocks most nodes. No event at all means a scheduler fault: <a href="1-1-cluster-health-control-plane.html#s4">Scheduler Not Placing Pods</a>.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl describe node &lt;node-name&gt; | grep -A 12 "Allocated resources"
+kubectl get nodes -o custom-columns='NAME:.metadata.name,CPU:.status.allocatable.cpu,MEM:.status.allocatable.memory,TAINTS:.spec.taints[*].key'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>nodes</code> and <code>list</code> on <code>pods</code> (cluster-scoped)</li><li><strong>What it does:</strong> Compares requested resources with allocatable, and lists taints.</li><li><strong>Why run it:</strong> The scheduler uses requests, not real usage.</li><li><strong>When to use it:</strong> Events mention <code>Insufficient</code> or taints.</li><li><strong>Expected output:</strong> At least one untainted node with free requests.</li><li><strong>How to interpret:</strong> Requests near 100 percent mean no room, even if <code>kubectl top</code> looks idle.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the event and pick the largest rejection count.</li>
+<li>Check that the pod's request fits on any empty node.</li>
+<li>Compare taints with tolerations, and labels with selectors.</li>
+<li>For volumes, compare the PV zone with free nodes.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The cause is the one rule that, once removed, leaves at least one node. A pod can be blocked by several rules together.</p>
+<h3>6. Resolution</h3>
+<p>Prefer adding capacity or lowering oversized requests in Git. If nodes were left cordoned after maintenance:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl uncordon &lt;node-name&gt;</code></pre></div>
+<p>Rollback: <code>kubectl cordon &lt;node-name&gt;</code>. Confirm first that maintenance is finished.</p>
+<h3>7. Verification</h3>
+<ul>
+<li>Event <code>Scheduled</code> appears and <code>NODE</code> is set.</li>
+<li>No other pod was preempted: check for <code>Preempted</code> events.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert on pods Pending for more than 5 minutes.</li>
+<li>Keep N+1 headroom: <a href="1-7-resource-performance.html#s5">Capacity Planning</a>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Removing taints or raising priority can displace other workloads.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Scenario 1.3.4</span>CreateContainerConfigError</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 10 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">ConfigMap</span> <span class="badge optional">Secrets</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Status is <code>CreateContainerConfigError</code>. The image is pulled, the container never starts.</li>
+<li>Events show reason <code>Failed</code> with the missing object or key.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Event text</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>configmap &quot;x&quot; not found</code>, <code>secret &quot;x&quot; not found</code></td>
+<td>Object missing in this namespace</td>
+</tr>
+<tr>
+<td><code>couldn't find key X in ConfigMap</code> (or <code>Secret</code>)</td>
+<td>Key renamed or misspelled</td>
+</tr>
+<tr>
+<td><code>container has runAsNonRoot and image will run as root</code></td>
+<td>Image user is root</td>
+</tr>
+<tr>
+<td><code>image has non-numeric user</code></td>
+<td>Image uses a user name, not a UID</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pod &lt;pod-name&gt; -n &lt;namespace&gt; -o jsonpath='{range .status.containerStatuses[*]}{.name}{"\t"}{.state.waiting.reason}{"\t"}{.state.waiting.message}{"\n"}{end}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code></li><li><strong>What it does:</strong> Prints the waiting reason and message per container.</li><li><strong>Why run it:</strong> The message names the exact object or key.</li><li><strong>When to use it:</strong> Status is <code>CreateContainerConfigError</code>.</li><li><strong>Expected output:</strong> One container with a clear message.</li><li><strong>How to interpret:</strong> <code>not found</code> means the object is missing. <code>couldn't find key</code> means only the key is wrong.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl describe configmap &lt;configmap-name&gt; -n &lt;namespace&gt;
+kubectl describe secret &lt;secret-name&gt; -n &lt;namespace&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>configmaps</code> and <code>secrets</code></li><li><strong>What it does:</strong> Lists the keys. Secret values stay hidden.</li><li><strong>Why run it:</strong> Confirms namespace, name and key spelling.</li><li><strong>When to use it:</strong> The message names an object or key.</li><li><strong>Expected output:</strong> The key exactly as used in the pod spec.</li><li><strong>How to interpret:</strong> <code>NotFound</code> means it was never created here, or was pruned. Compare hash suffixes when Kustomize generates the name.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the message.</li>
+<li>Check the object in the same namespace as the pod.</li>
+<li>Find who owns the object: Git, External Secrets, or manual.</li>
+<li>For user errors, go to <a href="1-6-security-access.html#s8">SecurityContext Permission Denied</a>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Find why the object is missing, not only that it is. Typical: a failed secret sync, a prune, or a stale <a href="3-5-configmaps-secrets.html#s3">hash suffix</a>.</p>
+<h3>6. Resolution</h3>
+<p>Restore the object from its source of truth. The kubelet retries by itself, so no pod restart is needed.</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl diff -f &lt;manifest-file&gt;
+kubectl apply -f &lt;manifest-file&gt;</code></pre></div>
+<p>Rollback: re-apply the previous manifest from Git.</p>
+<h3>7. Verification</h3>
+<ul>
+<li>Container moves to <code>Running</code> within a few minutes.</li>
+<li><code>kubectl rollout status</code> completes.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Deploy configuration before or with the workload.</li>
+<li>Use <code>optional: true</code> only when the application handles absence.</li>
+</ul>
+<div class="callout info"><span class="c-title">Volumes behave differently</span>
+<p>A missing ConfigMap or Secret used as a volume gives <code>FailedMount</code> and <a href="1-3-pod-workload-troubleshooting.html#s5">ContainerCreating</a> instead.</p>
+</div>
+<h3>9. Production Risk</h3>
+<p><strong>Low Risk.</strong> Old replicas keep serving, unless they restart and need the same missing object.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 1.3.5</span>Pod Stuck in ContainerCreating</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">CNI</span> <span class="badge optional">Storage</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Pod has a node but stays in <code>ContainerCreating</code> for minutes.</li>
+<li>Events show <code>FailedCreatePodSandBox</code>, <code>FailedMount</code> or <code>FailedAttachVolume</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Event reason</th>
+<th>Cause</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>FailedCreatePodSandBox</code></td>
+<td>CNI down, pod IPs exhausted, pause image not pullable</td>
+<td><a href="1-4-networking.html#s10">CNI</a></td>
+</tr>
+<tr>
+<td><code>NetworkNotReady</code></td>
+<td>CNI not initialised on the node</td>
+<td><a href="1-4-networking.html#s10">CNI</a></td>
+</tr>
+<tr>
+<td><code>FailedMount</code></td>
+<td>Missing ConfigMap or Secret, NFS or CSI fault</td>
+<td><a href="1-5-storage.html#s5">Mounts</a></td>
+</tr>
+<tr>
+<td><code>FailedAttachVolume</code></td>
+<td><code>Multi-Attach error</code>, stuck attachment</td>
+<td><a href="1-5-storage.html#s6">Multi-Attach</a></td>
+</tr>
+<tr>
+<td><code>Pulling</code> only</td>
+<td>Large image still downloading</td>
+<td><a href="1-3-pod-workload-troubleshooting.html#s2">Images</a></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pods -A -o wide --field-selector status.phase=Pending</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>pods</code> (all namespaces)</li><li><strong>What it does:</strong> Lists all Pending pods with their nodes.</li><li><strong>Why run it:</strong> <code>ContainerCreating</code> is phase <code>Pending</code> with a node assigned.</li><li><strong>When to use it:</strong> First, to see the scope.</li><li><strong>Expected output:</strong> Few or no pods.</li><li><strong>How to interpret:</strong> Many pods on one node mean a node or CNI fault. One workload on many nodes means its volume or config.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>sudo crictl pods --name &lt;pod-name&gt;
+sudo journalctl -u kubelet --since "15 min ago" --no-pager | grep &lt;pod-name&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root</li><li><strong>What it does:</strong> Shows sandbox state and kubelet errors for the pod.</li><li><strong>Why run it:</strong> Events are rate limited, the log is complete.</li><li><strong>When to use it:</strong> Events are missing or too short.</li><li><strong>Expected output:</strong> One sandbox in state <code>Ready</code>.</li><li><strong>How to interpret:</strong> No sandbox means CNI or runtime. A <code>Ready</code> sandbox without containers means volumes or images. On RKE2 read <code>kubelet.log</code> instead.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the newest warning event (command in <a href="1-3-pod-workload-troubleshooting.html#s3">Pending</a>).</li>
+<li>Sandbox errors: check CNI pods on that node.</li>
+<li>Mount errors: check object, CSI node pod, then backend.</li>
+<li>Attach errors: find which node still holds the volume.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Order is attach and mount volumes, create sandbox, pull images, start. The first failing step is the cause.</p>
+<h3>6. Resolution</h3>
+<p>Fix the layer from the table. If only the CNI pod on that node is broken, replace it:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl delete pod &lt;cni-pod-name&gt; -n &lt;cni-namespace&gt;</code></pre></div>
+<p>Its DaemonSet recreates it. New pods on that node cannot start meanwhile, so do one node at a time. If it does not recover, cordon the node.</p>
+<h3>7. Verification</h3>
+<ul>
+<li>Pod reaches <code>Running</code> and has an IP.</li>
+<li>A new test pod starts on the same node.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert on free pod IPs per node and subnet.</li>
+<li>Monitor CSI and CNI DaemonSets for unavailable pods.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Restarting a CNI pod can interrupt new connections on that node with some plugins.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 1.3.6</span>OOMKilled Containers</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Memory</span> <span class="badge optional">Performance</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Last state is <code>Terminated</code>, reason <code>OOMKilled</code>, exit code 137.</li>
+<li>Restarts follow load, a schedule, or a slow memory rise.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Memory limit lower than real peak usage.</li>
+<li>JVM heap sized without room for metaspace, threads and direct buffers.</li>
+<li>Go runtime unaware of the limit: <code>GOMEMLIMIT</code> not set.</li>
+<li>Memory leak: <a href="1-7-resource-performance.html#s3">Memory Leaks</a>.</li>
+<li>Files in <code>emptyDir</code> with <code>medium: Memory</code>, which count as container memory.</li>
+<li>Whole node out of memory: <a href="1-7-resource-performance.html#s4">Node-Level OOM</a>.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<p>Confirm the reason with the exit code command in <a href="1-3-pod-workload-troubleshooting.html#s1">CrashLoopBackOff</a>, then:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl top pod &lt;pod-name&gt; -n &lt;namespace&gt; --containers</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods.metrics.k8s.io</code>, metrics-server</li><li><strong>What it does:</strong> Shows current working set per container.</li><li><strong>Why run it:</strong> The working set is close to what the limit sees.</li><li><strong>When to use it:</strong> The pod is running again.</li><li><strong>Expected output:</strong> Steady usage below about 80 percent of the limit.</li><li><strong>How to interpret:</strong> Constant growth suggests a leak. Quick spikes may not show: use Prometheus history.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl exec &lt;pod-name&gt; -n &lt;namespace&gt; -c &lt;container-name&gt; -- cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.events</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> <code>create</code> on <code>pods/exec</code></li><li><strong>What it does:</strong> Reads limit, peak usage and OOM counters.</li><li><strong>Why run it:</strong> Kernel numbers include short spikes.</li><li><strong>When to use it:</strong> <code>top</code> looks normal but kills continue.</li><li><strong>Expected output:</strong> <code>oom_kill 0</code> and a peak below the limit.</li><li><strong>How to interpret:</strong> <code>oom_kill</code> above 0 in a running container means a child process was killed. Counters reset with the container. Needs cgroup v2.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Confirm <code>OOMKilled</code>. Exit 137 with <code>Error</code> is a different kill.</li>
+<li>Compare peak usage with the limit.</li>
+<li>Check shape: spike, step after a release, or slow climb.</li>
+<li>Compare runtime settings with the limit.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>A stable plateau above the limit means the limit is wrong. Growth without a plateau means a leak.</p>
+<h3>6. Resolution</h3>
+<p>Raise the limit in Git and tune the runtime:</p>
+<div class="code"><div class="code-head"><span>Container excerpt: Java and Go</span></div><pre><code>resources:
+  requests: {memory: 1Gi}
+  limits: {memory: 1Gi}
+env:
+- name: JAVA_TOOL_OPTIONS
+  value: "-XX:MaxRAMPercentage=70"
+- name: GOMEMLIMIT
+  value: "900MiB"</code></pre></div>
+<p>Use only the variable for your runtime. For relief without a restart, use <a href="1-3-pod-workload-troubleshooting.html#s16">in-place resize</a>. Rollback: revert the commit.</p>
+<h3>7. Verification</h3>
+<ul>
+<li>No new <code>OOMKilled</code> through one full peak period.</li>
+<li>Working set levels off below the limit.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Set memory request equal to limit for critical services.</li>
+<li>Alert at 85 percent of the memory limit.</li>
+</ul>
+<div class="callout s4"><span class="c-title">cgroup v2</span>
+<p>All processes in the container are killed together by default. The kubelet option <code>singleProcessOOMKill</code> changes this.</p>
+</div>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Changing the template restarts pods. Higher limits without higher requests overcommit the node.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Scenario 1.3.7</span>Evicted Pods</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Eviction</span> <span class="badge optional">Nodes</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Pods show <code>Evicted</code>: phase <code>Failed</code>, reason <code>Evicted</code>.</li>
+<li>Message starts with <code>The node was low on resource:</code> or names an exceeded limit.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Message</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>low on resource: memory</code></td>
+<td><a href="1-2-node-troubleshooting.html#s2">MemoryPressure</a></td>
+</tr>
+<tr>
+<td><code>low on resource: ephemeral-storage</code></td>
+<td><a href="1-2-node-troubleshooting.html#s3">DiskPressure</a></td>
+</tr>
+<tr>
+<td><code>exceeded its local ephemeral storage limit</code></td>
+<td>Container logs or writable layer too large</td>
+</tr>
+<tr>
+<td><code>Usage of EmptyDir volume ... exceeds the limit</code></td>
+<td><code>sizeLimit</code> reached</td>
+</tr>
+</tbody>
+</table></div>
+<p>Under node pressure, pods using more than their requests go first, then by priority. <code>BestEffort</code> pods are always in that first group.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pods -A --field-selector status.phase=Failed -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,NODE:.spec.nodeName,REASON:.status.reason,MESSAGE:.status.message'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>pods</code> (all namespaces)</li><li><strong>What it does:</strong> Lists failed pods with node, reason and message.</li><li><strong>Why run it:</strong> Shows node pressure versus pod limits.</li><li><strong>When to use it:</strong> Before any cleanup.</li><li><strong>Expected output:</strong> No rows with reason <code>Evicted</code>.</li><li><strong>How to interpret:</strong> One node repeated means node pressure. One workload on many nodes means its own usage.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get --raw "/api/v1/nodes/&lt;node-name&gt;/proxy/stats/summary" | jq -r '.pods[] | [.podRef.namespace, .podRef.name, (."ephemeral-storage".usedBytes // 0)] | @tsv' | sort -t$'\t' -k3 -nr | head</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>nodes/proxy</code></li><li><strong>What it does:</strong> Ranks pods on a node by ephemeral storage.</li><li><strong>Why run it:</strong> <code>kubectl top</code> does not show disk usage.</li><li><strong>When to use it:</strong> The message names ephemeral storage.</li><li><strong>Expected output:</strong> No pod far above its request.</li><li><strong>How to interpret:</strong> The top pod is the likely source, even if another pod was evicted.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Save the messages.</li>
+<li>Group by node and by workload.</li>
+<li>Check node conditions now: pressure may be over.</li>
+<li>Find the real consumer, not only the victim.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The evicted pod is often a victim. The cause is the pod or host process whose usage grew first.</p>
+<h3>6. Resolution</h3>
+<p>Set realistic requests and limits, including <code>ephemeral-storage</code>, in Git. Then clean up:</p>
+<div class="callout danger"><span class="c-title">Cleanup removes evidence</span>
+<p>The command deletes all <code>Failed</code> pods in the namespace, including failed Job pods and their logs. There is no rollback. Save the list and logs first.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl get pods -n &lt;namespace&gt; --field-selector status.phase=Failed -o yaml &gt; failed-pods.yaml
+kubectl delete pods -n &lt;namespace&gt; --field-selector status.phase=Failed</code></pre></div>
+<h3>7. Verification</h3>
+<ul>
+<li>Node pressure conditions are <code>False</code>.</li>
+<li>No new evictions for one hour, and replicas match the desired count.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Set <code>sizeLimit</code> on every <code>emptyDir</code>.</li>
+<li>Use PriorityClass for critical services.</li>
+</ul>
+<div class="callout warn"><span class="c-title">PDBs do not protect here</span>
+<p>Node-pressure eviction ignores PodDisruptionBudgets.</p>
+</div>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Evictions can cascade when replacements overload the next node.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Scenario 1.3.8</span>Init Container Failures</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Pods</span> <span class="badge optional">Sidecar</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>Init:0/2</code>: the first init container has not finished.</li>
+<li><code>Init:Error</code> or <code>Init:CrashLoopBackOff</code>: an init container fails repeatedly.</li>
+<li><code>PodInitializing</code>: init is complete, main containers are being prepared.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Waits for a dependency: DNS, database, Service.</li>
+<li>Migration fails or waits for a lock.</li>
+<li>NetworkPolicy blocks the init container.</li>
+<li>Native sidecar never becomes started, so the next container waits.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pod &lt;pod-name&gt; -n &lt;namespace&gt; -o jsonpath='{range .status.initContainerStatuses[*]}{.name}{"\tstarted="}{.started}{"\tready="}{.ready}{"\t"}{.state}{"\n"}{end}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code></li><li><strong>What it does:</strong> Shows state of each init container in order.</li><li><strong>Why run it:</strong> They run one after another.</li><li><strong>When to use it:</strong> Status starts with <code>Init:</code>.</li><li><strong>Expected output:</strong> Regular ones terminated with exit code 0, sidecars started.</li><li><strong>How to interpret:</strong> The first unfinished entry is the blocker. A running sidecar with <code>started=false</code> has a failing <code>startupProbe</code>.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl logs &lt;pod-name&gt; -n &lt;namespace&gt; -c &lt;init-container&gt; --tail=100</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods/log</code></li><li><strong>What it does:</strong> Shows output of the blocking init container.</li><li><strong>Why run it:</strong> <code>kubectl logs</code> without <code>-c</code> picks a main container.</li><li><strong>When to use it:</strong> The blocker is known.</li><li><strong>Expected output:</strong> Progress or a clear error.</li><li><strong>How to interpret:</strong> Repeated wait messages point to the dependency. For crashed instances add <code>--previous</code>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Find the first unfinished init container.</li>
+<li>Read its logs and exit code (<a href="1-3-pod-workload-troubleshooting.html#s1">table</a>).</li>
+<li>Test the dependency: <a href="1-4-networking.html#s1">Layered Network Isolation</a>.</li>
+<li>For sidecars, check <code>restartPolicy: Always</code> and the probe.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The blocker is the first entry that is not complete or started. Later containers cannot be the cause.</p>
+<h3>6. Resolution</h3>
+<p>Fix the dependency: the init container retries by itself. Define helpers that must keep running as native sidecars:</p>
+<div class="code"><div class="code-head"><span>Native sidecar in a pod spec</span></div><pre><code>initContainers:
+- name: log-agent
+  image: registry.example.com/platform/log-agent:2.4.1
+  restartPolicy: Always
+  startupProbe:
+    httpGet: {path: /ready, port: 2020}
+    periodSeconds: 2
+    failureThreshold: 30</code></pre></div>
+<p>Do not kill a running migration before the database owner confirms it is safe. Rollback: revert the template in Git.</p>
+<h3>7. Verification</h3>
+<ul>
+<li><code>Initialized</code> condition is <code>True</code> and the pod is Ready.</li>
+<li>Sidecar shows <code>started=true</code>.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Run migrations as a Job, not in every replica.</li>
+<li>Make init containers idempotent: they can run again.</li>
+</ul>
+<div class="callout s4"><span class="c-title">Native sidecars</span>
+<p>Stable since 1.33, on by default since 1.29. They stop after main containers and do not block Job completion.</p>
+</div>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Interrupting a schema migration can leave data inconsistent.</p>
+  </section>
+
+  <section class="chapter" id="s9">
+    <h2><span class="ch-num">Scenario 1.3.9</span>Readiness, Liveness and Startup Probe Failures</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Probes</span> <span class="badge optional">Availability</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Pod is <code>Running</code> but <code>0/1</code> Ready, or restarts with 137 or 143.</li>
+<li>Events show <code>Unhealthy</code>: <code>Readiness probe failed:</code>, <code>Liveness probe failed:</code> or <code>Startup probe failed:</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Probe</th>
+<th>Effect of failure</th>
+<th>Typical cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Readiness</td>
+<td>Removed from Service endpoints, no restart</td>
+<td>Dependency down, overload</td>
+</tr>
+<tr>
+<td>Liveness</td>
+<td>Container restarted</td>
+<td>Timeout too short, CPU throttling</td>
+</tr>
+<tr>
+<td>Startup</td>
+<td>Container restarted, other probes wait</td>
+<td>Start takes longer than allowed</td>
+</tr>
+</tbody>
+</table></div>
+<p>Default <code>timeoutSeconds</code> is 1 and <code>failureThreshold</code> is 3. The startup budget is <code>failureThreshold</code> times <code>periodSeconds</code>.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl describe pod &lt;pod-name&gt; -n &lt;namespace&gt; | grep -E "Liveness|Readiness|Startup|Unhealthy|Killing"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code></li><li><strong>What it does:</strong> Shows probe settings and probe events together.</li><li><strong>Why run it:</strong> Compares limits with the real failure.</li><li><strong>When to use it:</strong> Pod is not Ready or restarts without a crash.</li><li><strong>Expected output:</strong> Probe lines only, no <code>Unhealthy</code> events.</li><li><strong>How to interpret:</strong> <code>connection refused</code> means not listening. <code>context deadline exceeded</code> means too slow. <code>statuscode: 503</code> means the application reports unhealthy.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl port-forward pod/&lt;pod-name&gt; -n &lt;namespace&gt; 18080:&lt;probe-port&gt; &gt;/dev/null &amp;
+sleep 2; curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' http://127.0.0.1:18080/&lt;probe-path&gt;
+kill %1</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> <code>create</code> on <code>pods/portforward</code></li><li><strong>What it does:</strong> Calls the probe endpoint and measures time.</li><li><strong>Why run it:</strong> Separates application errors from kubelet reachability.</li><li><strong>When to use it:</strong> The event text is not enough.</li><li><strong>Expected output:</strong> Code 200 to 399, well below <code>timeoutSeconds</code>.</li><li><strong>How to interpret:</strong> Fast success here but failing probes suggest a host firewall, or an application listening on localhost only.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Identify which probe fails.</li>
+<li>Check <a href="1-7-resource-performance.html#s2">CPU throttling</a> for timeouts.</li>
+<li>Check whether the endpoint calls a slow dependency.</li>
+<li>If all replicas fail together, suspect the shared dependency.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>If the endpoint is slow under load, the probe is only the messenger. If it is always fast, the probe settings or path are wrong.</p>
+<h3>6. Resolution</h3>
+<p>Fix path, port or budget in Git:</p>
+<div class="code"><div class="code-head"><span>Container excerpt: slow start, tolerant liveness</span></div><pre><code>startupProbe:
+  httpGet: {path: /livez, port: 8080}
+  periodSeconds: 5
+  failureThreshold: 60
+livenessProbe:
+  httpGet: {path: /livez, port: 8080}
+  timeoutSeconds: 3
+  failureThreshold: 5
+readinessProbe:
+  httpGet: {path: /readyz, port: 8080}
+  timeoutSeconds: 3</code></pre></div>
+<p>Rollback: revert the commit. The change triggers a rollout.</p>
+<h3>7. Verification</h3>
+<ul>
+<li>Pods are Ready and restart counts are flat.</li>
+<li>EndpointSlices list all pods: <a href="1-4-networking.html#s4">Service Has No Endpoints</a>.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Never check external dependencies in liveness probes.</li>
+<li>Use a startup probe instead of a long <code>initialDelaySeconds</code>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Removing readiness sends traffic to broken pods. A strict liveness probe can restart all replicas under load.</p>
+  </section>
+
+  <section class="chapter" id="s10">
+    <h2><span class="ch-num">Scenario 1.3.10</span>Deployment Rollout Stuck</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Deployment</span> <span class="badge optional">Rollback</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>kubectl rollout status</code> waits, then reports <code>exceeded its progress deadline</code>.</li>
+<li>Condition <code>Progressing</code> is <code>False</code> with reason <code>ProgressDeadlineExceeded</code>.</li>
+<li>Old and new ReplicaSets both have pods.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>New pods fail: crash, image, probe or config.</li>
+<li>No capacity for surge pods, with <code>maxUnavailable: 0</code>.</li>
+<li>Quota or admission blocks new pods: <a href="1-3-pod-workload-troubleshooting.html#s11">ReplicaSet</a>.</li>
+<li>Deployment is paused.</li>
+<li><code>progressDeadlineSeconds</code> (default 600) is shorter than startup.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get deployment &lt;deployment-name&gt; -n &lt;namespace&gt; -o jsonpath='{"paused="}{.spec.paused}{"\n"}{range .status.conditions[*]}{.type}{"\t"}{.status}{"\t"}{.reason}{"\t"}{.message}{"\n"}{end}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>deployments</code></li><li><strong>What it does:</strong> Prints the pause flag and all conditions.</li><li><strong>Why run it:</strong> Separates slow, blocked and paused rollouts.</li><li><strong>When to use it:</strong> Rollout does not finish.</li><li><strong>Expected output:</strong> <code>Progressing True NewReplicaSetAvailable</code> and <code>Available True</code>.</li><li><strong>How to interpret:</strong> <code>ReplicaFailure True</code> means pods cannot be created. <code>Available False</code> means users are affected now.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get rs,pods -n &lt;namespace&gt; -l app.kubernetes.io/name=&lt;app-label&gt; -o wide
+kubectl rollout history deployment/&lt;deployment-name&gt; -n &lt;namespace&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>replicasets</code> and <code>pods</code></li><li><strong>What it does:</strong> Shows old and new ReplicaSets, pods and revisions.</li><li><strong>Why run it:</strong> Finds the failing pods and the rollback target.</li><li><strong>When to use it:</strong> The conditions do not name the cause.</li><li><strong>Expected output:</strong> One ReplicaSet with all replicas.</li><li><strong>How to interpret:</strong> New pods missing: controller or quota. New pods present, not Ready: go to their status chapter.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check availability first. If users are affected, roll back now.</li>
+<li>Find the newest ReplicaSet and its pods.</li>
+<li>Use the pod status to pick the chapter from the <a href="1-3-pod-workload-troubleshooting.html">overview</a>.</li>
+<li>Save logs of failing pods before rollback.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The Deployment only reports the delay. The cause is in the newest ReplicaSet or its pods.</p>
+<h3>6. Resolution</h3>
+<p><code>ProgressDeadlineExceeded</code> does not roll back automatically.</p>
+<div class="callout warn"><span class="c-title">Check before rollback</span>
+<p>Confirm that the old version works with the current database schema and config. Under GitOps, revert in Git, or the controller re-applies the bad version: <a href="2-9-incident-techniques-command-reference.html#s3">Emergency Change</a>.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl rollout undo deployment/&lt;deployment-name&gt; -n &lt;namespace&gt; --to-revision=&lt;revision&gt; --dry-run=server
+kubectl rollout undo deployment/&lt;deployment-name&gt; -n &lt;namespace&gt; --to-revision=&lt;revision&gt;</code></pre></div>
+<p>To reverse the rollback, undo to the newer revision. If paused by mistake, use <code>kubectl rollout resume</code>.</p>
+<h3>7. Verification</h3>
+<ul>
+<li><code>kubectl rollout status</code> succeeds.</li>
+<li>Error rate and latency are back to baseline.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Make the pipeline fail on <code>kubectl rollout status --timeout</code>.</li>
+<li>Keep <code>revisionHistoryLimit</code> above 3.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Rollback restores the pod template only, not ConfigMaps, Secrets or data.</p>
+  </section>
+
+  <section class="chapter" id="s11">
+    <h2><span class="ch-num">Scenario 1.3.11</span>ReplicaSet Not Creating Pods</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">ReplicaSet</span> <span class="badge optional">Admission</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>DESIRED</code> is higher than <code>CURRENT</code>, and no pod is <code>Pending</code>.</li>
+<li>ReplicaSet events show <code>FailedCreate</code>.</li>
+<li>Deployment condition <code>ReplicaFailure</code> is <code>True</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Event text</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>exceeded quota</code></td>
+<td><a href="1-3-pod-workload-troubleshooting.html#s16">ResourceQuota</a></td>
+</tr>
+<tr>
+<td><code>violates PodSecurity</code></td>
+<td><a href="1-6-security-access.html#s7">Pod Security Admission</a></td>
+</tr>
+<tr>
+<td><code>failed calling webhook</code></td>
+<td><a href="1-6-security-access.html#s11">Admission webhook</a></td>
+</tr>
+<tr>
+<td><code>serviceaccount &quot;x&quot; not found</code></td>
+<td>ServiceAccount missing</td>
+</tr>
+<tr>
+<td>No events at all</td>
+<td><a href="1-1-cluster-health-control-plane.html#s3">Controller manager</a></td>
+</tr>
+</tbody>
+</table></div>
+<p>A ReplicaSet also adopts orphan pods that match its selector, then creates fewer pods.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get events -n &lt;namespace&gt; --field-selector reason=FailedCreate --sort-by=.lastTimestamp</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>events</code></li><li><strong>What it does:</strong> Lists pod creation failures of all controllers.</li><li><strong>Why run it:</strong> Rejected pods never exist, so pod commands show nothing.</li><li><strong>When to use it:</strong> <code>CURRENT</code> is below <code>DESIRED</code>.</li><li><strong>Expected output:</strong> <code>No resources found</code>.</li><li><strong>How to interpret:</strong> The text names the rejecting component. No event with missing replicas suggests the controller manager.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pods -n &lt;namespace&gt; -l &lt;label-key&gt;=&lt;label-value&gt; -o custom-columns='NAME:.metadata.name,OWNER-KIND:.metadata.ownerReferences[0].kind,OWNER:.metadata.ownerReferences[0].name,HASH:.metadata.labels.pod-template-hash'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>pods</code></li><li><strong>What it does:</strong> Shows which controller owns each matching pod.</li><li><strong>Why run it:</strong> Finds adopted or foreign pods.</li><li><strong>When to use it:</strong> Counts look right but pods look wrong.</li><li><strong>Expected output:</strong> One owner per <code>pod-template-hash</code>.</li><li><strong>How to interpret:</strong> Two workloads with the same labels mean overlapping selectors. <code>&lt;none&gt;</code> as owner is a bare pod.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Compare desired and current counts.</li>
+<li>Reproduce with a server dry run of the pod spec.</li>
+<li>No events: check controller manager health.</li>
+<li>Compare selectors of workloads in the namespace.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Pod creation is refused by admission, or never attempted. The event proves the first, its absence suggests the second.</p>
+<h3>6. Resolution</h3>
+<p>Fix the rejecting policy, quota or missing object. The controller retries with growing delay, so trigger a new attempt if needed:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl rollout restart deployment/&lt;deployment-name&gt; -n &lt;namespace&gt;</code></pre></div>
+<p>Run it only after the cause is fixed: it replaces healthy pods too. Rollback: <code>kubectl rollout undo</code>.</p>
+<h3>7. Verification</h3>
+<ul>
+<li>Desired, current and ready counts match.</li>
+<li>No new <code>FailedCreate</code> events.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert when available replicas stay below desired for 10 minutes.</li>
+<li>Use unique selector labels per workload.</li>
+</ul>
+<div class="callout s4"><span class="c-title">Immutable selector</span>
+<p>In <code>apps/v1</code> the selector cannot be changed. Create a new workload, shift traffic, then remove the old one.</p>
+</div>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Existing pods keep running, but lost pods are not replaced.</p>
+  </section>
+
+  <section class="chapter" id="s12">
+    <h2><span class="ch-num">Scenario 1.3.12</span>StatefulSet Stuck or Not Progressing</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 15 to 45 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">StatefulSet</span> <span class="badge optional">Storage</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Rollout stops at one ordinal, for example <code>orders-db-2</code>.</li>
+<li><code>currentRevision</code> and <code>updateRevision</code> differ for a long time.</li>
+<li>The template was reverted, but the broken pod stays.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li><code>OrderedReady</code>: a pod that is not Ready blocks the next ordinals.</li>
+<li><code>partition</code> keeps lower ordinals on the old revision.</li>
+<li><code>updateStrategy: OnDelete</code> waits for manual deletion.</li>
+<li>PVC is Pending or bound to another zone: <a href="1-5-storage.html#s8">Stateful storage</a>.</li>
+<li>Forced rollback issue: the controller waits for the broken pod.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get sts &lt;statefulset-name&gt; -n &lt;namespace&gt; -o jsonpath='{.spec.podManagementPolicy}{"\t"}{.spec.updateStrategy}{"\t"}{.status.currentRevision}{"\t"}{.status.updateRevision}{"\t"}{.status.readyReplicas}/{.spec.replicas}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>statefulsets</code></li><li><strong>What it does:</strong> Prints policy, strategy, revisions and ready count.</li><li><strong>Why run it:</strong> These explain most intentional stops.</li><li><strong>When to use it:</strong> First command for a stuck StatefulSet.</li><li><strong>Expected output:</strong> Equal revisions and all replicas ready.</li><li><strong>How to interpret:</strong> <code>partition</code> above 0 or <code>OnDelete</code> means waiting by design. Fewer ready replicas means one pod blocks.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pods -n &lt;namespace&gt; -l &lt;label-key&gt;=&lt;label-value&gt; -L controller-revision-hash -o wide
+kubectl get pvc -n &lt;namespace&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>pods</code> and <code>persistentvolumeclaims</code></li><li><strong>What it does:</strong> Shows revision per pod and PVC state.</li><li><strong>Why run it:</strong> Finds the blocking ordinal and its revision.</li><li><strong>When to use it:</strong> The strategy does not explain the stop.</li><li><strong>Expected output:</strong> Same hash on all pods, all PVCs <code>Bound</code>.</li><li><strong>How to interpret:</strong> Updates run from highest to lowest ordinal. The not Ready pod with the new hash is the blocker.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Rule out <code>partition</code> and <code>OnDelete</code>.</li>
+<li>Find the blocking ordinal.</li>
+<li>Check application quorum and replication before touching any pod.</li>
+<li>If the template was reverted, check whether the pod has the bad revision.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>If the blocker still has the bad revision after a revert, it is the known forced rollback issue. Otherwise the fault is in the pod itself.</p>
+<h3>6. Resolution</h3>
+<p>Revert the template first, then delete only the blocking pod.</p>
+<div class="callout danger"><span class="c-title">Quorum and data</span>
+<p>Confirm a recent backup and healthy quorum. Delete one pod only, without <code>--force</code>. Do not delete its PVC: that can destroy the data permanently.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl rollout undo statefulset/&lt;statefulset-name&gt; -n &lt;namespace&gt;
+kubectl delete pod &lt;statefulset-name&gt;-&lt;ordinal&gt; -n &lt;namespace&gt;</code></pre></div>
+<p>Under GitOps, revert in Git instead of <code>undo</code>. Repeat for each pod that still has the bad revision. If data is damaged, restore from backup: <a href="1-8-maintenance-disaster-recovery.html#s8">Recover Workloads</a>.</p>
+<h3>7. Verification</h3>
+<ul>
+<li>Revisions match and all pods are Ready.</li>
+<li>The application reports full replication.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Use <code>partition</code> for canary updates.</li>
+<li>Use a PDB that protects quorum.</li>
+</ul>
+<div class="callout s4"><span class="c-title">Version differences</span>
+<p><code>rollingUpdate.maxUnavailable</code> is beta: on in 1.35.0 to 1.35.3, off in 1.35.4 to 1.36, on from 1.37. Strategy <code>Recreate</code> is on by default from 1.38 and causes downtime.</p>
+</div>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Deleting the wrong member can break quorum.</p>
+  </section>
+
+  <section class="chapter" id="s13">
+    <h2><span class="ch-num">Scenario 1.3.13</span>DaemonSet Pods Missing on Nodes</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 15 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">DaemonSet</span> <span class="badge optional">Nodes</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>DESIRED</code> is lower than the node count, or <code>READY</code> is lower than <code>DESIRED</code>.</li>
+<li>Some nodes have no logs, metrics or network agent.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Counts</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>DESIRED</code> too low</td>
+<td>Taint not tolerated, <code>nodeSelector</code> or affinity does not match</td>
+</tr>
+<tr>
+<td><code>CURRENT</code> below <code>DESIRED</code></td>
+<td>Creation refused: <a href="1-3-pod-workload-troubleshooting.html#s11">ReplicaSet causes</a> apply</td>
+</tr>
+<tr>
+<td>Pods <code>Pending</code></td>
+<td>No free CPU, memory or host port</td>
+</tr>
+<tr>
+<td><code>READY</code> low</td>
+<td>Pod fails: use its status</td>
+</tr>
+<tr>
+<td><code>UP-TO-DATE</code> low</td>
+<td>Rollout blocked by <code>maxUnavailable</code>, or <code>OnDelete</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get ds &lt;daemonset-name&gt; -n &lt;namespace&gt; -o wide
+kubectl get ds &lt;daemonset-name&gt; -n &lt;namespace&gt; -o jsonpath='{.spec.template.spec.nodeSelector}{"\n"}{.spec.template.spec.affinity}{"\n"}{.spec.template.spec.tolerations}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>daemonsets</code></li><li><strong>What it does:</strong> Shows counts, then all placement rules.</li><li><strong>Why run it:</strong> <code>DESIRED</code> counts only eligible nodes.</li><li><strong>When to use it:</strong> First command for missing agents.</li><li><strong>Expected output:</strong> <code>DESIRED</code> equals the nodes you want covered.</li><li><strong>How to interpret:</strong> Low <code>DESIRED</code> is a rule problem. Correct <code>DESIRED</code> with low <code>READY</code> is a pod problem.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>comm -23 &lt;(kubectl get nodes -o name | cut -d/ -f2 | sort) &lt;(kubectl get pods -n &lt;namespace&gt; -l &lt;label-key&gt;=&lt;label-value&gt; -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' | sort -u)</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>nodes</code> and <code>pods</code></li><li><strong>What it does:</strong> Lists nodes without a pod of the DaemonSet.</li><li><strong>Why run it:</strong> Names the exact gap.</li><li><strong>When to use it:</strong> Counts are lower than the node count.</li><li><strong>Expected output:</strong> Empty output, or only excluded nodes.</li><li><strong>How to interpret:</strong> Compare taints and labels of the listed nodes with the rules above. Needs bash or zsh.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Compare <code>DESIRED</code> with the expected number of nodes.</li>
+<li>List the missing nodes.</li>
+<li>Compare their taints and labels with a covered node.</li>
+<li>For Pending pods, check requests and <code>hostPort</code> conflicts.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>A missing pod on a tainted node is usually intended behaviour. It is a fault only if the agent must run there.</p>
+<h3>6. Resolution</h3>
+<p>Add the exact toleration in Git, for example for control plane nodes:</p>
+<div class="code"><div class="code-head"><span>Pod template excerpt</span></div><pre><code>tolerations:
+- key: node-role.kubernetes.io/control-plane
+  operator: Exists
+  effect: NoSchedule</code></pre></div>
+<p>Changing the template replaces the pod on every node. Rollback: <code>kubectl rollout undo daemonset/&lt;daemonset-name&gt; -n &lt;namespace&gt;</code>.</p>
+<h3>7. Verification</h3>
+<ul>
+<li><code>DESIRED</code>, <code>READY</code> and <code>UP-TO-DATE</code> are equal.</li>
+<li>The gap command returns only excluded nodes.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Use <code>system-node-critical</code> priority for CNI and CSI agents.</li>
+<li>Alert on <code>kube_daemonset_status_number_unavailable</code>.</li>
+</ul>
+<div class="callout info"><span class="c-title">Built-in tolerations</span>
+<p>DaemonSet pods tolerate not-ready, unreachable, pressure and unschedulable taints automatically. Cordon does not remove them.</p>
+</div>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A bad CNI or CSI DaemonSet rollout can affect every node.</p>
+  </section>
+
+  <section class="chapter" id="s14">
+    <h2><span class="ch-num">Scenario 1.3.14</span>Job and CronJob Failures</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Jobs</span> <span class="badge optional">CronJob</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Job condition <code>Failed</code> with <code>BackoffLimitExceeded</code> or <code>DeadlineExceeded</code>.</li>
+<li>CronJob <code>LAST SCHEDULE</code> is old, or no Job was created.</li>
+<li>Events show <code>MissSchedule</code>, <code>TooManyMissedTimes</code> or <code>UnknownTimeZone</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Finding</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>BackoffLimitExceeded</code></td>
+<td>Pods failed more than <code>backoffLimit</code> (default 6)</td>
+</tr>
+<tr>
+<td><code>DeadlineExceeded</code></td>
+<td><code>activeDeadlineSeconds</code> reached</td>
+</tr>
+<tr>
+<td><code>JobAlreadyActive</code></td>
+<td><code>concurrencyPolicy: Forbid</code>, previous run still active</td>
+</tr>
+<tr>
+<td><code>MissSchedule</code></td>
+<td>Later than <code>startingDeadlineSeconds</code></td>
+</tr>
+<tr>
+<td>Runs at the wrong hour</td>
+<td><code>timeZone</code> not set: uses controller manager time</td>
+</tr>
+<tr>
+<td><code>SUSPEND</code> is <code>True</code></td>
+<td>Suspended on purpose or forgotten</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl describe cronjob &lt;cronjob-name&gt; -n &lt;namespace&gt;
+kubectl get jobs -n &lt;namespace&gt; --sort-by=.metadata.creationTimestamp</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>cronjobs</code> and <code>jobs</code></li><li><strong>What it does:</strong> Shows schedule, policy, suspend, events and recent Jobs.</li><li><strong>Why run it:</strong> Separates &quot;not started&quot; from &quot;started and failed&quot;.</li><li><strong>When to use it:</strong> First command for a missing run.</li><li><strong>Expected output:</strong> A recent <code>Last Schedule Time</code> and a completed Job.</li><li><strong>How to interpret:</strong> No Job: check suspend, policy and events. A failed Job: inspect its pods.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get job &lt;job-name&gt; -n &lt;namespace&gt; -o jsonpath='{range .status.conditions[*]}{.type}{"\t"}{.reason}{"\t"}{.message}{"\n"}{end}'
+kubectl logs -n &lt;namespace&gt; -l batch.kubernetes.io/job-name=&lt;job-name&gt; --tail=50 --prefix</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>jobs</code>, <code>pods</code> and <code>pods/log</code></li><li><strong>What it does:</strong> Prints the final condition and pod logs.</li><li><strong>Why run it:</strong> The Job reason is generic, logs are specific.</li><li><strong>When to use it:</strong> A Job exists but failed.</li><li><strong>Expected output:</strong> <code>Complete</code> with reason <code>CompletionsReached</code>.</li><li><strong>How to interpret:</strong> No logs with <code>restartPolicy: OnFailure</code> is normal: failed pods are removed. Use <code>Never</code> to keep them.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Decide: not scheduled, or scheduled and failed.</li>
+<li>Not scheduled: check suspend, time zone, policy, events.</li>
+<li>Failed: read pod logs and the <a href="1-3-pod-workload-troubleshooting.html#s1">exit code</a>.</li>
+<li>Ask the owner if a repeat run is safe.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>If a Job object exists, the CronJob did its work and the fault is in the pod. Otherwise the event reason names the scheduling cause.</p>
+<h3>6. Resolution</h3>
+<p>After the fix, run it manually, only if it is idempotent and no run is active:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl create job &lt;cronjob-name&gt;-manual-01 -n &lt;namespace&gt; --from=cronjob/&lt;cronjob-name&gt;</code></pre></div>
+<p>To stop it: <code>kubectl delete job &lt;cronjob-name&gt;-manual-01 -n &lt;namespace&gt;</code>. Work already done is not reversed.</p>
+<h3>7. Verification</h3>
+<ul>
+<li>The manual Job is <code>Complete</code>, and data results are correct.</li>
+<li>The next scheduled run starts on time.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Set <code>timeZone</code>, <code>startingDeadlineSeconds</code> (10 or more) and <code>concurrencyPolicy</code>.</li>
+<li>Set <code>activeDeadlineSeconds</code> to stop hanging runs.</li>
+</ul>
+<div class="callout s4"><span class="c-title">The 100 missed schedules limit</span>
+<p>After more than 100 missed schedules, the current controller records <code>TooManyMissedTimes</code> but still starts the latest missed run. Older documentation says the Job does not start.</p>
+</div>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A repeated run can duplicate payments, mails or data loads.</p>
+  </section>
+
+  <section class="chapter" id="s15">
+    <h2><span class="ch-num">Scenario 1.3.15</span>Affinity and Topology Spread Conflicts</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 25 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Scheduling</span> <span class="badge optional">Availability</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Pods are Pending although nodes have free resources.</li>
+<li>Events mention <code>pod anti-affinity rules</code> or <code>pod topology spread constraints</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Rule</th>
+<th>Why it blocks</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Required anti-affinity on <code>kubernetes.io/hostname</code></td>
+<td>More replicas, including surge, than eligible nodes</td>
+</tr>
+<tr>
+<td><code>DoNotSchedule</code> with <code>maxSkew: 1</code></td>
+<td>The emptiest zone has no capacity</td>
+</tr>
+<tr>
+<td><code>(missing required label)</code> in the event</td>
+<td>Node lacks the <code>topologyKey</code> label</td>
+</tr>
+<tr>
+<td><code>labelSelector</code> counts old pods</td>
+<td>Rollout skews the count</td>
+</tr>
+<tr>
+<td><code>existing pods anti-affinity rules</code></td>
+<td>Another workload rejects this pod</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get nodes -L topology.kubernetes.io/zone,kubernetes.io/hostname</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>nodes</code></li><li><strong>What it does:</strong> Shows topology labels per node.</li><li><strong>Why run it:</strong> Spread and affinity work only on labels.</li><li><strong>When to use it:</strong> Events mention spread or affinity.</li><li><strong>Expected output:</strong> Both labels on every node.</li><li><strong>How to interpret:</strong> An empty column excludes the node. Count schedulable nodes per zone, without cordoned ones.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get deployment &lt;deployment-name&gt; -n &lt;namespace&gt; -o jsonpath='{.spec.template.spec.affinity}{"\n"}{.spec.template.spec.topologySpreadConstraints}{"\n"}'
+kubectl get pods -n &lt;namespace&gt; -l &lt;label-key&gt;=&lt;label-value&gt; -o custom-columns='NODE:.spec.nodeName' --no-headers | sort | uniq -c</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>deployments</code>, <code>list</code> on <code>pods</code></li><li><strong>What it does:</strong> Prints the rules, then pods per node.</li><li><strong>Why run it:</strong> Lets you calculate the skew.</li><li><strong>When to use it:</strong> Labels are correct.</li><li><strong>Expected output:</strong> Difference between domains within <code>maxSkew</code>.</li><li><strong>How to interpret:</strong> If the smallest domain cannot take a pod, <code>DoNotSchedule</code> blocks all others too.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Take the reason counts from the <a href="1-3-pod-workload-troubleshooting.html#s3">scheduling event</a>.</li>
+<li>Check topology labels.</li>
+<li>Count replicas plus <code>maxSurge</code> against eligible nodes.</li>
+<li>Calculate skew per zone, including old ReplicaSet pods.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>If replicas exceed domains, the rule can never be satisfied. If it worked before, a domain lost capacity or labels.</p>
+<h3>6. Resolution</h3>
+<p>Restore capacity in the missing domain first. If the rule is too strict, relax it in Git:</p>
+<div class="code"><div class="code-head"><span>Pod template excerpt</span></div><pre><code>topologySpreadConstraints:
+- maxSkew: 1
+  topologyKey: topology.kubernetes.io/zone
+  whenUnsatisfiable: ScheduleAnyway
+  labelSelector:
+    matchLabels: {app.kubernetes.io/name: checkout-api}
+  matchLabelKeys: [pod-template-hash]</code></pre></div>
+<p>This triggers a rollout. Rollback: revert the commit once the domain is back.</p>
+<h3>7. Verification</h3>
+<ul>
+<li>No Pending pods.</li>
+<li>Pods per zone are within the intended skew.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Use required rules only for quorum members.</li>
+<li>Add <code>matchLabelKeys</code> so old revisions are not counted.</li>
+<li>For required anti-affinity, set <code>maxSurge: 0</code> and <code>maxUnavailable: 1</code>.</li>
+</ul>
+<div class="callout info"><span class="c-title">No rebalancing</span>
+<p>Rules apply only at scheduling. Running pods do not move after a zone returns: restart the workload or use a descheduler.</p>
+</div>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Relaxed rules can put all replicas in one zone.</p>
+  </section>
+
+  <section class="chapter" id="s16">
+    <h2><span class="ch-num">Scenario 1.3.16</span>Resource Requests, Limits, LimitRange and Quota Problems</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 25 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Resources</span> <span class="badge optional">Quota</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Creation fails with <code>forbidden: exceeded quota</code> or <code>failed quota: ... must specify</code>.</li>
+<li>Creation fails with <code>maximum memory usage per Container is ...</code>.</li>
+<li>Containers have limits that are not in the manifest.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>ResourceQuota is used up, often by surge pods.</li>
+<li>Quota covers a resource, but the pod does not set it.</li>
+<li>LimitRange injects defaults or rejects values.</li>
+<li>Request is higher than the limit after a default was added.</li>
+<li>Wrong QoS class: missing requests make a pod <code>BestEffort</code>.</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>QoS class</th>
+<th>Rule</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Guaranteed</code></td>
+<td>CPU and memory requests equal limits in every container</td>
+</tr>
+<tr>
+<td><code>Burstable</code></td>
+<td>Some request or limit is set</td>
+</tr>
+<tr>
+<td><code>BestEffort</code></td>
+<td>Nothing is set</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl describe resourcequota,limitrange -n &lt;namespace&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>resourcequotas</code> and <code>limitranges</code></li><li><strong>What it does:</strong> Shows quota used and hard, plus LimitRange defaults.</li><li><strong>Why run it:</strong> Both act at admission, before scheduling.</li><li><strong>When to use it:</strong> Creation is forbidden or limits look unexpected.</li><li><strong>Expected output:</strong> <code>Used</code> clearly below <code>Hard</code>.</li><li><strong>How to interpret:</strong> The gap must cover surge pods. <code>Default Limit</code> values explain limits missing from your manifest.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pod &lt;pod-name&gt; -n &lt;namespace&gt; -o jsonpath='{.status.qosClass}{"\n"}{range .spec.containers[*]}{.name}{"\tdesired="}{.resources}{"\n"}{end}{range .status.containerStatuses[*]}{.name}{"\tactual="}{.resources}{"\n"}{end}{.status.conditions[?(@.type=="PodResizePending")]}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code></li><li><strong>What it does:</strong> Prints QoS, desired and actual resources, pending resize.</li><li><strong>Why run it:</strong> Shows injected defaults and unfinished resizes.</li><li><strong>When to use it:</strong> Live values differ from Git.</li><li><strong>Expected output:</strong> Desired equals actual, last line empty.</li><li><strong>How to interpret:</strong> <code>Deferred</code> waits for free node capacity. <code>Infeasible</code> cannot work on this node.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the rejection text: it names the quota or limit.</li>
+<li>Compare used, hard and requested values.</li>
+<li>Compare the live pod with the manifest for defaults.</li>
+<li>Decide: fix the workload, or raise the quota with capacity proof.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p><code>exceeded quota</code> is a budget problem. <code>must specify</code> and LimitRange texts are manifest problems.</p>
+<h3>6. Resolution</h3>
+<p>Set explicit requests and limits in Git. For urgent relief without a restart, resize one pod in place:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl patch pod &lt;pod-name&gt; -n &lt;namespace&gt; --subresource resize --patch '{"spec":{"containers":[{"name":"&lt;container-name&gt;","resources":{"requests":{"memory":"2Gi"},"limits":{"memory":"2Gi"}}}]}}'</code></pre></div>
+<p>Rollback: patch the old values back. Lowering memory below current usage is not safe. Update the template too: new pods use the template.</p>
+<h3>7. Verification</h3>
+<ul>
+<li>Desired and actual resources match.</li>
+<li>No new <code>FailedCreate</code> events, and the rollout completes.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Size quotas for the rollout peak, not the steady state.</li>
+<li>Set LimitRange defaults in every tenant namespace.</li>
+</ul>
+<div class="callout s4"><span class="c-title">In-place resize</span>
+<p>Stable since 1.35. CPU and memory only, QoS class cannot change, not on Windows. <code>resizePolicy: RestartContainer</code> restarts the container.</p>
+</div>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Higher quotas without capacity move the failure to scheduling.</p>
+  </section>
+
+  <section class="chapter" id="s17">
+    <h2><span class="ch-num">Scenario 1.3.17</span>Pod Stuck in Terminating</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Pods</span> <span class="badge optional">StatefulSet</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Pod stays <code>Terminating</code> longer than its grace period (default 30 seconds).</li>
+<li>A StatefulSet does not create the replacement.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Finding</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Node <code>NotReady</code></td>
+<td>Kubelet cannot confirm the stop</td>
+</tr>
+<tr>
+<td><code>metadata.finalizers</code> not empty</td>
+<td>A controller has not finished its cleanup</td>
+</tr>
+<tr>
+<td>Long <code>terminationGracePeriodSeconds</code></td>
+<td><code>preStop</code> hook or slow shutdown</td>
+</tr>
+<tr>
+<td><code>FailedKillPod</code> event</td>
+<td>Runtime or CNI fault</td>
+</tr>
+<tr>
+<td>Process in state <code>D</code> on the node</td>
+<td>Hung storage, often NFS</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pod &lt;pod-name&gt; -n &lt;namespace&gt; -o jsonpath='{.metadata.deletionTimestamp}{"\t"}{.metadata.deletionGracePeriodSeconds}{"\t"}{.metadata.finalizers}{"\t"}{.spec.nodeName}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code></li><li><strong>What it does:</strong> Prints deletion deadline, grace period, finalizers and node.</li><li><strong>Why run it:</strong> Separates finalizer, node and slow shutdown.</li><li><strong>When to use it:</strong> First command for a Terminating pod.</li><li><strong>Expected output:</strong> A deadline in the future, no finalizers.</li><li><strong>How to interpret:</strong> <code>deletionTimestamp</code> already includes the grace period. A past time means it is stuck. A finalizer names the responsible controller.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>sudo crictl ps -a --label io.kubernetes.pod.name=&lt;pod-name&gt;
+ps -eo pid,stat,wchan:32,args | awk '$2 ~ /^D/'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root</li><li><strong>What it does:</strong> Shows remaining containers and blocked processes.</li><li><strong>Why run it:</strong> Proves whether the workload still runs.</li><li><strong>When to use it:</strong> Node is reachable and there are no finalizers.</li><li><strong>Expected output:</strong> No running container, no <code>D</code> process.</li><li><strong>How to interpret:</strong> State <code>D</code> cannot be killed: fix the storage or reboot. No containers left points to a kubelet fault.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check the deadline: it may only be a slow shutdown.</li>
+<li>Check the node: <a href="1-2-node-troubleshooting.html#s1">Node NotReady</a>.</li>
+<li>Finalizers: repair the controller that owns them.</li>
+<li>Reachable node: check containers, processes and mounts.</li>
+<li>Dead node: confirm it is powered off before any forced step.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Finalizer, dead node or blocked process: the first command separates them. Forcing the deletion hides the cause.</p>
+<h3>6. Resolution</h3>
+<p>Best option: recover the node, or delete the Node object once the host is proven off. For attached volumes, use the <a href="1-5-storage.html#s7">out-of-service taint</a>.</p>
+<div class="callout danger"><span class="c-title">Force delete can corrupt data</span>
+<p>Force deletion removes only the API object. The container may still run and write. For a StatefulSet, a second pod with the same identity can cause split brain and data loss. Power off the node and check a recent backup first. There is no rollback.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl get pod &lt;pod-name&gt; -n &lt;namespace&gt; -o yaml &gt; &lt;pod-name&gt;-backup.yaml
+kubectl delete pod &lt;pod-name&gt; -n &lt;namespace&gt; --grace-period=0 --force</code></pre></div>
+<p>Remove a finalizer by hand only when its controller is gone and its external cleanup was done manually.</p>
+<h3>7. Verification</h3>
+<ul>
+<li>The replacement is Ready, with only one instance per identity.</li>
+<li>Volumes are attached to the new node only.</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Handle SIGTERM, and keep <code>preStop</code> shorter than the grace period.</li>
+<li>Fence failed nodes automatically for stateful workloads.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Force deleting a StatefulSet pod on an unreachable node can cause data loss.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/" target="_blank" rel="noopener">Pod Lifecycle</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/" target="_blank" rel="noopener">Sidecar Containers</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/containers/images/" target="_blank" rel="noopener">Images</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/" target="_blank" rel="noopener">Node-pressure Eviction</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/scheduling-eviction/topology-spread-constraints/" target="_blank" rel="noopener">Topology Spread Constraints</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/workloads/controllers/deployment/" target="_blank" rel="noopener">Deployments</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/" target="_blank" rel="noopener">StatefulSets</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/workloads/controllers/daemonset/" target="_blank" rel="noopener">DaemonSet</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/workloads/controllers/job/" target="_blank" rel="noopener">Jobs</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/" target="_blank" rel="noopener">CronJob</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/policy/resource-quotas/" target="_blank" rel="noopener">Resource Quotas</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/configure-pod-container/resize-container-resources/" target="_blank" rel="noopener">Resize CPU and Memory Resources assigned to Containers</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/run-application/force-delete-stateful-set-pod/" target="_blank" rel="noopener">Force Delete StatefulSet Pods</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

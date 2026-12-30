@@ -1,0 +1,777 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cluster Registration &amp; Deployment · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="2-7-cluster-registration-deployment.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 2 · Argo CD · 2.7</div>
+    <h1>Cluster Registration &amp; Deployment</h1>
+    <p>Adding and removing clusters, destinations, ownership conflicts, resource tracking and multi-cluster delivery.</p>
+    <div class="hero-chips"><span>Argo CD</span><span>Multi-Cluster</span><span>GitOps</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>Registering a cluster gives Argo CD credentials for it, so treat each registration as an access decision. This page covers onboarding, removal, ownership and multi-cluster delivery.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>New cluster needed</td>
+<td><code>kubectl config get-contexts</code></td>
+<td><a href="2-7-cluster-registration-deployment.html#s1">Add a Cluster</a></td>
+</tr>
+<tr>
+<td>Cluster retired</td>
+<td>List its applications</td>
+<td><a href="2-7-cluster-registration-deployment.html#s2">Remove a Cluster</a></td>
+</tr>
+<tr>
+<td>Cluster <code>Failed</code> or timing out</td>
+<td><code>argocd cluster get &lt;cluster-name&gt;</code></td>
+<td><a href="2-7-cluster-registration-deployment.html#s3">Connectivity Failures</a></td>
+</tr>
+<tr>
+<td>Resources in the wrong namespace</td>
+<td><code>argocd app get &lt;application-name&gt;</code></td>
+<td><a href="2-7-cluster-registration-deployment.html#s4">Destination Namespace</a></td>
+</tr>
+<tr>
+<td>Sync fails on one cluster only</td>
+<td>Read <code>.status.operationState</code></td>
+<td><a href="2-7-cluster-registration-deployment.html#s5">Target Cluster Failures</a></td>
+</tr>
+<tr>
+<td><code>SharedResourceWarning</code></td>
+<td>Read <code>.status.conditions</code></td>
+<td><a href="2-7-cluster-registration-deployment.html#s6">Ownership Conflicts</a></td>
+</tr>
+<tr>
+<td>Resources not pruned after 3.x upgrade</td>
+<td>Read the tracking annotation</td>
+<td><a href="2-7-cluster-registration-deployment.html#s7">Tracking Problems</a></td>
+</tr>
+<tr>
+<td><code>namespaces &quot;...&quot; not found</code></td>
+<td><code>kubectl get ns</code></td>
+<td><a href="2-7-cluster-registration-deployment.html#s8">Namespace Creation</a></td>
+</tr>
+<tr>
+<td>Some clusters did not receive a release</td>
+<td><code>argocd appset get &lt;applicationset-name&gt;</code></td>
+<td><a href="2-7-cluster-registration-deployment.html#s9">Multi-Cluster Failures</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Procedure 2.7.1</span>Add a Kubernetes Cluster</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 20 to 40 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Clusters</span> <span class="badge optional">Security</span></p>
+<h3>Purpose</h3>
+<p>Register a target cluster with the least access that works.</p>
+<h3>Before You Start</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Access on target</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Cloud IAM (EKS, GKE, AKS)</td>
+<td>Set by IAM and RBAC, no stored token</td>
+<td>Preferred on managed clusters</td>
+</tr>
+<tr>
+<td>Own ServiceAccount plus declarative Secret</td>
+<td>Only what you grant</td>
+<td>RKE2, kubeadm, on-premises</td>
+</tr>
+<tr>
+<td><code>argocd cluster add</code> with defaults</td>
+<td>Full cluster-admin equivalent</td>
+<td>Labs only</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout danger"><span class="c-title">What cluster add creates</span>
+<p>By default it creates ServiceAccount <code>argocd-manager</code> in <code>kube-system</code>, a ClusterRole with <code>*</code> on everything, and a non-expiring token. Anyone who reads that cluster Secret in <code>argocd</code> controls the target.</p>
+</div>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>On the target, create a restricted identity. This one manages a single namespace, which must exist:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Target cluster: argocd-deployer</span></div><pre><code>apiVersion: v1
+kind: ServiceAccount
+metadata: {name: argocd-deployer, namespace: payments}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: argocd-deployer, namespace: payments}
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: [get, list, watch]
+  - apiGroups: ["", apps, batch, networking.k8s.io, autoscaling, policy]
+    resources: [configmaps, secrets, services, serviceaccounts, persistentvolumeclaims, deployments, statefulsets, daemonsets, jobs, cronjobs, ingresses, networkpolicies, horizontalpodautoscalers, poddisruptionbudgets]
+    verbs: [create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: argocd-deployer, namespace: payments}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: argocd-deployer}
+subjects:
+  - {kind: ServiceAccount, name: argocd-deployer, namespace: payments}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: argocd-deployer-token
+  namespace: payments
+  annotations: {kubernetes.io/service-account.name: argocd-deployer}
+type: kubernetes.io/service-account-token</code></pre></div>
+<ol start="2">
+<li>Register it. Store the values in a secret manager, never in plain Git:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Argo CD cluster: declarative cluster Secret</span></div><pre><code>apiVersion: v1
+kind: Secret
+metadata:
+  name: prod-apac-01
+  namespace: argocd
+  labels:
+    argocd.argoproj.io/secret-type: cluster
+    env: prod
+type: Opaque
+stringData:
+  name: prod-apac-01
+  server: https://prod-apac-01.example.com:6443
+  namespaces: payments
+  clusterResources: "false"
+  config: |
+    {"bearerToken": "&lt;token&gt;", "tlsClientConfig": {"insecure": false, "caData": "&lt;base64-ca&gt;"}}</code></pre></div>
+<ol start="3">
+<li>For cloud IAM, replace <code>config</code>:</li>
+</ol>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Platform</th>
+<th><code>config</code> content</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>EKS</td>
+<td><code>awsAuthConfig</code> with <code>clusterName</code> and <code>roleARN</code>, plus an access entry</td>
+</tr>
+<tr>
+<td>GKE</td>
+<td><code>execProviderConfig</code>: command <code>argocd-k8s-auth</code>, args <code>gcp</code></td>
+</tr>
+<tr>
+<td>AKS</td>
+<td><code>execProviderConfig</code>: command <code>argocd-k8s-auth</code>, args <code>azure</code>, login method <code>workloadidentity</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Bind the controller, server and (EKS) ApplicationSet ServiceAccounts to the identity, then restart them.</p>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl --context &lt;target-context&gt; auth can-i create deployments -n payments --as=system:serviceaccount:payments:argocd-deployer
+kubectl --context &lt;target-context&gt; auth can-i get secrets -n kube-system --as=system:serviceaccount:payments:argocd-deployer
+argocd cluster get prod-apac-01</code></pre></div>
+<p>Expect <code>yes</code>, then <code>no</code>. Status stays <code>Unknown</code> until an application uses the cluster.</p>
+<h3>Rollback</h3>
+<p>Follow <a href="2-7-cluster-registration-deployment.html#s2">Remove a Cluster Safely</a>, then delete the ServiceAccount, Role, RoleBinding and token on the target.</p>
+<h3>Production Risk</h3>
+<p><strong>High Risk.</strong> Cluster generators deploy to a matching new cluster immediately. Check the labels before you register it.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Procedure 2.7.2</span>Remove a Cluster Safely</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 20 to 60 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Clusters</span> <span class="badge optional">Maintenance</span></p>
+<h3>Purpose</h3>
+<p>Remove a cluster without deleting live workloads or leaving credentials behind.</p>
+<h3>Before You Start</h3>
+<div class="callout danger"><span class="c-title">Never remove a cluster that still has applications</span>
+<p><code>argocd cluster rm</code> does not stop you. Applications become <code>Unknown</code>, and deleting them later leaves their resources running, unmanaged. In the other direction, cascade deletion while the cluster is registered deletes the workloads.</p>
+</div>
+<p>Back up Applications, ApplicationSets and the cluster Secret (encrypted).</p>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>List applications, by URL and by name:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get applications.argoproj.io -A -o json | jq -r --arg s "&lt;server-url&gt;" --arg n "&lt;cluster-name&gt;" '.items[] | select(.spec.destination.server==$s or .spec.destination.name==$n) | "\(.metadata.namespace)/\(.metadata.name) finalizers=\(.metadata.finalizers)"'
+kubectl get applicationsets.argoproj.io -A -o json | jq -r '.items[] | select([.. | objects | has("clusters")] | any) | "\(.metadata.namespace)/\(.metadata.name)"'</code></pre></div>
+<ol start="2">
+<li>Pause the cluster (3.4+). This is reversible:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n argocd annotate secret &lt;cluster-secret&gt; argocd.argoproj.io/skip-reconcile=true</code></pre></div>
+<ol start="3">
+<li>Decide for each application:</li>
+</ol>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Goal</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Move</td>
+<td>Change the destination in Git, verify, then remove the old copies by hand</td>
+</tr>
+<tr>
+<td>Keep workloads</td>
+<td>Generated: set <code>preserveResourcesOnDeletion: true</code>, confirm finalizers are gone, then step 4. Others: <code>argocd app delete &lt;application-name&gt; --cascade=false</code></td>
+</tr>
+<tr>
+<td>Delete workloads</td>
+<td>Unpause, then <code>argocd app delete &lt;application-name&gt; --cascade</code> after owner approval and data backup</td>
+</tr>
+</tbody>
+</table></div>
+<ol start="4">
+<li>Exclude the cluster from generators in Git. Changing a matching label also deletes generated applications.</li>
+<li>Repeat step 1. Continue only when it returns nothing:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge mandatory">Destructive</span></span></div><pre><code>argocd cluster rm &lt;cluster-name&gt;</code></pre></div>
+<ol start="6">
+<li>Remove a declarative Secret from its source too, or it returns.</li>
+<li>Revoke access on the target:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl --context &lt;target-context&gt; delete clusterrolebinding argocd-manager-role-binding
+kubectl --context &lt;target-context&gt; delete clusterrole argocd-manager-role
+kubectl --context &lt;target-context&gt; -n kube-system delete sa argocd-manager</code></pre></div>
+<p><code>cluster rm</code> tries this itself, but only through a kubeconfig context named like the cluster. Remove custom accounts and IAM access entries by hand.</p>
+<h3>Verification</h3>
+<p><code>argocd cluster list</code> no longer shows the cluster, step 1 returns nothing, and kept workloads still run.</p>
+<h3>Rollback</h3>
+<p>Restore the cluster Secret, then the Applications. If step 7 ran, create new credentials first. Deleted workloads need Git and data backups.</p>
+<h3>Production Risk</h3>
+<p><strong>High Risk.</strong> The <code>in-cluster</code> entry cannot be removed; disable it with <code>cluster.inClusterEnabled: &quot;false&quot;</code>.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Scenario 2.7.3</span>Cluster Authentication and Connectivity Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 45 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Clusters</span> <span class="badge optional">Networking</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>argocd cluster list</code> shows <code>Failed</code>.</li>
+<li>Applications on the cluster are <code>Unknown</code> with <code>ComparisonError</code>.</li>
+<li>Messages contain <code>i/o timeout</code>, <code>connection refused</code>, <code>no such host</code> or <code>x509</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Evidence</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>i/o timeout</code></td>
+<td>Firewall, NetworkPolicy, API allow-list, proxy</td>
+</tr>
+<tr>
+<td><code>no such host</code></td>
+<td>Private DNS zone not linked</td>
+</tr>
+<tr>
+<td><code>x509</code></td>
+<td>CA rotated, or name missing in the certificate</td>
+</tr>
+<tr>
+<td>401 or 403</td>
+<td>Credentials: <a href="2-6-access-security.html#s7">Cluster Credential Failures</a></td>
+</tr>
+<tr>
+<td>One controller replica affected</td>
+<td>Fault on that shard only</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd cluster get &lt;cluster-name&gt; -o json | jq '{server, connection: .connectionState, info: .info.cacheInfo}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>clusters, get</code></li><li><strong>What it does:</strong> Shows endpoint, connection error and cache state.</li><li><strong>Why run it:</strong> The message selects the right branch.</li><li><strong>When to use it:</strong> First command for a failed cluster.</li><li><strong>Expected output:</strong> <code>Successful</code> with a recent cache sync.</li><li><strong>How to interpret:</strong> Timeout or DNS means network. 401, 403 or <code>x509</code> means credentials or trust.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd run nettest --rm -it --restart=Never --image=&lt;approved-curl-image&gt; --command -- curl -sk -m 5 https://&lt;api-server&gt;:6443/livez</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> <code>create</code> on <code>pods</code> in <code>argocd</code></li><li><strong>What it does:</strong> Tests the network path from the Argo CD namespace.</li><li><strong>Why run it:</strong> Your workstation uses a different path.</li><li><strong>When to use it:</strong> The error is timeout, refused or DNS.</li><li><strong>Expected output:</strong> Any HTTP answer, even 401.</li><li><strong>How to interpret:</strong> An answer proves DNS, routing and firewall. NetworkPolicies that select the controller labels are not tested.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check that the target API server is healthy from another path.</li>
+<li>Read the connection message.</li>
+<li>Test the path from the <code>argocd</code> namespace.</li>
+<li>Check egress NetworkPolicy, firewall and API allow-list.</li>
+<li>Check whether NAT egress addresses changed.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>No HTTP answer from the test pod is a network fault. An answer with a failing Argo CD is credentials or trust.</p>
+<h3>6. Resolution</h3>
+<p>Fix the network path, or the endpoint in the cluster Secret source. After recovery, refresh one application:</p>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>argocd app get &lt;application-name&gt; --refresh</code></pre></div>
+<div class="callout warn"><span class="c-title">Keep the server URL stable</span>
+<p>Applications refer to <code>destination.server</code>. A new URL is a new cluster for them. Use <code>destination.name</code> to allow endpoint changes.</p>
+</div>
+<h3>7. Verification</h3>
+<p><code>argocd cluster list</code> shows <code>Successful</code>, and applications leave <code>Unknown</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert on <code>argocd_cluster_connection_status</code>.</li>
+<li>Use private endpoints with fixed egress addresses.</li>
+<li>Never set <code>insecure: true</code> to hide a CA problem.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Workloads keep running, but Git changes and self-heal stop for that cluster.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Scenario 2.7.4</span>Destination Namespace Problems</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Namespaces</span> <span class="badge optional">GitOps</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Resources appear in an unexpected namespace.</li>
+<li><code>namespace &lt;namespace&gt; is not permitted in project '&lt;project-name&gt;'</code>.</li>
+<li><code>application destination can't have both name and server defined</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li><code>metadata.namespace</code> in a manifest overrides <code>spec.destination.namespace</code>.</li>
+<li>The Kustomize <code>namespace:</code> field or Helm template sets another value.</li>
+<li>The project does not allow the namespace.</li>
+<li>Both <code>destination.name</code> and <code>destination.server</code> are set.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd app manifests &lt;application-name&gt; --source git | grep -E "^kind:|^  namespace:|^  name:"
+argocd app resources &lt;application-name&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>applications, get</code></li><li><strong>What it does:</strong> Compares rendered namespaces with managed resources.</li><li><strong>Why run it:</strong> Rendered output shows overrides that Git hides.</li><li><strong>When to use it:</strong> Resources land in the wrong place.</li><li><strong>Expected output:</strong> One namespace, or none in the manifests.</li><li><strong>How to interpret:</strong> A different <code>namespace:</code> in the manifest wins over the Application destination.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get applications.argoproj.io &lt;application-name&gt; -o jsonpath='{.spec.destination}{"\n"}'
+kubectl -n argocd get appprojects.argoproj.io &lt;project-name&gt; -o jsonpath='{.spec.destinations}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>applications</code> and <code>appprojects</code></li><li><strong>What it does:</strong> Shows the destination and the allowed destinations.</li><li><strong>Why run it:</strong> Both must match for a sync.</li><li><strong>When to use it:</strong> The error mentions the project.</li><li><strong>Expected output:</strong> One allowed entry matches cluster and namespace.</li><li><strong>How to interpret:</strong> No match: go to <a href="2-6-access-security.html#s6">AppProject Restrictions</a>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the Application destination.</li>
+<li>Render the manifests and list their namespaces.</li>
+<li>Find the layer that sets the wrong value.</li>
+<li>Check the project destinations.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Rendered namespace differs from the destination: source fault. They match but sync is denied: project fault.</p>
+<h3>6. Resolution</h3>
+<p>Set the namespace in one place, normally the overlay, and keep it equal to the destination.</p>
+<div class="callout danger"><span class="c-title">Changing a namespace is a delete and create</span>
+<p>Kubernetes cannot move objects. With pruning on, the old copies are deleted, including PVCs. Disable auto-prune, back up data, sync the new namespace, switch traffic, then prune.</p>
+</div>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app diff &lt;application-name&gt; --refresh
+argocd app sync &lt;application-name&gt; --dry-run --prune</code></pre></div>
+<p>Rollback: revert the Git commit before pruning.</p>
+<h3>7. Verification</h3>
+<p><code>argocd app resources &lt;application-name&gt;</code> lists only the intended namespace.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Do not hardcode <code>metadata.namespace</code> in bases.</li>
+<li>Allow exact namespaces in projects, not <code>*</code>.</li>
+<li>Check rendered namespaces in CI.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk</strong> when pruning is on, because volumes in the old namespace can be lost.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 2.7.5</span>Deployment Failures on the Target Cluster</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 45 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Deployment</span> <span class="badge optional">Troubleshooting</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>The same revision syncs on one cluster and fails on another.</li>
+<li><code>SyncFailed</code> with <code>forbidden</code>, <code>no matches for kind</code>, or an admission webhook denial.</li>
+<li>Sync succeeds, but the application stays <code>Progressing</code> or <code>Degraded</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Message</th>
+<th>Cause on the target</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>is forbidden: User &quot;system:serviceaccount:...&quot;</code></td>
+<td>Missing RBAC for Argo CD</td>
+</tr>
+<tr>
+<td><code>no matches for kind</code></td>
+<td>CRD missing or API version removed</td>
+</tr>
+<tr>
+<td><code>admission webhook ... denied the request</code></td>
+<td>Policy differs</td>
+</tr>
+<tr>
+<td><code>exceeded quota</code></td>
+<td>ResourceQuota</td>
+</tr>
+<tr>
+<td>Synced but <code>Degraded</code></td>
+<td>Image pull, scheduling, storage class</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get applications.argoproj.io &lt;application-name&gt; -o json | jq '.status.operationState | {phase, message, failed: [.syncResult.resources[]? | select(.status=="SyncFailed") | {kind, name, message}]}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>applications</code> in <code>argocd</code></li><li><strong>What it does:</strong> Lists only the failed resources with their messages.</li><li><strong>Why run it:</strong> The summary hides the target API error.</li><li><strong>When to use it:</strong> Any <code>SyncFailed</code>.</li><li><strong>Expected output:</strong> <code>Succeeded</code> with an empty list.</li><li><strong>How to interpret:</strong> Match the message with the table. An empty list with a failure means a project or comparison error.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>argocd app manifests &lt;application-name&gt; --source git &gt; rendered.yaml
+kubectl --context &lt;target-context&gt; apply --dry-run=server -f rendered.yaml
+kubectl --context &lt;target-context&gt; api-resources --api-group=&lt;group&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> deploy rights on the target</li><li><strong>What it does:</strong> Validates the rendered manifests on the target.</li><li><strong>Why run it:</strong> Runs schema and admission checks without saving.</li><li><strong>When to use it:</strong> The error differs between clusters.</li><li><strong>Expected output:</strong> Every object reports <code>(server dry run)</code>.</li><li><strong>How to interpret:</strong> Success here with a failing Argo CD points to Argo CD RBAC. Delete <code>rendered.yaml</code> if it contains Secrets.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the failed resources.</li>
+<li>Compare Kubernetes version, CRDs, quota and policies with a working cluster.</li>
+<li>Run the server dry run.</li>
+<li>Synced but unhealthy: go to <a href="2-2-application-synchronization.html#s4">Application Degraded</a>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Git is the same, so the cause is a difference between clusters. The first failed resource names it.</p>
+<h3>6. Resolution</h3>
+<p>Fix the difference in Git: install the CRD first, extend the Argo CD Role, or patch the overlay. Then sync:</p>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>argocd app sync &lt;application-name&gt;</code></pre></div>
+<p>Do not use <code>--force</code> or <code>--replace</code> to pass an error: both can delete and recreate workloads. Rollback: revert the commit.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app wait &lt;application-name&gt; --sync --health --timeout 300</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Manage CRDs and policies as an earlier platform application.</li>
+<li>Run server dry runs per cluster in CI.</li>
+<li>Keep versions close across clusters.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A failed sync can leave a partly applied release.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 2.7.6</span>Resource Ownership Conflicts</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 20 to 40 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Ownership</span> <span class="badge optional">GitOps</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Condition <code>SharedResourceWarning</code>: <code>&lt;kind&gt;/&lt;name&gt; is part of applications &lt;app-a&gt; and &lt;app-b&gt;</code>.</li>
+<li>Sync fails with <code>Shared resource found:</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Two applications render the same object, often a Namespace or shared ConfigMap.</li>
+<li>An application was renamed or split, and the old one still exists.</li>
+<li>Two Argo CD instances manage one cluster without <code>installationID</code>.</li>
+<li>Helm, an operator or a person also writes the object.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get applications.argoproj.io -A -o json | jq -r '.items[] | .metadata.name as $a | .status.conditions[]? | select(.type=="SharedResourceWarning") | "\($a)\t\(.message)"'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>applications</code> in all namespaces</li><li><strong>What it does:</strong> Lists every shared resource and both owners.</li><li><strong>Why run it:</strong> Shows the size of the conflict.</li><li><strong>When to use it:</strong> First, and before enabling the sync option.</li><li><strong>Expected output:</strong> No output.</li><li><strong>How to interpret:</strong> Many lines for one pair suggest a rename or a duplicated path.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl --context &lt;target-context&gt; -n &lt;namespace&gt; get &lt;kind&gt; &lt;name&gt; -o json --show-managed-fields | jq '{tracking: .metadata.annotations["argocd.argoproj.io/tracking-id"], install: .metadata.annotations["argocd.argoproj.io/installation-id"], managers: [.metadata.managedFields[] | {manager, operation, time}]}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on the resource in the target cluster</li><li><strong>What it does:</strong> Shows the current owner and every writer.</li><li><strong>Why run it:</strong> Finds writers outside Argo CD.</li><li><strong>When to use it:</strong> The resource keeps changing.</li><li><strong>Expected output:</strong> One application and expected controllers.</li><li><strong>How to interpret:</strong> The annotation names the last application that synced. A recent unknown manager is the other writer.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>List the shared resources.</li>
+<li>Decide the one correct owner.</li>
+<li>Check auto-sync and prune on both applications.</li>
+<li>Hand over in the order below.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Both Git paths render the object: duplicate definition. Only one does: a leftover application, another instance or an external writer.</p>
+<h3>6. Resolution</h3>
+<div class="callout danger"><span class="c-title">Wrong order deletes the live object</span>
+<p>If the losing application still owns the annotation when you remove the manifest from its Git, pruning deletes the object. Back it up and follow this order.</p>
+</div>
+<ol>
+<li>Disable auto-sync on the losing application, at its source.</li>
+<li>Sync the owner: <code>argocd app sync &lt;owner-app&gt;</code>.</li>
+<li>Confirm that the tracking annotation names the owner.</li>
+<li>Remove the manifest from the losing application's Git path.</li>
+<li>Check with <code>argocd app diff &lt;losing-app&gt; --refresh</code>, then enable auto-sync again.</li>
+</ol>
+<p>Rollback: restore the manifest in Git. Then make conflicts fail early:</p>
+<div class="code"><div class="code-head"><span>Application (extract)</span></div><pre><code>spec:
+  syncPolicy:
+    syncOptions:
+      - FailOnSharedResource=true</code></pre></div>
+<h3>7. Verification</h3>
+<p>The first command prints nothing, and both applications stay <code>Synced</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Clear existing warnings before <code>FailOnSharedResource=true</code>: it blocks the whole sync.</li>
+<li>Set a unique <code>installationID</code> for each Argo CD instance.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Pruning or deleting one application can remove an object the other needs.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Scenario 2.7.7</span>Resource Tracking Problems</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 30 to 90 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Tracking</span> <span class="badge optional">Upgrade</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>After an upgrade to 3.x, removed resources are not pruned.</li>
+<li>Resources created by an operator show as <code>OutOfSync</code> or need pruning.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Method</th>
+<th>How it tracks</th>
+<th>Weakness</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>annotation</code> (default since 3.0)</td>
+<td><code>argocd.argoproj.io/tracking-id</code></td>
+<td>Old resources need one sync</td>
+</tr>
+<tr>
+<td><code>annotation+label</code></td>
+<td>Annotation; label is information only</td>
+<td>Label cut at 63 characters</td>
+</tr>
+<tr>
+<td><code>label</code> (default in 2.x)</td>
+<td><code>app.kubernetes.io/instance</code></td>
+<td>Other tools copy or change it</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get cm argocd-cm -o jsonpath='{.data.application\.resourceTrackingMethod}{"|"}{.data.application\.instanceLabelKey}{"|"}{.data.installationID}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on ConfigMaps in <code>argocd</code></li><li><strong>What it does:</strong> Shows tracking method, label key and installation ID.</li><li><strong>Why run it:</strong> An unset method means different things in 2.x and 3.x.</li><li><strong>When to use it:</strong> First check for any tracking problem.</li><li><strong>Expected output:</strong> Empty or <code>annotation</code> on 3.x.</li><li><strong>How to interpret:</strong> Empty means <code>label</code> before 3.0 and <code>annotation</code> since 3.0.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl --context &lt;target-context&gt; -n &lt;namespace&gt; get deploy,sts,svc,cm -o custom-columns='KIND:.kind,NAME:.metadata.name,TRACKING:.metadata.annotations.argocd\.argoproj\.io/tracking-id,LABEL:.metadata.labels.app\.kubernetes\.io/instance'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on workloads in the target namespace</li><li><strong>What it does:</strong> Shows both tracking values per resource.</li><li><strong>Why run it:</strong> Finds resources that were never migrated.</li><li><strong>When to use it:</strong> Resources are not pruned or have a wrong owner.</li><li><strong>Expected output:</strong> <code>&lt;app&gt;:&lt;group&gt;/&lt;kind&gt;:&lt;namespace&gt;/&lt;name&gt;</code> matching the object.</li><li><strong>How to interpret:</strong> <code>&lt;none&gt;</code> with a label: not synced since migration. An ID naming another object: a copy, ignored.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the configured method.</li>
+<li>Find resources without the annotation.</li>
+<li>Find applications with <code>ApplyOutOfSyncOnly=true</code>: a normal sync skips unchanged resources.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Label but no annotation: unfinished migration. Changed label in <code>label</code> mode: another tool.</p>
+<h3>6. Resolution</h3>
+<p>Migrate from <code>label</code> to <code>annotation</code>:</p>
+<ol>
+<li>Back up <code>argocd-cm</code>, and freeze Git changes that delete resources.</li>
+<li>Set the method in the Argo CD configuration source:</li>
+</ol>
+<div class="code"><div class="code-head"><span>argocd-cm (extract)</span></div><pre><code>data:
+  application.resourceTrackingMethod: annotation</code></pre></div>
+<ol start="3">
+<li>Sync every application, even those shown as <code>Synced</code>: <code>argocd app sync &lt;application-name&gt;</code>.</li>
+<li>For <code>ApplyOutOfSyncOnly=true</code>, sync in the UI with that option cleared, or through the API. The CLI cannot do this.</li>
+<li>Check annotations, then lift the freeze.</li>
+</ol>
+<div class="callout danger"><span class="c-title">Orphans on the first sync</span>
+<p>If the first sync after the change also deletes a resource, Argo CD does not see it as managed and leaves it running. Do not edit tracking IDs by hand.</p>
+</div>
+<p>Rollback: set <code>label</code> again and sync all applications.</p>
+<h3>7. Verification</h3>
+<p>The second command shows no <code>&lt;none&gt;</code> for managed resources. Prune a test ConfigMap successfully.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Migrate before the 3.x upgrade, in a separate change.</li>
+<li>Use <code>annotation+label</code> only when other tools need the label.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Wrong tracking leaves orphans or prunes resources of another owner.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Scenario 2.7.8</span>Namespace Creation Failures</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Namespaces</span> <span class="badge optional">Sync</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>namespaces &quot;&lt;namespace&gt;&quot; not found</code> during sync.</li>
+<li><code>resource :Namespace is not permitted in project &lt;project-name&gt;</code>.</li>
+<li>Labels from <code>managedNamespaceMetadata</code> are missing.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li><code>CreateNamespace=true</code> is not set.</li>
+<li>The project does not allow the cluster-scoped kind <code>Namespace</code>.</li>
+<li>The Argo CD identity on the target cannot create namespaces.</li>
+<li>A Namespace manifest in the application overrides <code>managedNamespaceMetadata</code>.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get applications.argoproj.io &lt;application-name&gt; -o json | jq '{namespace: .spec.destination.namespace, policy: .spec.syncPolicy, message: .status.operationState.message}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>applications</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows destination, sync options and last error.</li><li><strong>Why run it:</strong> Metadata needs <code>CreateNamespace=true</code> to work.</li><li><strong>When to use it:</strong> First check.</li><li><strong>Expected output:</strong> <code>CreateNamespace=true</code> in <code>syncOptions</code>.</li><li><strong>How to interpret:</strong> Metadata without the option does nothing.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl --context &lt;target-context&gt; auth can-i create namespaces --as=system:serviceaccount:&lt;sa-namespace&gt;:&lt;sa-name&gt;
+kubectl --context &lt;target-context&gt; get ns &lt;namespace&gt; --show-labels</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>impersonate</code> on the target</li><li><strong>What it does:</strong> Tests the right to create, then shows the namespace.</li><li><strong>Why run it:</strong> Least-privilege accounts often lack this right.</li><li><strong>When to use it:</strong> The option is set but creation fails.</li><li><strong>Expected output:</strong> <code>yes</code>, and the namespace with its labels.</li><li><strong>How to interpret:</strong> <code>no</code> means let the platform team create it. <code>Terminating</code> means <a href="1-8-maintenance-disaster-recovery.html#s9">Namespace Stuck in Terminating</a>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check that the namespace exists and is not <code>Terminating</code>.</li>
+<li>Check the sync option.</li>
+<li>Check the project <code>clusterResourceWhitelist</code>.</li>
+<li>Check rights on the target.</li>
+<li>Look for a Namespace manifest in the source.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The message decides: <code>not found</code> is the option, <code>not permitted</code> is the project, <code>forbidden</code> is target RBAC.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>Application (extract)</span></div><pre><code>spec:
+  destination:
+    name: prod-apac-01
+    namespace: payments
+  syncPolicy:
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: restricted
+    syncOptions:
+      - CreateNamespace=true</code></pre></div>
+<p>Allow kind <code>Namespace</code>, limited by name, as shown in <a href="2-6-access-security.html#s6">AppProject Restrictions</a>.</p>
+<div class="callout danger"><span class="c-title">Existing namespaces</span>
+<p>Managing one created with client-side apply can remove its labels and annotations. Save them with <code>kubectl get ns &lt;namespace&gt; -o yaml</code>, and move it to server-side apply first. Never add a tracking ID to a shared namespace: pruning would delete everything in it.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl --context &lt;target-context&gt; get ns &lt;namespace&gt; -o yaml
+argocd app get &lt;application-name&gt; --refresh</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Use one owner per namespace: a platform application or <code>CreateNamespace</code>, not both.</li>
+<li>Create quotas, NetworkPolicies and RBAC with the namespace.</li>
+<li>Remember that namespaces from <code>CreateNamespace</code> stay after application deletion.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A stricter Pod Security label can block new pods. Rollback: restore the saved labels.</p>
+  </section>
+
+  <section class="chapter" id="s9">
+    <h2><span class="ch-num">Scenario 2.7.9</span>Multi-Cluster Deployment Failures</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 20 to 60 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">ApplicationSet</span> <span class="badge optional">Multi-Cluster</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>An ApplicationSet creates no application for one cluster.</li>
+<li>A rolling sync stops at one step.</li>
+<li>Applications on some clusters are stale.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Cluster Secret label does not match</td>
+<td>Cluster missing from generated list</td>
+</tr>
+<tr>
+<td>Version label format changed in 3.4</td>
+<td>Selector uses <code>1.36</code>, label is now <code>v1.36.2</code></td>
+</tr>
+<tr>
+<td>Application not <code>Healthy</code></td>
+<td>Later steps show <code>Waiting</code></td>
+</tr>
+<tr>
+<td>Application matches no step</td>
+<td>Never synced</td>
+</tr>
+<tr>
+<td>Controller shard failed</td>
+<td>Its clusters are all stale</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get secret -l argocd.argoproj.io/secret-type=cluster --show-labels
+kubectl -n argocd get applicationsets.argoproj.io &lt;applicationset-name&gt; -o json | jq '{generators: .spec.generators, conditions: .status.conditions}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>applicationsets</code> and on Secrets in <code>argocd</code></li><li><strong>What it does:</strong> Compares cluster labels with the generator selector.</li><li><strong>Why run it:</strong> The cluster generator selects by Secret labels.</li><li><strong>When to use it:</strong> A cluster has no application.</li><li><strong>Expected output:</strong> Labels match; <code>ErrorOccurred</code> is <code>False</code>.</li><li><strong>How to interpret:</strong> <code>in-cluster</code> has no Secret by default, so any label selector skips it.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get applicationsets.argoproj.io &lt;applicationset-name&gt; -o json | jq -r '.status.applicationStatus[]? | [.step, .application, .status, .message] | @tsv' | sort -n</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>applicationsets</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows the rolling sync state per application.</li><li><strong>Why run it:</strong> One unhealthy application holds all later steps.</li><li><strong>When to use it:</strong> <code>RollingSync</code> does not advance.</li><li><strong>Expected output:</strong> All <code>Healthy</code> at the end.</li><li><strong>How to interpret:</strong> The lowest step that is not <code>Healthy</code> is the blocker.</li></ul>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd admin cluster stats -n argocd</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> <code>port-forward</code> and Secret read in <code>argocd</code></li><li><strong>What it does:</strong> Lists shard, connection and resource count per cluster.</li><li><strong>Why run it:</strong> Shows whether stale clusters share a shard.</li><li><strong>When to use it:</strong> Several clusters are stale together.</li><li><strong>Expected output:</strong> Even load and <code>Successful</code> connections.</li><li><strong>How to interpret:</strong> One bad shard: check that controller pod in <a href="2-5-controller-repo-server.html#s2">Controller Failures</a>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Not generated: compare labels and selector.</li>
+<li>Not synced: fix the application that blocks the step.</li>
+<li>Not reconciled: check the shard.</li>
+<li>Connection failed: go to <a href="2-7-cluster-registration-deployment.html#s3">Connectivity Failures</a>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The matching step names the component: generator, rolling sync, controller or network.</p>
+<h3>6. Resolution</h3>
+<p>Set <code>applicationsetcontroller.enable.progressive.syncs: &quot;true&quot;</code> in <code>argocd-cmd-params-cm</code>, then restart the ApplicationSet controller.</p>
+<div class="code"><div class="code-head"><span>ApplicationSet (extract)</span></div><pre><code>spec:
+  goTemplate: true
+  strategy:
+    type: RollingSync
+    rollingSync:
+      steps:
+        - matchExpressions:
+            - {key: env, operator: In, values: [staging]}
+        - matchExpressions:
+            - {key: env, operator: In, values: [prod]}
+          maxUpdate: 25%
+  template:
+    metadata:
+      labels:
+        env: '{{.metadata.labels.env}}'</code></pre></div>
+<div class="callout warn"><span class="c-title">RollingSync turns off auto-sync</span>
+<p>Self-heal stops too, and applications outside every step need manual sync. Beta since 3.3. In 3.6 all applications refresh first, so steps can start later.</p>
+</div>
+<p>Rollback: revert the release commit. The revert also runs step by step.</p>
+<h3>7. Verification</h3>
+<p><code>argocd appset get &lt;applicationset-name&gt;</code> shows no errors, and every step is <code>Healthy</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Require <code>env</code> and <code>region</code> labels on every cluster Secret.</li>
+<li>Limit deletion with <code>applicationsSync: create-update</code>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> One template or label change can create, change or delete applications on every cluster.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/cluster-management/" target="_blank" rel="noopener">Cluster management</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/declarative-setup/#clusters" target="_blank" rel="noopener">Declarative setup: clusters</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/security/" target="_blank" rel="noopener">Security: cluster RBAC</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/resource_tracking/" target="_blank" rel="noopener">Resource tracking</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/" target="_blank" rel="noopener">Sync options</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Cluster/" target="_blank" rel="noopener">Cluster generator</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Progressive-Syncs/" target="_blank" rel="noopener">Progressive syncs</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/app_deletion/" target="_blank" rel="noopener">Application deletion</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/upgrading/2.14-3.0/" target="_blank" rel="noopener">Upgrade notes 2.14 to 3.0</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

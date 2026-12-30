@@ -1,0 +1,728 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Base &amp; Overlay Troubleshooting · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="3-3-base-overlay.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 3 · Kustomize · 3.3</div>
+    <h1>Base &amp; Overlay Troubleshooting</h1>
+    <p>Base references, relative paths, environment overlays, nesting, inheritance and conflicts.</p>
+    <div class="hero-chips"><span>Kustomize</span><span>Troubleshooting</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>This page covers faults between layers: a base that does not resolve, or an overlay that builds but renders the wrong value. Errors were reproduced with Kustomize 5.8.1; paths are shortened to <code>/repo</code>.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>evalsymlink failure</code>, <code>must build at directory</code></td>
+<td><code>kustomize build &lt;overlay-path&gt;</code></td>
+<td><a href="3-3-base-overlay.html#s1">Base Reference Failures</a></td>
+</tr>
+<tr>
+<td><code>security; file ... is not in or below</code></td>
+<td><code>kustomize build &lt;overlay-path&gt;</code></td>
+<td><a href="3-3-base-overlay.html#s2">Incorrect Relative Paths</a></td>
+</tr>
+<tr>
+<td>Build passes, value is still the base value</td>
+<td><code>diff</code> of base and overlay render</td>
+<td><a href="3-3-base-overlay.html#s3">Overlay Values Not Applied</a></td>
+</tr>
+<tr>
+<td>New environment or refactor</td>
+<td>Review the layout</td>
+<td><a href="3-3-base-overlay.html#s4">Design Overlays</a></td>
+</tr>
+<tr>
+<td>Patch works in one layer, fails in the next</td>
+<td>Build each layer alone</td>
+<td><a href="3-3-base-overlay.html#s5">Nested Overlay Failures</a></td>
+</tr>
+<tr>
+<td>Inherited object must go</td>
+<td><code>$patch: delete</code></td>
+<td><a href="3-3-base-overlay.html#s6">Inherited Resource</a></td>
+</tr>
+<tr>
+<td>Two layers set the same field</td>
+<td><code>transformerAnnotations</code></td>
+<td><a href="3-3-base-overlay.html#s7">Configuration Conflicts</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Scenario 3.3.1</span>Base Reference Failures</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 15 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">GitOps</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>kustomize build</code> or the Argo CD sync fails on a <code>resources</code> entry that points to a base.</li>
+<li>Running workloads are unaffected, but no new change can ship.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Error fragment</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>lstat /repo/bases: no such file or directory</code></td>
+<td>Wrong name, moved base, or wrong depth</td>
+</tr>
+<tr>
+<td><code>unable to find one of 'kustomization.yaml', 'kustomization.yml' or 'Kustomization'</code></td>
+<td>Directory exists without a kustomization, often an uninitialised Git submodule</td>
+</tr>
+<tr>
+<td><code>Found multiple kustomization files under</code></td>
+<td>Both <code>.yaml</code> and <code>.yml</code> exist</td>
+</tr>
+<tr>
+<td><code>expected kind != 'Component' for path</code></td>
+<td>Component listed under <code>resources</code></td>
+</tr>
+<tr>
+<td><code>expected kind 'Component' for path ... but got 'Kustomization'</code></td>
+<td>Base listed under <code>components</code></td>
+</tr>
+<tr>
+<td><code>cycle detected: candidate root</code></td>
+<td>Base refers back to its overlay or parent</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build &lt;overlay-path&gt; &gt; /dev/null</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout of the failing revision</li><li><strong>What it does:</strong> Builds the overlay and prints only the error.</li><li><strong>Why run it:</strong> Names the entry and the resolved absolute path.</li><li><strong>When to use it:</strong> First step for any base failure.</li><li><strong>Expected output:</strong> No output and exit code 0.</li><li><strong>How to interpret:</strong> Compare the path after <code>lstat</code> with the repository tree. The last clause is the real cause; earlier clauses are fallbacks.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>git ls-files | grep -i "kustomization"
+git submodule status</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout of the failing revision</li><li><strong>What it does:</strong> Lists tracked kustomization files and submodule state.</li><li><strong>Why run it:</strong> CI sees tracked files only, with exact case.</li><li><strong>When to use it:</strong> The build works locally but fails in CI or Argo CD.</li><li><strong>Expected output:</strong> The base path appears with identical case.</li><li><strong>How to interpret:</strong> Missing means never committed. Different case works on macOS and fails on Linux. A leading <code>-</code> means an uninitialised submodule.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check out the exact failing commit.</li>
+<li>Build the overlay and read the last clause of the error.</li>
+<li>Build the base alone: <code>kustomize build &lt;base-path&gt;</code>.</li>
+<li>If the base builds, fix the reference. If not, go to <a href="3-2-build-manifest-generation.html">Build Issues</a>.</li>
+<li>For a Git URL, go to <a href="3-2-build-manifest-generation.html#s8">Remote Repository Access Failures</a>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Base fails alone: the fault is in the base. Base builds alone: the fault is in the reference.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>overlays/production/kustomization.yaml</span></div><pre><code>apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../../base            # directory, not a file
+components:
+- ../../components/ha   # kind: Component only</code></pre></div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>cd &lt;overlay-path&gt;
+kustomize edit fix    # converts deprecated bases to resources</code></pre></div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kustomize build &lt;overlay-path&gt; | grep -c "^kind:"
+git status --short</code></pre></div>
+<p>The object count matches the last good revision, and no needed file is untracked.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Build every overlay in CI on Linux for each pull request.</li>
+<li>Search for consumers before you move or rename a base.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Low Risk.</strong> Only files change. Review the rendered diff before syncing.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Scenario 3.3.2</span>Incorrect Relative Paths</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 10 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">GitOps</span> <span class="badge optional">Troubleshooting</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>no such file or directory</code> for a path that looks correct from the repository root.</li>
+<li><code>security; file '...' is not in or below '...'</code> for a file that exists.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Entry in <code>overlays/&lt;env&gt;/</code></th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>../base</code></td>
+<td>Resolves to <code>overlays/base</code>: one level short</td>
+</tr>
+<tr>
+<td><code>../../base/deployment.yaml</code></td>
+<td>Blocked: single files must stay inside the overlay root</td>
+</tr>
+<tr>
+<td><code>../../base/kustomization.yaml</code></td>
+<td>Blocked: <code>file is not directory</code></td>
+</tr>
+<tr>
+<td><code>../../base/*.yaml</code></td>
+<td>Fails: globs are not expanded</td>
+</tr>
+<tr>
+<td><code>/repo/base</code></td>
+<td>Fails: <code>cannot be absolute</code></td>
+</tr>
+<tr>
+<td>Patch <code>path: ../production/x.yaml</code></td>
+<td>Blocked, also through a symlink</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>cd &lt;overlay-path&gt;
+grep -nE "\.\./|path:" kustomization.yaml
+ls -d ../../base</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout</li><li><strong>What it does:</strong> Lists relative entries and tests one from the overlay.</li><li><strong>Why run it:</strong> Paths resolve from the declaring file, not your shell.</li><li><strong>When to use it:</strong> After any <code>lstat</code> or <code>security</code> error.</li><li><strong>Expected output:</strong> <code>ls</code> prints the directory.</li><li><strong>How to interpret:</strong> If <code>ls</code> fails, the depth is wrong. If it works and the build reports <code>security</code>, a file is outside the root.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>git log --oneline --name-status -5 -- &lt;base-path&gt; &lt;overlay-path&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout</li><li><strong>What it does:</strong> Shows recent adds, deletes and renames.</li><li><strong>Why run it:</strong> Most path failures follow a directory move.</li><li><strong>When to use it:</strong> The overlay built correctly before.</li><li><strong>Expected output:</strong> No <code>R</code> or <code>D</code> entries.</li><li><strong>How to interpret:</strong> <code>R</code> shows old and new path: update every consumer. <code>D</code> means the file is gone: restore it or drop the reference.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Find the <code>kustomization.yaml</code> that holds the failing entry. It may be a nested layer.</li>
+<li>Count levels from that file's directory.</li>
+<li>Decide: directory references may leave the root, files may not.</li>
+<li>Fix, then rebuild every sibling overlay.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p><code>lstat</code> means the path is wrong. <code>security</code> means the path is right but the load restriction blocks it.</p>
+<h3>6. Resolution</h3>
+<p>Share a patch through a component, not with <code>../</code>:</p>
+<div class="code"><div class="code-head"><span>components/ha/kustomization.yaml</span></div><pre><code>apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+- path: spread.yaml</code></pre></div>
+<div class="callout warn"><span class="c-title">Do not disable the restriction by default</span>
+<p><code>--load-restrictor LoadRestrictionsNone</code> lets a build read files outside its root. See <a href="3-2-build-manifest-generation.html#s7">Load Restriction Errors</a>.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>for d in overlays/*/; do kustomize build "$d" &gt; /dev/null &amp;&amp; echo "OK $d"; done</code></pre></div>
+<p>Every overlay prints <code>OK</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Keep all overlays at the same depth.</li>
+<li>Use <code>kustomize edit add resource</code>: it rejects paths that do not resolve.</li>
+<li>Move directories with <code>git mv</code> and fix references in the same commit.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Low Risk.</strong> Moving files changes nothing live if the rendered diff is empty.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Scenario 3.3.3</span>Overlay Values Not Applied</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">GitOps</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Build succeeds, but replicas, image or resources still show the base value.</li>
+<li>The render is correct, but the live object differs.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Pipeline builds <code>base</code> or another overlay</td>
+<td>Render of the right path is correct</td>
+</tr>
+<tr>
+<td>Patch <code>target</code> matches nothing</td>
+<td>No error, exit code 0, identical output</td>
+</tr>
+<tr>
+<td><code>images</code> or <code>replicas</code> in the same file overrides a patch</td>
+<td>Transformers run after patches</td>
+</tr>
+<tr>
+<td>Image <code>name</code> does not match</td>
+<td><a href="3-4-patches-transformations.html#s8">Image Transformation</a></td>
+</tr>
+<tr>
+<td>An outer layer overwrites the value</td>
+<td>Inner layer renders correctly</td>
+</tr>
+<tr>
+<td>Live writer, for example an HPA</td>
+<td>Render correct, <code>kubectl diff</code> not empty</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>diff &lt;(kustomize build base) &lt;(kustomize build overlays/production)</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout</li><li><strong>What it does:</strong> Shows everything the overlay changes.</li><li><strong>Why run it:</strong> A missing line proves the change never applied.</li><li><strong>When to use it:</strong> First step, before looking at the cluster.</li><li><strong>Expected output:</strong> Your intended value on a <code>&gt;</code> line.</li><li><strong>How to interpret:</strong> Value missing: the fault is in the overlay. Value present: check the built path, then the live object.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl diff -k overlays/production</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> and <code>patch</code> on the rendered resources</li><li><strong>What it does:</strong> Compares the render with live objects through server-side dry run.</li><li><strong>Why run it:</strong> Separates render faults from delivery faults.</li><li><strong>When to use it:</strong> The local render is correct.</li><li><strong>Expected output:</strong> No output, exit code 0. Exit code 1 means differences.</li><li><strong>How to interpret:</strong> Your value on a <code>+</code> line was never applied. No diff but wrong pods: check the rollout.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Confirm context and namespace, then the path used by the pipeline or Argo CD.</li>
+<li>Diff base against overlay.</li>
+<li>If the value is missing, check the patch target (<a href="3-4-patches-transformations.html#s3">Patch Target Not Found</a>).</li>
+<li>Look for <code>images</code> or <code>replicas</code> entries on the same field.</li>
+<li>If the render is correct, run <code>kubectl diff</code>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Find the first layer where the value is wrong. The verified order is in <a href="3-3-base-overlay.html#s7">Configuration Conflicts</a>.</p>
+<h3>6. Resolution</h3>
+<p>Set each value once, with the built-in field:</p>
+<div class="code"><div class="code-head"><span>overlays/production/kustomization.yaml (extract)</span></div><pre><code>images:
+- name: registry.example.com/payments/checkout-api
+  newTag: "1.8.3"
+replicas:
+- name: checkout-api
+  count: 6</code></pre></div>
+<p>Delete duplicate patches on the same fields. Roll back with <code>git revert &lt;commit&gt;</code>.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kustomize build overlays/production | grep -E "replicas:|image:"
+kubectl -n payments rollout status deployment/checkout-api --timeout=5m</code></pre></div>
+<p>The render shows the new values and the rollout completes.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Post the rendered diff on every pull request.</li>
+<li>Fail CI when an overlay renders identically to its base.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Diagnosis is read-only. Applying the fix can start a rollout.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Procedure 3.3.4</span>Design Development, QA, Staging and Production Overlays</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 30 to 60 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">GitOps</span> <span class="badge optional">Production</span></p>
+<h3>Purpose</h3>
+<p>Build one base and four thin overlays. This layout was built with 5.8.1, and the production render passed schema validation.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>Save the current render of each environment.</li>
+<li>The base holds only what is true everywhere. Shared options go in components.</li>
+</ul>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Create the tree.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Repository layout</span></div><pre><code>base/                 kustomization.yaml deployment.yaml service.yaml
+components/ha/        kustomization.yaml pdb.yaml spread.yaml
+overlays/dev/         kustomization.yaml
+overlays/qa/          kustomization.yaml
+overlays/staging/     kustomization.yaml
+overlays/production/  kustomization.yaml resources.yaml</code></pre></div>
+<ol start="2">
+<li>Write the base.</li>
+</ol>
+<div class="code"><div class="code-head"><span>base/kustomization.yaml</span></div><pre><code>apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- deployment.yaml
+- service.yaml
+configMapGenerator:
+- name: checkout-config
+  literals:
+  - LOG_LEVEL=info
+  - PAYMENT_TIMEOUT=5s</code></pre></div>
+<ol start="3">
+<li>Put high availability in a component.</li>
+</ol>
+<div class="code"><div class="code-head"><span>components/ha/kustomization.yaml</span></div><pre><code>apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+- pdb.yaml            # PodDisruptionBudget checkout-api
+patches:
+- path: spread.yaml   # topologySpreadConstraints
+  target:
+    kind: Deployment
+    name: checkout-api</code></pre></div>
+<ol start="4">
+<li>Write the production overlay.</li>
+</ol>
+<div class="code"><div class="code-head"><span>overlays/production/kustomization.yaml</span></div><pre><code>apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: payments
+resources:
+- ../../base
+components:
+- ../../components/ha
+labels:
+- pairs:
+    example.com/environment: production
+images:
+- name: registry.example.com/payments/checkout-api
+  newTag: "1.8.3"
+replicas:
+- name: checkout-api
+  count: 6
+configMapGenerator:
+- name: checkout-config
+  behavior: merge
+  literals:
+  - LOG_LEVEL=warn
+patches:
+- path: resources.yaml</code></pre></div>
+<div class="code"><div class="code-head"><span>overlays/production/resources.yaml</span></div><pre><code>apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout-api
+spec:
+  template:
+    spec:
+      containers:
+      - name: api
+        resources:
+          requests:
+            cpu: 500m
+            memory: 1Gi
+          limits:
+            memory: 1Gi</code></pre></div>
+<ol start="5">
+<li>Copy it for the other environments and change only these values.</li>
+</ol>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Overlay</th>
+<th><code>namespace</code></th>
+<th><code>newTag</code></th>
+<th><code>count</code></th>
+<th><code>LOG_LEVEL</code></th>
+<th><code>ha</code></th>
+<th><code>patches</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>dev</td>
+<td><code>payments-dev</code></td>
+<td><code>1.9.0-rc.2</code></td>
+<td>1</td>
+<td><code>debug</code></td>
+<td>No</td>
+<td>None</td>
+</tr>
+<tr>
+<td>qa</td>
+<td><code>payments-qa</code></td>
+<td><code>1.9.0-rc.1</code></td>
+<td>1</td>
+<td><code>info</code></td>
+<td>No</td>
+<td>None</td>
+</tr>
+<tr>
+<td>staging</td>
+<td><code>payments-staging</code></td>
+<td><code>1.8.4</code></td>
+<td>2</td>
+<td><code>info</code></td>
+<td>Yes</td>
+<td>None</td>
+</tr>
+<tr>
+<td>production</td>
+<td><code>payments</code></td>
+<td><code>1.8.3</code></td>
+<td>6</td>
+<td><code>warn</code></td>
+<td>Yes</td>
+<td><code>resources.yaml</code></td>
+</tr>
+</tbody>
+</table></div>
+<ol start="6">
+<li>Promote by copying the tag to the next overlay in a pull request.</li>
+</ol>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>diff &lt;(kustomize build overlays/staging) &lt;(kustomize build overlays/production)
+kustomize build overlays/production | kubeconform -strict -summary
+kubectl diff -k overlays/production</code></pre></div>
+<p>Only expected fields differ between staging and production.</p>
+<h3>Rollback</h3>
+<p>Run <code>git revert &lt;commit&gt;</code>, then compare the render with the saved one before syncing.</p>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk.</strong> Refactoring is safe while renders match. Changed names or namespaces create new objects, and pruning deletes the old ones.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 3.3.5</span>Nested Overlay Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 25 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">GitOps</span> <span class="badge optional">Troubleshooting</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>A patch that works on the base fails in a third layer.</li>
+<li><code>may not add resource with an already registered id</code> after combining overlays.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause in the outer layer</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Patch body uses the prefixed name <code>eu-checkout-api</code></td>
+<td><code>no matches for Id Deployment.v1.apps/eu-checkout-api.[noNs]</code></td>
+</tr>
+<tr>
+<td>Patch body names the wrong namespace</td>
+<td><code>no matches for Id ...checkout-api.other</code></td>
+</tr>
+<tr>
+<td>Two inner overlays contain the same Deployment</td>
+<td><code>multiple matches for Id</code></td>
+</tr>
+<tr>
+<td>Same base arrives through two paths</td>
+<td><code>already registered id</code></td>
+</tr>
+<tr>
+<td><code>images</code> uses the original name after an inner <code>newName</code></td>
+<td>Silent: tag unchanged</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>for d in base overlays/production overlays/eu; do echo "== $d"; kustomize build "$d" | grep -E "^kind:|^  name(space)?:"; done</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout</li><li><strong>What it does:</strong> Prints object identities layer by layer.</li><li><strong>Why run it:</strong> Shows which layer changes a name or namespace.</li><li><strong>When to use it:</strong> First step with three or more layers.</li><li><strong>Expected output:</strong> Identities change only where you intended.</li><li><strong>How to interpret:</strong> The first layer that errors holds the fault. Adapt the list to your chain, innermost first.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>grep -rnE "namePrefix|nameSuffix|namespace:|newName" --include="kustomization.y*ml" .</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout</li><li><strong>What it does:</strong> Finds every identity change in the repository.</li><li><strong>Why run it:</strong> These fields decide what outer layers can match.</li><li><strong>When to use it:</strong> <code>no matches for Id</code> in an outer layer.</li><li><strong>Expected output:</strong> Each field set in one layer per chain.</li><li><strong>How to interpret:</strong> A prefix explains name mismatches. A <code>newName</code> explains images that no longer match in outer layers.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Draw the chain from <code>resources</code> and <code>components</code> entries.</li>
+<li>Build each layer, innermost first.</li>
+<li>In the first failing layer, compare the patch identity with the previous render.</li>
+<li>For duplicate IDs, find the base that is included twice.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Strategic merge patches match the original name, <code>checkout-api</code>, even after an inner <code>namePrefix</code>. <code>replicas</code> accepted both names in 5.8.1.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>overlays/eu/kustomization.yaml</span></div><pre><code>apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../production        # sets namePrefix or namespace
+patches:
+- patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: checkout-api   # original name, no prefix
+    spec:
+      replicas: 9</code></pre></div>
+<ul>
+<li>Shared base twice: include it once and turn the variants into components.</li>
+<li>Combined overlays: patch inside each overlay, or add <code>metadata.namespace</code> to the patch.</li>
+</ul>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kustomize build overlays/eu | grep -E "^  name:|replicas:"</code></pre></div>
+<p>Each object appears once with the expected value.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Limit chains to three layers.</li>
+<li>Change names and namespaces only in the outermost layer.</li>
+<li>Prefer components over overlays of overlays.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Flattening layers can rename objects. Confirm an empty rendered diff first.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 3.3.6</span>Inherited Resource Cannot Be Removed or Changed</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">GitOps</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>An overlay needs to drop or change something the base provides, such as a Service or probe.</li>
+<li>Omitting the field in the patch has no effect.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Merge patches never delete omitted fields.</li>
+<li><code>$patch: delete</code> uses the wrong name: <code>no matches for Id Service.v1.[noGrp]/checkout.[noNs]</code>.</li>
+<li>The JSON 6902 <code>remove</code> path does not exist, or is <code>&quot;&quot;</code>: it cannot remove an object.</li>
+<li>The object left the render, but pruning is off, so it stays live.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build &lt;overlay-path&gt; | grep -E "^kind:|^  name:"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout</li><li><strong>What it does:</strong> Lists every rendered object.</li><li><strong>Why run it:</strong> Gives the exact kind and name for the patch.</li><li><strong>When to use it:</strong> Before and after writing the delete patch.</li><li><strong>Expected output:</strong> The object is listed before and absent after.</li><li><strong>How to interpret:</strong> Still listed: the patch missed. Absent here but live in the cluster: a pruning question.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;namespace&gt; get &lt;kind&gt; &lt;name&gt; -o yaml &gt; &lt;name&gt;-backup.yaml
+kubectl -n &lt;namespace&gt; get &lt;kind&gt; &lt;name&gt; -o jsonpath='{.metadata.annotations}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on the resource</li><li><strong>What it does:</strong> Saves the live object and prints its annotations.</li><li><strong>Why run it:</strong> Provides a backup and shows the owner.</li><li><strong>When to use it:</strong> Before any removal reaches production.</li><li><strong>Expected output:</strong> An Argo CD tracking annotation if Argo CD manages it.</li><li><strong>How to interpret:</strong> Tracked with auto-prune: removal from Git deletes it. Untracked: delete it yourself.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Decide: whole object, one field, or one list item.</li>
+<li>Find dependants: Ingress, HTTPRoute, NetworkPolicy, volumes.</li>
+<li>Apply the matching form below and render.</li>
+<li>Check the prune settings before merging.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>If the object is still rendered, the patch is wrong. If it is only live, delivery does not prune.</p>
+<h3>6. Resolution</h3>
+<div class="callout danger"><span class="c-title">Removing an object from Git can delete it live</span>
+<p>Automated pruning deletes it at the next sync; a PVC or Namespace can take data with it. Back up first: <code>git revert</code> restores the object, not its data.</p>
+</div>
+<div class="code"><div class="code-head"><span>overlays/dev/kustomization.yaml</span></div><pre><code>resources:
+- ../../base
+patches:
+- patch: |-                       # whole object
+    $patch: delete
+    apiVersion: v1
+    kind: Service
+    metadata:
+      name: checkout-api
+- patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: checkout-api
+    spec:
+      template:
+        spec:
+          containers:
+          - name: api
+            readinessProbe: null  # one field
+            ports:
+            - containerPort: 8080
+              $patch: delete      # one list item</code></pre></div>
+<p>After deleting a generated ConfigMap, also remove its <code>envFrom</code> entry: the reference stays.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>diff &lt;(kustomize build base) &lt;(kustomize build overlays/dev)
+kubectl diff -k overlays/dev</code></pre></div>
+<p>Only the intended object or field is missing. <code>kubectl diff</code> omits pruned objects by default.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>If most overlays delete an object, move it from the base to a component.</li>
+<li>Protect stateful objects with the Argo CD annotation <code>argocd.argoproj.io/sync-options: Prune=false</code>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Rendering is safe. Pruning a Service, PVC or Namespace can cause an outage or data loss.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Scenario 3.3.7</span>Configuration Conflicts Between Layers</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 25 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">GitOps</span> <span class="badge optional">Troubleshooting</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>A value changes when an unrelated component or layer is added.</li>
+<li><code>namespace transformation produces ID conflict</code> or <code>exists; can not use behavior: 'unspecified'</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Conflict</th>
+<th>Verified result (5.8.1)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Patch and <code>replicas</code> or <code>images</code> in one file</td>
+<td><code>replicas</code> and <code>images</code> win</td>
+</tr>
+<tr>
+<td>Two components set the same field</td>
+<td>Last listed wins</td>
+</tr>
+<tr>
+<td>Component and overlay set the same field</td>
+<td>Overlay wins</td>
+</tr>
+<tr>
+<td>Inner and outer overlay</td>
+<td>Outer wins</td>
+</tr>
+<tr>
+<td>Same ConfigMap generated twice without <code>behavior</code></td>
+<td>Error: must be <code>merge</code> or <code>replace</code></td>
+</tr>
+<tr>
+<td>Outer <code>namespace</code> over two sibling overlays</td>
+<td><code>ID conflict</code> error</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>cd &lt;overlay-path&gt;
+kustomize edit add buildmetadata originAnnotations,transformerAnnotations
+kustomize build . | grep -E "configuredIn|path:|^kind:|kind: .*Transformer"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> Disposable Git checkout: the edit changes one file</li><li><strong>What it does:</strong> Annotates each object with its source and transformers.</li><li><strong>Why run it:</strong> Shows which file touched the object, in order.</li><li><strong>When to use it:</strong> The winning layer is unclear.</li><li><strong>Expected output:</strong> <code>configuredIn</code> entries in execution order.</li><li><strong>How to interpret:</strong> The last listed transformer that handles your field wins. Do not commit this change: run <code>git checkout -- kustomization.yaml</code>.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>grep -rnE -A3 "replicas:|newTag:|LOG_LEVEL" base components overlays/production</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout</li><li><strong>What it does:</strong> Finds every place that sets the field.</li><li><strong>Why run it:</strong> Two owners of one field cause the conflict.</li><li><strong>When to use it:</strong> You know the field but not the owners.</li><li><strong>Expected output:</strong> One base default and one override.</li><li><strong>How to interpret:</strong> More than one override in the chain: remove all but one. Replace the pattern with your field.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Name the field and its wrong value.</li>
+<li>List all files in the chain that set it.</li>
+<li>Apply the order: resources, generators, components, then transformers.</li>
+<li>Transformer order: patches, namespace, prefix, suffix, labels, annotations, replicas, images, replacements.</li>
+<li>Remove the extra owner and rebuild.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The last writer in this order wins, without a warning. Errors appear only for duplicate identities.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>overlays/production/kustomization.yaml (extract)</span></div><pre><code>configMapGenerator:
+- name: checkout-config
+  behavior: merge      # override single keys of the base ConfigMap
+  literals:
+  - LOG_LEVEL=warn</code></pre></div>
+<ul>
+<li>Keep one owner per field and delete the others.</li>
+<li>Give sibling overlays separate namespaces, or a distinct <code>namePrefix</code>.</li>
+</ul>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kustomize build overlays/production | grep -E "replicas:|image:|LOG_LEVEL"
+git status --short</code></pre></div>
+<p>Values are correct, and no <code>buildMetadata</code> change is left behind.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Document field ownership: tag and replicas in overlays, policy in components.</li>
+<li>Keep components independent of each other, so that order does not matter.</li>
+<li>Diff all environments when a base or component changes.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A base or component fix reaches every overlay. Review all renders before merging.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/" target="_blank" rel="noopener">Declarative management with Kustomize</a></li>
+<li><a href="https://kubectl.docs.kubernetes.io/references/kustomize/kustomization/resource/" target="_blank" rel="noopener">Kustomize: resources</a></li>
+<li><a href="https://kubectl.docs.kubernetes.io/references/kustomize/kustomization/components/" target="_blank" rel="noopener">Kustomize: components</a></li>
+<li><a href="https://kubectl.docs.kubernetes.io/references/kustomize/kustomization/patches/" target="_blank" rel="noopener">Kustomize: patches</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

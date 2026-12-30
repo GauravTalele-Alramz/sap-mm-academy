@@ -1,0 +1,1184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kubernetes Networking · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="1-4-networking.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 1 · Kubernetes Cluster · 1.4</div>
+    <h1>Kubernetes Networking</h1>
+    <p>CoreDNS, Services, NodePort, LoadBalancer, Ingress, NetworkPolicy, CNI, MTU, routing and egress.</p>
+    <div class="hero-chips"><span>Kubernetes</span><span>Networking</span><span>Troubleshooting</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>Test one layer at a time: pod IP, Service IP, DNS, then ingress. The first layer that fails is where you work.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Unclear which layer is broken</td>
+<td><code>curl</code> to pod IP, then Service IP, then name</td>
+<td><a href="1-4-networking.html#s1">Layered Fault Isolation</a></td>
+</tr>
+<tr>
+<td>Names do not resolve</td>
+<td><code>kubectl -n kube-system get pods -l k8s-app=kube-dns</code></td>
+<td><a href="1-4-networking.html#s2">CoreDNS Failures</a></td>
+</tr>
+<tr>
+<td>Lookups slow, often about 5 seconds</td>
+<td><code>cat /etc/resolv.conf</code> in the pod</td>
+<td><a href="1-4-networking.html#s3">Slow DNS</a></td>
+</tr>
+<tr>
+<td>Service refuses, pods are fine</td>
+<td><code>kubectl get endpointslice -l kubernetes.io/service-name=&lt;service-name&gt;</code></td>
+<td><a href="1-4-networking.html#s4">No Endpoints</a></td>
+</tr>
+<tr>
+<td>Endpoints exist, ClusterIP fails</td>
+<td><code>curl http://127.0.0.1:10249/proxyMode</code> on the node</td>
+<td><a href="1-4-networking.html#s5">ClusterIP and kube-proxy</a></td>
+</tr>
+<tr>
+<td><code>EXTERNAL-IP</code> is <code>&lt;pending&gt;</code></td>
+<td><code>kubectl describe svc &lt;service-name&gt;</code></td>
+<td><a href="1-4-networking.html#s7">LoadBalancer</a></td>
+</tr>
+<tr>
+<td>HTTP 404, 502, 503 or 504</td>
+<td>Ingress controller log</td>
+<td><a href="1-4-networking.html#s8">Ingress Errors</a></td>
+</tr>
+<tr>
+<td>Timeouts in one namespace only</td>
+<td><code>kubectl get networkpolicy -n &lt;namespace&gt;</code></td>
+<td><a href="1-4-networking.html#s9">NetworkPolicy</a></td>
+</tr>
+<tr>
+<td>Works on the same node only</td>
+<td><code>tcpdump</code> on the tunnel port</td>
+<td><a href="1-4-networking.html#s11">Cross-Node Failure</a></td>
+</tr>
+<tr>
+<td>Small requests work, large ones hang</td>
+<td><code>ping -M do -s &lt;size&gt;</code></td>
+<td><a href="1-4-networking.html#s12">MTU Mismatch</a></td>
+</tr>
+<tr>
+<td>Outbound calls fail</td>
+<td><code>sysctl net.netfilter.nf_conntrack_count</code></td>
+<td><a href="1-4-networking.html#s13">Egress</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Procedure 1.4.1</span>Layered Network Fault Isolation</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Networking</span> <span class="badge optional">Production</span></p>
+<h3>Purpose</h3>
+<p>Find the failing layer in four tests, before changing anything.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Test from a client pod</th>
+<th>Fails here means</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Pod IP, same node</td>
+<td>App, NetworkPolicy or local CNI</td>
+<td><a href="1-4-networking.html#s10">CNI</a>, <a href="1-4-networking.html#s9">Policy</a></td>
+</tr>
+<tr>
+<td>Pod IP, other node</td>
+<td>Tunnel, routes, firewall</td>
+<td><a href="1-4-networking.html#s11">Cross-node</a></td>
+</tr>
+<tr>
+<td>ClusterIP</td>
+<td>EndpointSlice or kube-proxy</td>
+<td><a href="1-4-networking.html#s4">Endpoints</a>, <a href="1-4-networking.html#s5">ClusterIP</a></td>
+</tr>
+<tr>
+<td>Service name</td>
+<td>DNS</td>
+<td><a href="1-4-networking.html#s2">CoreDNS</a></td>
+</tr>
+<tr>
+<td>Ingress hostname</td>
+<td>Controller, TLS, load balancer</td>
+<td><a href="1-4-networking.html#s8">Ingress</a></td>
+</tr>
+</tbody>
+</table></div>
+<h3>Before You Start</h3>
+<ul>
+<li>Refused: something answered with a reset or reject. Timeout: packets are dropped.</li>
+<li>Mirror <code>nicolaka/netshoot</code> internally and pin the tag.</li>
+</ul>
+<h3>Procedure</h3>
+<ol class="steps">
+<li><strong>Collect the addresses.</strong></li>
+<li><strong>Attach a debug container</strong> to the failing client pod.</li>
+<li><strong>Test pod IP, ClusterIP, then name.</strong> Stop at the first failure.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl debug -it &lt;pod-name&gt; -n &lt;namespace&gt; --image=nicolaka/netshoot:v0.17 --profile=netadmin -- bash</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> <code>patch</code> on <code>pods/ephemeralcontainers</code>, <code>create</code> on <code>pods/attach</code></li><li><strong>What it does:</strong> Adds a tool container inside the pod's network namespace.</li><li><strong>Why run it:</strong> Tests use the pod's real IP, routes and policies.</li><li><strong>When to use it:</strong> The application image has no network tools.</li><li><strong>Expected output:</strong> A shell with <code>curl</code>, <code>dig</code>, <code>ss</code> and <code>tcpdump</code>.</li><li><strong>How to interpret:</strong> Rejected by Pod Security means use the node method below. The ephemeral container stays until the pod is deleted.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl debug node/&lt;node-name&gt; -it -n &lt;namespace&gt; --image=nicolaka/netshoot:v0.17 --profile=netadmin -- bash</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> <code>create</code> on <code>pods</code>, namespace that allows privileged pods</li><li><strong>What it does:</strong> Starts a debug pod in the node's network namespace.</li><li><strong>Why run it:</strong> Shows host interfaces, routes and packet filters without SSH.</li><li><strong>When to use it:</strong> Capturing or checking rules on a node.</li><li><strong>Expected output:</strong> A shell showing the node's own interfaces.</li><li><strong>How to interpret:</strong> Pod fails: image pull or admission problem. Delete the debug pod afterwards.</li></ul>
+<p>Run these inside the debug shell:</p>
+<div class="code"><div class="code-head"><span>Kubernetes worker node <span class="badge config">Diagnostic</span></span></div><pre><code>curl -sv -m 5 http://&lt;pod-ip&gt;:&lt;port&gt;/          # then &lt;cluster-ip&gt;, then the name
+dig +search &lt;service-name&gt;.&lt;namespace&gt;.svc.cluster.local
+ip -br addr; ip route; ip route get &lt;pod-ip&gt;
+nft list ruleset | less                        # node shell only
+conntrack -L -d &lt;cluster-ip&gt;                   # node shell only
+tcpdump -ni any -c 200 host &lt;pod-ip&gt; and port &lt;port&gt;</code></pre></div>
+<h3>Port and Firewall Matrix</h3>
+<p>Defaults only. Check your configuration for overrides.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Port</th>
+<th>Source to destination</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>TCP 6443</td>
+<td>Nodes, clients to control plane</td>
+<td>API server</td>
+</tr>
+<tr>
+<td>TCP 9345</td>
+<td>RKE2 nodes to RKE2 servers</td>
+<td>Supervisor and join</td>
+</tr>
+<tr>
+<td>TCP 2379, 2380</td>
+<td>Control plane to etcd members</td>
+<td>etcd client, peer</td>
+</tr>
+<tr>
+<td>TCP 10250</td>
+<td>Control plane, metrics-server to nodes</td>
+<td>Kubelet: logs, exec, metrics</td>
+</tr>
+<tr>
+<td>TCP 10256</td>
+<td>Load balancers to nodes</td>
+<td>kube-proxy health</td>
+</tr>
+<tr>
+<td>TCP and UDP 30000 to 32767</td>
+<td>Clients, load balancers to nodes</td>
+<td>NodePort range</td>
+</tr>
+<tr>
+<td>UDP and TCP 53</td>
+<td>Pods to CoreDNS pods</td>
+<td>DNS, allow both protocols</td>
+</tr>
+<tr>
+<td>UDP 8472</td>
+<td>Node to node</td>
+<td>VXLAN: Flannel on Linux, RKE2 Canal, Cilium</td>
+</tr>
+<tr>
+<td>UDP 4789</td>
+<td>Node to node</td>
+<td>VXLAN: Calico, RKE2 Flannel, Windows</td>
+</tr>
+<tr>
+<td>UDP 6081</td>
+<td>Node to node</td>
+<td>Geneve: Cilium in Geneve mode</td>
+</tr>
+<tr>
+<td>TCP 179</td>
+<td>Node to node, routers</td>
+<td>BGP: Calico, MetalLB in BGP mode</td>
+</tr>
+<tr>
+<td>TCP 5473</td>
+<td>Nodes to Typha</td>
+<td>Calico Typha</td>
+</tr>
+<tr>
+<td>TCP 4240, ICMP echo</td>
+<td>Node to node</td>
+<td>Cilium health</td>
+</tr>
+<tr>
+<td>UDP 51820, 51821 or 51871</td>
+<td>Node to node</td>
+<td>WireGuard: Canal IPv4, Canal IPv6, or Cilium</td>
+</tr>
+<tr>
+<td>TCP and UDP 7946</td>
+<td>Node to node</td>
+<td>MetalLB in L2 mode</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout warn"><span class="c-title">Never expose the tunnel ports</span>
+<p>VXLAN and Geneve have no authentication. Allow these ports between cluster nodes only.</p>
+</div>
+<h3>Verification</h3>
+<p>Repeat the failing test from the original pod. All layers must pass, including one cross-node path.</p>
+<h3>Rollback</h3>
+<p>Remove node debug pods. Find them first, then delete by exact name.</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl get pods -n &lt;namespace&gt; | grep node-debugger
+kubectl delete pod &lt;debug-pod-name&gt; -n &lt;namespace&gt;</code></pre></div>
+<h3>Production Risk</h3>
+<p><strong>Low Risk.</strong> Always limit captures with <code>-c</code>. They can contain credentials, so store them as sensitive data.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Scenario 1.4.2</span>CoreDNS Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">DNS</span> <span class="badge optional">CoreDNS</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Many applications log <code>no such host</code>, <code>SERVFAIL</code> or resolver timeouts.</li>
+<li>CoreDNS pods are in <code>CrashLoopBackOff</code> or not Ready.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Forwarding loop</td>
+<td><code>plugin/loop: Loop ... detected</code> in the log</td>
+</tr>
+<tr>
+<td>Invalid Corefile</td>
+<td>Log shows a parse error after an edit</td>
+</tr>
+<tr>
+<td>Upstream DNS unreachable</td>
+<td>Cluster names resolve, external names fail</td>
+</tr>
+<tr>
+<td>Missing RBAC</td>
+<td><code>forbidden</code> for services or endpointslices</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n kube-system get pods,svc,endpointslice -l k8s-app=kube-dns -o wide
+kubectl -n kube-system logs -l k8s-app=kube-dns --tail=100 --prefix</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code>, <code>services</code>, <code>endpointslices</code>, <code>pods/log</code> in <code>kube-system</code></li><li><strong>What it does:</strong> Shows CoreDNS pods, Service, endpoints and recent logs.</li><li><strong>Why run it:</strong> Separates a dead server from a bad upstream.</li><li><strong>When to use it:</strong> First check for any DNS outage.</li><li><strong>Expected output:</strong> At least two Ready pods on different nodes.</li><li><strong>How to interpret:</strong> <code>Loop</code> means a self-referencing upstream. <code>i/o timeout</code> to an external IP means upstream DNS or egress is broken.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl run dnstest -n &lt;namespace&gt; --rm -it --restart=Never --image=nicolaka/netshoot:v0.17 -- sh -c 'dig +short kubernetes.default.svc.cluster.local; dig +short example.com; dig @&lt;coredns-pod-ip&gt; +short kubernetes.default.svc.cluster.local'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> <code>create</code> on <code>pods</code> and <code>pods/attach</code></li><li><strong>What it does:</strong> Tests internal, external and direct-to-pod resolution.</li><li><strong>Why run it:</strong> Each result isolates a different component.</li><li><strong>When to use it:</strong> CoreDNS pods look healthy but lookups fail.</li><li><strong>Expected output:</strong> All three queries return addresses.</li><li><strong>How to interpret:</strong> Only direct works: <a href="1-4-networking.html#s5">kube-proxy</a> or <a href="1-4-networking.html#s9">NetworkPolicy</a>. Only external fails: upstream resolver.</li></ul>
+<div class="callout s4"><span class="c-title">Names differ by distribution</span>
+<p>kubeadm: Deployment and ConfigMap <code>coredns</code>. RKE2: <code>rke2-coredns-rke2-coredns</code>, configured through a <code>HelmChartConfig</code>. AKS: customise through <code>coredns-custom</code>. EKS: CoreDNS add-on. GKE uses kube-dns or Cloud DNS.</p>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li><strong>Check pods and endpoints.</strong></li>
+<li><strong>Read the log</strong> for loop, parse, upstream or RBAC errors.</li>
+<li><strong>Run the three queries</strong> above.</li>
+<li><strong>Check the node resolver file</strong> that CoreDNS inherits for loopback addresses.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The log names loop and parse errors. Otherwise, the failing query identifies the component.</p>
+<h3>6. Resolution</h3>
+<p><strong>Loop:</strong> set kubelet <code>resolvConf: /run/systemd/resolve/resolv.conf</code> on systemd-resolved hosts, restart the kubelet, then recreate CoreDNS pods.</p>
+<p><strong>Bad Corefile:</strong> back up, then restore the last good version. RKE2 and managed clusters: revert the source shown above.</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n kube-system get configmap coredns -o yaml &gt; coredns-backup.yaml
+kubectl -n kube-system edit configmap coredns
+kubectl -n kube-system rollout restart deployment/coredns
+kubectl -n kube-system rollout status deployment/coredns --timeout=3m</code></pre></div>
+<p>Rollback: restore the Corefile text from <code>coredns-backup.yaml</code> and restart again.</p>
+<h3>7. Verification</h3>
+<p>All three queries succeed repeatedly, and CoreDNS restart counts stay flat for 15 minutes.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Run at least two replicas, spread over nodes, with a PodDisruptionBudget.</li>
+<li>Manage the Corefile in Git. Test changes outside production first.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A bad Corefile breaks name resolution for the whole cluster. The rolling restart itself is Medium Risk.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Scenario 1.4.3</span>Slow or Intermittent DNS Resolution</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 20 to 40 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">DNS</span> <span class="badge optional">Performance</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Random requests take about 5 seconds longer. That is the default glibc resolver timeout.</li>
+<li>CoreDNS receives many <code>NXDOMAIN</code> queries for external names.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ndots:5</code> with search domains</td>
+<td>Several <code>NXDOMAIN</code> answers before each external answer</td>
+</tr>
+<tr>
+<td>UDP conntrack race (parallel A and AAAA)</td>
+<td><code>insert_failed</code> increases</td>
+</tr>
+<tr>
+<td>CoreDNS CPU throttled, or conntrack full</td>
+<td><a href="1-7-resource-performance.html#s2">CPU Throttling</a>, <a href="1-4-networking.html#s13">Egress</a></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl exec -n &lt;namespace&gt; &lt;pod-name&gt; -- cat /etc/resolv.conf</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>create</code> on <code>pods/exec</code></li><li><strong>What it does:</strong> Shows nameserver, search list and <code>ndots</code>.</li><li><strong>Why run it:</strong> These decide how many queries each lookup sends.</li><li><strong>When to use it:</strong> External names are slow, internal names are fast.</li><li><strong>Expected output:</strong> <code>options ndots:5</code> and three or more search domains.</li><li><strong>How to interpret:</strong> A name with fewer than 5 dots tries every search domain first. Each try sends A and AAAA queries.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>conntrack -S | awk '{for(i=1;i&lt;=NF;i++) if($i ~ /insert_failed|^drop=/) print $1,$i}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root and <code>conntrack-tools</code></li><li><strong>What it does:</strong> Prints failed inserts and drops per CPU.</li><li><strong>Why run it:</strong> A lost race silently drops a DNS packet.</li><li><strong>When to use it:</strong> Delays are close to 5 seconds.</li><li><strong>Expected output:</strong> Counters stay stable between two runs.</li><li><strong>How to interpret:</strong> <code>insert_failed</code> rising together with DNS delays supports the race. Rising <code>drop</code> suggests a full table.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li><strong>Compare</strong> <code>dig &lt;name&gt;</code> with <code>dig +search &lt;name&gt;</code> from the affected pod.</li>
+<li><strong>Test a trailing dot:</strong> <code>example.com.</code> skips the search list.</li>
+<li><strong>Query each CoreDNS pod IP</strong> in a loop to find one slow pod.</li>
+<li><strong>Check CoreDNS CPU</strong> and <code>coredns_dns_request_duration_seconds</code>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Fast with a trailing dot means search expansion. Fast to pod IPs but slow to the ClusterIP points to conntrack or kube-proxy.</p>
+<h3>6. Resolution</h3>
+<p>Lower <code>ndots</code> for workloads that mostly call external names:</p>
+<div class="code"><div class="code-head"><span>Pod template: fewer search lookups</span></div><pre><code>spec:
+  template:
+    spec:
+      dnsConfig:
+        options:
+          - name: ndots
+            value: "2"</code></pre></div>
+<p>Roll out one Deployment first. For conntrack races, deploy NodeLocal DNSCache. It avoids DNAT and conntrack for pod queries.</p>
+<div class="callout s4"><span class="c-title">NodeLocal DNSCache</span>
+<p>RKE2: set <code>nodelocal.enabled: true</code> in the <code>rke2-coredns</code> HelmChartConfig. In <code>ipvs</code> mode the kubelet <code>clusterDNS</code> must point to the local address, and pods must restart. Cilium with kube-proxy replacement needs a local redirect policy.</p>
+</div>
+<p>Rollback: <code>kubectl rollout undo deployment/&lt;deployment-name&gt;</code>. On RKE2, turning NodeLocal DNSCache off without a redeploy breaks DNS, so plan it as maintenance.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge config">Diagnostic</span></span></div><pre><code>kubectl exec -n &lt;namespace&gt; &lt;pod-name&gt; -- sh -c 'for i in $(seq 1 50); do getent hosts &lt;external-name&gt; &gt;/dev/null || echo fail; done'</code></pre></div>
+<p>No failures, no 5 second pauses, and a lower <code>NXDOMAIN</code> rate.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Scale CoreDNS with cluster size, for example with cluster-proportional-autoscaler.</li>
+<li>Use full names with a trailing dot for busy external hosts.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A <code>dnsConfig</code> change restarts pods. NodeLocal DNSCache touches DNS on every node.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Scenario 1.4.4</span>Service Has No Endpoints</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 15 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Services</span> <span class="badge optional">Networking</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Connections to the Service are refused immediately, or time out with some CNIs.</li>
+<li>The EndpointSlice is empty or its endpoints are not ready.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Selector does not match pod labels</td>
+<td>Pod query by selector returns nothing</td>
+</tr>
+<tr>
+<td>Pods not Ready</td>
+<td>Endpoint has <code>ready: false</code></td>
+</tr>
+<tr>
+<td>Wrong <code>targetPort</code></td>
+<td>Endpoints exist, connection refused</td>
+</tr>
+<tr>
+<td>App listens on 127.0.0.1 only</td>
+<td><code>ss -ltn</code> shows a loopback address</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get endpointslice -n &lt;namespace&gt; -l kubernetes.io/service-name=&lt;service-name&gt; -o jsonpath='{range .items[*]}{.ports[*].port}{"\n"}{range .endpoints[*]}{.addresses[0]}{"\t"}{.conditions.ready}{"\t"}{.targetRef.name}{"\n"}{end}{end}'
+kubectl get svc &lt;service-name&gt; -n &lt;namespace&gt; -o jsonpath='{.spec.selector}{"\n"}{.spec.ports}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> and <code>list</code> on <code>endpointslices</code>, <code>services</code></li><li><strong>What it does:</strong> Lists backend ports, addresses, readiness, then the selector.</li><li><strong>Why run it:</strong> EndpointSlices are what kube-proxy actually programs.</li><li><strong>When to use it:</strong> A Service fails but its pods run.</li><li><strong>Expected output:</strong> One <code>true</code> line per Ready pod.</li><li><strong>How to interpret:</strong> No addresses: selector mismatch or no pods. <code>false</code>: readiness problem. All <code>true</code>: test <code>targetPort</code>, then <a href="1-4-networking.html#s5">ClusterIP</a>.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pods -n &lt;namespace&gt; -l &lt;key&gt;=&lt;value&gt; -o wide --show-labels</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>pods</code></li><li><strong>What it does:</strong> Lists pods matching the Service selector.</li><li><strong>Why run it:</strong> One wrong label removes every backend.</li><li><strong>When to use it:</strong> The EndpointSlice is empty.</li><li><strong>Expected output:</strong> The same pods as the Deployment owns.</li><li><strong>How to interpret:</strong> Empty result: compare labels with the pod template. Pods at <code>0/1</code>: go to <a href="1-3-pod-workload-troubleshooting.html#s9">Probe Failures</a>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li><strong>Read the EndpointSlice</strong>, not the deprecated Endpoints object.</li>
+<li><strong>Match the selector</strong> against live pod labels.</li>
+<li><strong>Connect to the pod IP</strong> on <code>targetPort</code>.</li>
+<li><strong>Check a named <code>targetPort</code>:</strong> the name must exist in the container ports.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Find what changed: Service selector, pod labels, port or readiness. A recent Kustomize label change is a common trigger (<a href="3-4-patches-transformations.html#s7">Labels and Selectors</a>).</p>
+<h3>6. Resolution</h3>
+<p>Correct the Service in Git and sync. For an emergency fix, save the object first:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl get svc &lt;service-name&gt; -n &lt;namespace&gt; -o yaml &gt; svc-backup.yaml
+kubectl patch svc &lt;service-name&gt; -n &lt;namespace&gt; --type=json -p '[{"op":"replace","path":"/spec/selector","value":{"app.kubernetes.io/name":"checkout-api"}}]'</code></pre></div>
+<p>Rollback: patch the selector back to the value in <code>svc-backup.yaml</code>. Argo CD self-heal can revert manual patches.</p>
+<h3>7. Verification</h3>
+<p>Ready endpoint count equals Ready pod count, and <code>curl</code> to the ClusterIP succeeds.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Use named ports for <code>targetPort</code>.</li>
+<li>Alert when a production Service has zero ready endpoints.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A wrong selector can send production traffic to the wrong pods.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 1.4.5</span>ClusterIP Unreachable and kube-proxy Faults</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 15 to 40 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">kube-proxy</span> <span class="badge optional">Networking</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Pod IPs work, the ClusterIP does not.</li>
+<li>Failure affects all Services on one node, or one Service everywhere.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>kube-proxy is down or cannot reach the API server.</li>
+<li>Rules are stale because synchronisation fails.</li>
+<li>Old conntrack entries, mainly for UDP, point to deleted pods.</li>
+<li>eBPF replaces kube-proxy, but its agent is unhealthy.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>curl -s http://127.0.0.1:10249/proxyMode; echo
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:10256/healthz
+curl -s http://127.0.0.1:10249/metrics | grep kubeproxy_sync_proxy_rules_last</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> shell on the node</li><li><strong>What it does:</strong> Shows proxy mode, health and last sync times.</li><li><strong>Why run it:</strong> The mode decides which rules to inspect.</li><li><strong>When to use it:</strong> Pod IP works but ClusterIP fails.</li><li><strong>Expected output:</strong> <code>iptables</code>, <code>nftables</code> or <code>ipvs</code>, then <code>200</code>.</li><li><strong>How to interpret:</strong> Connection refused: kube-proxy is down or replaced by eBPF. <code>503</code>: rule sync is stuck or the node is being deleted.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>iptables-save -t nat | grep &lt;cluster-ip&gt;              # iptables mode
+nft list map ip kube-proxy service-ips | grep &lt;cluster-ip&gt;   # nftables mode
+ipvsadm -Ln -t &lt;cluster-ip&gt;:&lt;port&gt;                     # ipvs mode</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root</li><li><strong>What it does:</strong> Finds the Service in the active rule set.</li><li><strong>Why run it:</strong> Proves whether kube-proxy programmed this node.</li><li><strong>When to use it:</strong> kube-proxy is healthy but the Service fails.</li><li><strong>Expected output:</strong> At least one match in the active mode only.</li><li><strong>How to interpret:</strong> Missing: sync or API watch problem. Present: check endpoints, conntrack and <a href="1-4-networking.html#s11">cross-node traffic</a>.</li></ul>
+<p>Cilium without kube-proxy has no such rules: run <code>cilium-dbg status --verbose</code> in the agent pod on that node.</p>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li><strong>Test from several nodes.</strong> One bad node means local kube-proxy.</li>
+<li><strong>Read mode, health and sync age.</strong></li>
+<li><strong>Search the rules</strong> for the ClusterIP.</li>
+<li><strong>Check conntrack</strong> for entries to dead pod IPs.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Missing rules point to kube-proxy. Correct rules with a dead destination in <code>conntrack -L</code> point to stale connections.</p>
+<h3>6. Resolution</h3>
+<p>Start with the affected node only.</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n kube-system get pods -o wide | grep kube-proxy
+kubectl -n kube-system delete pod &lt;kube-proxy-pod-name&gt;</code></pre></div>
+<p>Stale UDP entries for one Service:</p>
+<div class="code"><div class="code-head"><span>Kubernetes worker node <span class="badge md">Modifying</span></span></div><pre><code>sudo conntrack -L -p udp --orig-dst &lt;cluster-ip&gt;
+sudo conntrack -D -p udp --orig-dst &lt;cluster-ip&gt;</code></pre></div>
+<div class="callout danger"><span class="c-title">Filter every conntrack deletion</span>
+<p>Deleting entries can interrupt active flows and cannot be undone. Save the <code>-L</code> output first. Never flush the full table with <code>conntrack -F</code> in production.</p>
+</div>
+<div class="callout s4"><span class="c-title">Modes and distributions</span>
+<ul>
+<li><code>iptables</code> is still the default. <code>nftables</code> is GA since 1.33. A later release will change the default, so set the mode explicitly.</li>
+<li><code>ipvs</code> is deprecated since 1.35, planned off by default in 1.40.</li>
+<li>RKE2 runs kube-proxy as a static pod: deleting it removes only the mirror pod. Use <code>crictl</code> to stop the container. Set the mode with <code>kube-proxy-arg</code>.</li>
+</ul>
+</div>
+<h3>7. Verification</h3>
+<p>The ClusterIP answers from every node, and the last sync timestamp keeps moving.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Change the proxy mode in maintenance: drain, change, reboot, uncordon.</li>
+<li>Plan migration from <code>ipvs</code> to <code>nftables</code> now.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A kube-proxy or mode error affects all Services on the node. Work node by node.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 1.4.6</span>NodePort Unreachable</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Services</span> <span class="badge optional">Firewall</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>&lt;node-ip&gt;:&lt;node-port&gt;</code> times out or refuses from outside.</li>
+<li>The port works on some nodes only.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Firewall or security group</td>
+<td>Timeout, no packet on the node</td>
+</tr>
+<tr>
+<td><code>externalTrafficPolicy: Local</code></td>
+<td>Only nodes with a ready pod answer</td>
+</tr>
+<tr>
+<td>Wrong node address</td>
+<td><code>nftables</code> mode serves the primary IP only by default</td>
+</tr>
+<tr>
+<td>Node firewall</td>
+<td>Packet arrives, no reply</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get svc &lt;service-name&gt; -n &lt;namespace&gt; -o jsonpath='{.spec.type}{"\t"}{.spec.externalTrafficPolicy}{"\t"}{.spec.ports[*].nodePort}{"\n"}'
+kubectl get endpointslice -n &lt;namespace&gt; -l kubernetes.io/service-name=&lt;service-name&gt; -o jsonpath='{range .items[*].endpoints[*]}{.nodeName}{"\t"}{.conditions.ready}{"\n"}{end}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>services</code>, <code>endpointslices</code></li><li><strong>What it does:</strong> Shows policy, node port and nodes with endpoints.</li><li><strong>Why run it:</strong> <code>Local</code> drops traffic on nodes without a pod.</li><li><strong>When to use it:</strong> Some nodes answer and others do not.</li><li><strong>Expected output:</strong> The tested node appears in the list, or policy is <code>Cluster</code>.</li><li><strong>How to interpret:</strong> Policy <code>Local</code> and node missing: the timeout is by design. Otherwise test the firewall.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>sudo timeout 30 tcpdump -ni any -c 20 tcp port &lt;node-port&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> root</li><li><strong>What it does:</strong> Captures traffic for the node port during a test.</li><li><strong>Why run it:</strong> Separates network firewalls from node problems.</li><li><strong>When to use it:</strong> The client gets a timeout.</li><li><strong>Expected output:</strong> SYN from the client, then SYN-ACK.</li><li><strong>How to interpret:</strong> No SYN: external firewall or routing. SYN only: node firewall, traffic policy, rules or return path.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li><strong>Confirm the port</strong> is in the range, 30000 to 32767 by default.</li>
+<li><strong>Confirm endpoints</strong> (<a href="1-4-networking.html#s4">No Endpoints</a>), then test from the node, then the same subnet, then outside.</li>
+<li><strong>Capture on the node</strong> while testing.</li>
+<li><strong>Compare traffic policy</strong> with endpoint locations.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The last point where the SYN is visible marks the fault.</p>
+<h3>6. Resolution</h3>
+<p>Prefer opening the firewall for the exact port and source range. If every node must answer, change the policy:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl patch svc &lt;service-name&gt; -n &lt;namespace&gt; -p '{"spec":{"externalTrafficPolicy":"Cluster"}}'</code></pre></div>
+<p>Rollback: patch back to <code>Local</code>.</p>
+<div class="callout warn"><span class="c-title">Client IP is lost</span>
+<p><code>Cluster</code> applies source NAT. IP allowlists, rate limits and audit logs then see a node IP.</p>
+</div>
+<h3>7. Verification</h3>
+<p>Test every node IP from the real client network:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>curl -sv -m 5 http://&lt;node-ip&gt;:&lt;node-port&gt;/</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>With <code>Local</code>, spread pods over all target nodes.</li>
+<li>In <code>nftables</code> mode, open node firewalls yourself. kube-proxy adds no accept rules.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Firewall changes widen exposure, and policy changes affect source IP logic.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Scenario 1.4.7</span>LoadBalancer Stuck Pending or Unhealthy</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">LoadBalancer</span> <span class="badge optional">Cloud</span> <span class="badge optional">MetalLB</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>EXTERNAL-IP</code> stays <code>&lt;pending&gt;</code>.</li>
+<li>An IP exists, but targets are unhealthy or traffic times out.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No load balancer controller</td>
+<td>No events on the Service</td>
+</tr>
+<tr>
+<td>Quota, subnet tags or IAM</td>
+<td><code>SyncLoadBalancerFailed</code> event with provider error</td>
+</tr>
+<tr>
+<td>Wrong <code>loadBalancerClass</code> or annotation</td>
+<td>Controller ignores the Service</td>
+</tr>
+<tr>
+<td>MetalLB pool empty or not advertised</td>
+<td>Allocation event, or missing advertisement object</td>
+</tr>
+<tr>
+<td>Health check blocked</td>
+<td>Targets unhealthy, NodePort works from inside</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl describe svc &lt;service-name&gt; -n &lt;namespace&gt;
+kubectl get svc &lt;service-name&gt; -n &lt;namespace&gt; -o jsonpath='{.spec.loadBalancerClass}{"\t"}{.spec.externalTrafficPolicy}{"\t"}{.spec.healthCheckNodePort}{"\t"}{.status.loadBalancer}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>services</code>, <code>list</code> on <code>events</code></li><li><strong>What it does:</strong> Shows events, class, policy, health port and address.</li><li><strong>Why run it:</strong> The controller usually reports the exact provider error.</li><li><strong>When to use it:</strong> First check for any LoadBalancer Service.</li><li><strong>Expected output:</strong> An <code>ingress</code> entry in the status.</li><li><strong>How to interpret:</strong> No events: no controller handles it. Provider error: fix IAM, quota or subnet. Address present: check health.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n metallb-system get ipaddresspools,l2advertisements,bgpadvertisements
+kubectl -n metallb-system get pods -o wide</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>metallb.io</code> resources</li><li><strong>What it does:</strong> Lists MetalLB pools, advertisements and speakers.</li><li><strong>Why run it:</strong> A pool without an advertisement is never announced.</li><li><strong>When to use it:</strong> Bare metal or RKE2 with MetalLB.</li><li><strong>Expected output:</strong> A pool with free addresses and a matching advertisement.</li><li><strong>How to interpret:</strong> IP assigned but unreachable: advertisement, speaker, ARP or BGP. No IP: pool or controller.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li><strong>Read events</strong>, then the controller log.</li>
+<li><strong>Confirm the controller</strong> exists and owns this class.</li>
+<li><strong>Test the node port</strong> behind the load balancer (<a href="1-4-networking.html#s6">NodePort</a>).</li>
+<li><strong>Test the health endpoint</strong> from the load balancer network.</li>
+</ol>
+<p>Health endpoints: <code>Local</code> uses <code>http://&lt;node-ip&gt;:&lt;health-check-node-port&gt;/healthz</code>. <code>Cluster</code> normally uses port 10256 <code>/healthz</code>, but providers can differ.</p>
+<h3>5. Root Cause Identification</h3>
+<p>Pending means a controller problem. An address with unhealthy targets means firewall, health check or endpoints.</p>
+<h3>6. Resolution</h3>
+<ul>
+<li>Fix the provider error. The controller retries automatically.</li>
+<li>MetalLB: add a non-overlapping pool and its advertisement through Git.</li>
+</ul>
+<div class="callout danger"><span class="c-title">Do not recreate the Service first</span>
+<p>Deleting it can release the public IP permanently and break DNS and allowlists. Reserve the IP at the provider and export the Service with <code>kubectl get svc &lt;service-name&gt; -n &lt;namespace&gt; -o yaml</code> first.</p>
+</div>
+<p>Rollback: revert the Git change. A <code>loadBalancerClass</code> cannot be changed after it is set, while the type stays <code>LoadBalancer</code>.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get svc &lt;service-name&gt; -n &lt;namespace&gt; -w
+curl -sv -m 5 http://&lt;external-ip&gt;:&lt;port&gt;/</code></pre></div>
+<p>All expected targets are healthy at the provider.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Reserve static IPs for production entry points.</li>
+<li>Avoid <code>spec.externalIPs</code>. It is deprecated since 1.36.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Annotation edits can replace the load balancer and its address.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Scenario 1.4.8</span>Ingress Returning 404, 502, 503 or 504</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Ingress</span> <span class="badge optional">Gateway API</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Clients receive 404, 502, 503 or 504, or the wrong certificate.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Usual cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>404</td>
+<td>No matching host or path, wrong class, or the app itself</td>
+</tr>
+<tr>
+<td>502</td>
+<td>Backend refused or reset, HTTP and HTTPS mixed up</td>
+</tr>
+<tr>
+<td>503</td>
+<td>No ready endpoints. Envoy-based proxies also use it for connection failures</td>
+</tr>
+<tr>
+<td>504</td>
+<td>Backend too slow, or packets dropped by policy</td>
+</tr>
+<tr>
+<td>Default certificate</td>
+<td>TLS Secret missing, wrong namespace, or SNI mismatch</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get ingressclass
+kubectl describe ingress &lt;ingress-name&gt; -n &lt;namespace&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>ingresses</code>, <code>ingressclasses</code></li><li><strong>What it does:</strong> Shows classes, rules, TLS, backends and events.</li><li><strong>Why run it:</strong> An unclaimed Ingress is silently ignored.</li><li><strong>When to use it:</strong> 404 or an empty <code>ADDRESS</code>.</li><li><strong>Expected output:</strong> Correct class, an address, backends with pod IPs.</li><li><strong>How to interpret:</strong> No address: class or controller problem. Backend without endpoints: go to <a href="1-4-networking.html#s4">No Endpoints</a>.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>curl -skv -m 10 --resolve &lt;hostname&gt;:443:&lt;ingress-ip&gt; https://&lt;hostname&gt;/&lt;path&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> network access to the entry IP</li><li><strong>What it does:</strong> Sends the real hostname directly to one entry IP.</li><li><strong>Why run it:</strong> Bypasses DNS, CDN and external proxies.</li><li><strong>When to use it:</strong> You must prove who returns the error.</li><li><strong>Expected output:</strong> Correct certificate subject and application response.</li><li><strong>How to interpret:</strong> Works here only: fault is DNS, CDN or WAF. Same error: match the time in the controller log.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get gateway,httproute -A
+kubectl describe httproute &lt;route-name&gt; -n &lt;namespace&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>gateway.networking.k8s.io</code> resources</li><li><strong>What it does:</strong> Shows Gateway status and route conditions.</li><li><strong>Why run it:</strong> Gateway API reports errors in conditions.</li><li><strong>When to use it:</strong> Traffic enters through a Gateway.</li><li><strong>Expected output:</strong> Gateway <code>Programmed=True</code>. Route <code>Accepted=True</code> and <code>ResolvedRefs=True</code>.</li><li><strong>How to interpret:</strong> <code>ResolvedRefs=False</code>: bad backend or missing ReferenceGrant. <code>Accepted=False</code>: listener, hostname or namespace not allowed.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li><strong>Bypass external layers</strong> with <code>--resolve</code>.</li>
+<li><strong>Find the request</strong> in the controller log. Note the upstream address and status.</li>
+<li><strong>Test the backend Service</strong>, then the pod.</li>
+<li><strong>Check class, host and path type.</strong></li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>No log entry means the request never arrived. An upstream address in the entry means routing worked and the backend is next.</p>
+<h3>6. Resolution</h3>
+<p>Fix host, class, port or Secret in Git, then sync. Roll back with <code>git revert</code>. Raise timeouts only after proving that slow responses are valid.</p>
+<div class="callout s4"><span class="c-title">ingress-nginx is retired</span>
+<p>The community <code>ingress-nginx</code> controller retired in March 2026 and gets no security fixes. The Ingress API remains supported. RKE2 deploys Traefik by default from 1.36, and 1.38 removes ingress-nginx: migrate before that upgrade.</p>
+</div>
+<p>Generate a migration draft, then review every warning:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>ingress2gateway print --providers=ingress-nginx --all-namespaces &gt; gateway-draft.yaml</code></pre></div>
+<p>Run both controllers on separate IPs, then move DNS. Rollback: the old DNS record.</p>
+<h3>7. Verification</h3>
+<p>The <code>--resolve</code> test and the public URL return the expected code and certificate. The 5xx rate is back to normal.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Always set <code>ingressClassName</code>.</li>
+<li>Alert on 5xx rate per host and on certificate expiry.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Controller changes affect every hostname it serves. Route changes affect one application.</p>
+  </section>
+
+  <section class="chapter" id="s9">
+    <h2><span class="ch-num">Scenario 1.4.9</span>NetworkPolicy Blocking Traffic</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 25 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">NetworkPolicy</span> <span class="badge optional">Security</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Connections time out after a policy change or in one namespace.</li>
+<li>DNS fails only in namespaces with default deny.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Default deny without matching allow rules.</li>
+<li>Egress policy without DNS on UDP and TCP 53.</li>
+<li>Wrong port: rules normally match the pod port, not the Service port.</li>
+<li><code>namespaceSelector</code> and <code>podSelector</code> in separate list items: OR instead of AND.</li>
+<li>CNI without enforcement: Flannel alone ignores policies.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get networkpolicy -n &lt;namespace&gt;
+kubectl describe networkpolicy -n &lt;namespace&gt;
+kubectl get namespace &lt;source-namespace&gt; --show-labels</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>networkpolicies</code></li><li><strong>What it does:</strong> Shows selectors, allowed peers and namespace labels.</li><li><strong>Why run it:</strong> Selected pods accept only explicitly allowed traffic.</li><li><strong>When to use it:</strong> Traffic times out inside the cluster.</li><li><strong>Expected output:</strong> One rule matching this source and port.</li><li><strong>How to interpret:</strong> Check egress at the source and ingress at the destination. Both must allow the connection.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n kube-system exec &lt;cilium-pod-name&gt; -- cilium-dbg monitor --type drop</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>create</code> on <code>pods/exec</code> in <code>kube-system</code></li><li><strong>What it does:</strong> Streams dropped packets with the reason.</li><li><strong>Why run it:</strong> Proves a policy drop instead of guessing.</li><li><strong>When to use it:</strong> Cilium cluster, run on the affected node's pod.</li><li><strong>Expected output:</strong> No drops for the tested flow.</li><li><strong>How to interpret:</strong> <code>Policy denied</code> confirms the policy. Other reasons point to routing, MTU or conntrack.</li></ul>
+<div class="callout s4"><span class="c-title">CNI-specific policies</span>
+<p>Also check <code>kubectl get ciliumnetworkpolicies,ciliumclusterwidenetworkpolicies -A</code> or <code>kubectl get globalnetworkpolicies.crd.projectcalico.org</code>. RKE2 with a CIS profile adds restrictive policies.</p>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li><strong>List policies in both namespaces</strong>, including CNI-specific ones.</li>
+<li><strong>Match labels</strong> of both pods and namespaces.</li>
+<li><strong>Test DNS separately</strong> from the application port.</li>
+<li><strong>Confirm drops</strong> in CNI logs or monitor.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The cause is the selecting policy with no rule for this peer and port. A drop record is the proof.</p>
+<h3>6. Resolution</h3>
+<p>Add a narrow allow rule. Do not delete the deny policy.</p>
+<div class="code"><div class="code-head"><span>Allow DNS egress for a whole namespace</span></div><pre><code>apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: payments
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}</code></pre></div>
+<div class="callout warn"><span class="c-title">This policy also denies</span>
+<p>If no egress policy selected these pods before, all other egress is now blocked. With NodeLocal DNSCache, also allow its local IP.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl apply --dry-run=server -f allow-dns.yaml
+kubectl apply -f allow-dns.yaml</code></pre></div>
+<p>Rollback: <code>kubectl delete networkpolicy allow-dns -n payments</code>.</p>
+<h3>7. Verification</h3>
+<p>Test the allowed path and one path that must stay blocked.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Ship default deny and DNS allow together.</li>
+<li>Export drop metrics or flow logs, for example with Hubble.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Adding the first policy blocks everything not listed. Removing one opens access.</p>
+  </section>
+
+  <section class="chapter" id="s10">
+    <h2><span class="ch-num">Scenario 1.4.10</span>CNI Plugin Failures</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 15 to 45 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">CNI</span> <span class="badge optional">Calico</span> <span class="badge optional">Cilium</span> <span class="badge optional">RKE2</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Pods stay in <code>ContainerCreating</code> with <code>FailedCreatePodSandBox</code>.</li>
+<li>Node is <code>NotReady</code> with <code>cni plugin not initialized</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CNI agent not running</td>
+<td>DaemonSet pod failing on that node</td>
+</tr>
+<tr>
+<td>No or conflicting CNI config</td>
+<td><code>/etc/cni/net.d</code> empty, or several active files</td>
+</tr>
+<tr>
+<td>Pod IPs exhausted</td>
+<td><code>no IP addresses available in range set</code></td>
+</tr>
+<tr>
+<td>Cloud IPs exhausted (EKS)</td>
+<td><code>failed to assign an IP address to container</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get events -A --field-selector reason=FailedCreatePodSandBox --sort-by=.lastTimestamp
+kubectl get pods -A -o wide --field-selector spec.nodeName=&lt;node-name&gt; | grep -E "canal|calico|cilium|flannel|aws-node"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>pods</code> and <code>events</code></li><li><strong>What it does:</strong> Shows sandbox errors and the node's CNI agent.</li><li><strong>Why run it:</strong> The event contains the plugin's own error.</li><li><strong>When to use it:</strong> New pods do not get an IP.</li><li><strong>Expected output:</strong> No events, agent fully Ready.</li><li><strong>How to interpret:</strong> Agent down: read its log first. Agent healthy with IP errors: check IPAM.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>ls -l /etc/cni/net.d /opt/cni/bin
+ls /var/lib/cni/networks/k8s-pod-network 2&gt;/dev/null | wc -l</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root</li><li><strong>What it does:</strong> Lists CNI config, binaries and host-local IP leases.</li><li><strong>Why run it:</strong> containerd loads the first config in name order.</li><li><strong>When to use it:</strong> The agent runs but sandboxes still fail.</li><li><strong>Expected output:</strong> One active config, leases close to the pod count.</li><li><strong>How to interpret:</strong> Many more leases than pods: leaked IPs (Canal). Extra config file: leftover from another CNI.</li></ul>
+<div class="callout s4"><span class="c-title">Where to look by CNI</span>
+<ul>
+<li><strong>Canal (RKE2 default):</strong> <code>ds/rke2-canal</code> in <code>kube-system</code>, containerd log for plugin errors.</li>
+<li><strong>Calico:</strong> <code>calico-system</code> with the operator. Run <code>calicoctl ipam check --show-problem-ips</code>.</li>
+<li><strong>Cilium:</strong> <code>cilium-dbg status --verbose</code> shows IPAM use.</li>
+</ul>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li><strong>Read the sandbox event</strong> in full.</li>
+<li><strong>Check scope:</strong> one node is local, all nodes is config or API.</li>
+<li><strong>Check the agent</strong>, including init containers.</li>
+<li><strong>Compare IP use</strong> with the node's pod CIDR or subnet.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The plugin error names the stage: config, binary, API or IPAM.</p>
+<h3>6. Resolution</h3>
+<p>Restart only the failed agent pod after reading its log:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl delete pod &lt;cni-pod-name&gt; -n &lt;cni-namespace&gt;</code></pre></div>
+<p>For leaked Canal leases on RKE2, drain first, then reset the node's containers:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl drain &lt;node-name&gt; --ignore-daemonsets --timeout=10m</code></pre></div>
+<div class="callout danger"><span class="c-title">Drained worker only</span>
+<p><code>rke2-killall.sh</code> stops every container on the node, including storage agents. Confirm that the drain finished and capacity is sufficient. Recovery: start the service, then <code>kubectl uncordon &lt;node-name&gt;</code>. If the node stays broken, <a href="1-8-maintenance-disaster-recovery.html#s7">replace it</a>.</p>
+</div>
+<div class="code"><div class="code-head"><span>Kubernetes worker node <span class="badge mandatory">Destructive</span></span></div><pre><code>sudo rke2-killall.sh
+sudo systemctl start rke2-agent</code></pre></div>
+<p>RKE2 does not support changing CNI or cluster CIDRs on a running cluster.</p>
+<h3>7. Verification</h3>
+<p>Create a test pod on the node. It gets an IP and reaches a pod on another node. Then uncordon.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert on CNI DaemonSet availability and IP usage above 80 percent.</li>
+<li>Exclude CNI interfaces from NetworkManager. Disable firewalld on RKE2 with Canal.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A CNI change can isolate every pod on a node. Never roll all nodes at once.</p>
+  </section>
+
+  <section class="chapter" id="s11">
+    <h2><span class="ch-num">Scenario 1.4.11</span>Cross-Node Pod-to-Pod Failure</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 20 to 45 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">CNI</span> <span class="badge optional">VXLAN</span> <span class="badge optional">Routing</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Pod to pod works on one node and times out between nodes.</li>
+<li>About half of the requests to a two-replica Service fail.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tunnel port blocked</td>
+<td>Packets leave, never arrive</td>
+</tr>
+<tr>
+<td>Cloud source/destination check</td>
+<td>Native routing only, packets vanish</td>
+</tr>
+<tr>
+<td>Missing route</td>
+<td><code>ip route get</code> uses the default gateway</td>
+</tr>
+<tr>
+<td><code>rp_filter</code> strict</td>
+<td>Arrives on one interface, reply expected on another</td>
+</tr>
+<tr>
+<td>Checksum offload bug</td>
+<td>Tunnel packets arrive, inner TCP fails</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>ip route get &lt;remote-pod-ip&gt;
+ip -d link show type vxlan
+sysctl net.ipv4.ip_forward net.ipv4.conf.all.rp_filter</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root</li><li><strong>What it does:</strong> Shows route, tunnel port and forwarding settings.</li><li><strong>Why run it:</strong> The actual tunnel port often differs from the firewall rule.</li><li><strong>When to use it:</strong> Same node works, other nodes fail.</li><li><strong>Expected output:</strong> Tunnel or node route, <code>dstport</code> as planned, <code>ip_forward = 1</code>.</li><li><strong>How to interpret:</strong> Default gateway route: CNI did not program routes. <code>dstport 8472</code> with 4789 open: firewall rule is wrong.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>sudo timeout 30 tcpdump -ni any -c 50 'udp port 8472 or udp port 4789 or udp port 6081 or ip proto 4'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> root on both nodes</li><li><strong>What it does:</strong> Captures tunnel packets, run on both nodes together.</li><li><strong>Why run it:</strong> Shows on which side packets disappear.</li><li><strong>When to use it:</strong> Routes look correct.</li><li><strong>Expected output:</strong> Requests and replies on both nodes.</li><li><strong>How to interpret:</strong> Leaves but never arrives: firewall between nodes. Arrives without reply: host firewall, <code>rp_filter</code>, offload or policy.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li><strong>Build a node matrix:</strong> test each direction between two nodes.</li>
+<li><strong>Check route and tunnel settings</strong> on both nodes.</li>
+<li><strong>Capture on both nodes</strong> during one <code>curl</code>.</li>
+<li><strong>Compare with the <a href="1-4-networking.html#s1">port matrix</a>.</strong></li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The hop where the packet is last seen owns the fault. Native routing has no tunnel: capture the pod IP itself.</p>
+<h3>6. Resolution</h3>
+<p>Open the tunnel port between node security groups only. For native routing on AWS:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>aws ec2 modify-instance-attribute --instance-id &lt;instance-id&gt; --no-source-dest-check</code></pre></div>
+<p>Rollback: the same command with <code>--source-dest-check</code>.</p>
+<p>To test the offload bug on one node (Canal interface shown):</p>
+<div class="code"><div class="code-head"><span>Kubernetes worker node <span class="badge md">Modifying</span></span></div><pre><code>sudo ethtool -K flannel.1 tx-checksum-ip-generic off   # rollback: on</code></pre></div>
+<p>This is lost at reboot and costs throughput. Make it permanent through the CNI only if it helps.</p>
+<div class="callout s4"><span class="c-title">Interface names</span>
+<p>Flannel and Canal: <code>flannel.1</code>. Calico VXLAN: <code>vxlan.calico</code>. Cilium: <code>cilium_vxlan</code> or <code>cilium_geneve</code>. For Canal on multi-NIC hosts, set <code>flannel.iface</code> in the <code>rke2-canal</code> HelmChartConfig.</p>
+</div>
+<h3>7. Verification</h3>
+<p>Test pod to pod in both directions between every affected node pair, then DNS from each node.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Keep node firewall rules in code, based on the matrix.</li>
+<li>Run a continuous node-to-node probe.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Route and firewall changes can cut whole nodes. Change one node first.</p>
+  </section>
+
+  <section class="chapter" id="s12">
+    <h2><span class="ch-num">Scenario 1.4.12</span>MTU Mismatch and Packet Fragmentation</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 15 to 40 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">MTU</span> <span class="badge optional">Networking</span> <span class="badge optional">CNI</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>TCP connects, small responses work, large ones hang.</li>
+<li>TLS handshakes stall after the ClientHello.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Pod MTU plus tunnel overhead is larger than the path MTU.</li>
+<li>Firewalls drop ICMP type 3 code 4, so path MTU discovery fails.</li>
+<li>Encryption was enabled without lowering the MTU.</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Encapsulation</th>
+<th>Overhead (IPv4 underlay)</th>
+<th>Pod MTU on a 1500 network</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>None, native routing</td>
+<td>0</td>
+<td>1500</td>
+</tr>
+<tr>
+<td>IP-in-IP</td>
+<td>20</td>
+<td>1480</td>
+</tr>
+<tr>
+<td>VXLAN</td>
+<td>50</td>
+<td>1450</td>
+</tr>
+<tr>
+<td>Geneve</td>
+<td>50 plus options</td>
+<td>1450 or less</td>
+</tr>
+<tr>
+<td>WireGuard</td>
+<td>60</td>
+<td>1440</td>
+</tr>
+<tr>
+<td>WireGuard, Cilium default</td>
+<td>80</td>
+<td>1420</td>
+</tr>
+</tbody>
+</table></div>
+<p>IPv6 underlay adds 20 bytes. Stacked layers add up.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Any cluster node</span></div><pre><code>ip -o link show | awk '{print $2, $4, $5}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> shell on the node or node debug pod</li><li><strong>What it does:</strong> Lists the MTU of every interface.</li><li><strong>Why run it:</strong> Pod and tunnel MTU must fit the physical MTU.</li><li><strong>When to use it:</strong> Large payloads hang.</li><li><strong>Expected output:</strong> Tunnel MTU equals physical MTU minus the overhead.</li><li><strong>How to interpret:</strong> Tunnel equal to physical: wrong. Values differ between nodes: use the lowest for the cluster.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>ping -M do -c 3 -s 1472 &lt;remote-node-ip&gt;
+ping -M do -c 3 -s 1422 &lt;remote-pod-ip&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> node debug pod with netshoot</li><li><strong>What it does:</strong> Sends full-size packets that must not be fragmented.</li><li><strong>Why run it:</strong> Finds the largest size the path carries.</li><li><strong>When to use it:</strong> Run from the node, then from a pod.</li><li><strong>Expected output:</strong> Replies. Size is MTU minus 28 bytes.</li><li><strong>How to interpret:</strong> <code>message too long</code>: local MTU is smaller. Silence for large sizes only: a black hole on the path.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li><strong>Confirm size dependence:</strong> a small and a large request to the same pod.</li>
+<li><strong>Test node to node</strong> with 1472, or 8972 for MTU 9000.</li>
+<li><strong>Test pod to pod</strong> across nodes.</li>
+<li><strong>Lower <code>-s</code></strong> until replies return. Add 28 to get the path MTU.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Node test fails: the network path is smaller than the interface MTU. Only the pod test fails: the CNI MTU is wrong.</p>
+<h3>6. Resolution</h3>
+<p>Set the CNI MTU to path MTU minus overhead. Save the current values first.</p>
+<div class="code"><div class="code-head"><span>RKE2 with Calico: /var/lib/rancher/rke2/server/manifests/rke2-calico-config.yaml</span></div><pre><code>apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: rke2-calico
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    installation:
+      calicoNetwork:
+        mtu: 1450</code></pre></div>
+<p>Existing pods keep the old MTU until recreated. Roll nodes with <a href="1-2-node-troubleshooting.html#s8">drain and uncordon</a>.</p>
+<p>Temporary relief on one node, TCP only:</p>
+<div class="code"><div class="code-head"><span>Kubernetes worker node <span class="badge md">Modifying</span></span></div><pre><code>sudo iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+# rollback: same rule with -D instead of -A</code></pre></div>
+<p>This helps only when the node's own route MTU is correct.</p>
+<h3>7. Verification</h3>
+<p>The full-size <code>ping</code> works between pods on all node pairs, and a large download completes.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Allow ICMP type 3 code 4 and ICMPv6 type 2 everywhere.</li>
+<li>Recalculate MTU before enabling encryption, VPN or peering.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> An MTU change needs a rolling restart of all pods. Mixed values during rollout can cause hangs.</p>
+  </section>
+
+  <section class="chapter" id="s13">
+    <h2><span class="ch-num">Scenario 1.4.13</span>External Connectivity (Egress) Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 40 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Egress</span> <span class="badge optional">NAT</span> <span class="badge optional">Conntrack</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Outbound calls fail always, or only under load.</li>
+<li>The kernel logs <code>nf_conntrack: table full, dropping packet</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>External firewall or allowlist</td>
+<td>Timeout to one destination, source IP changed</td>
+</tr>
+<tr>
+<td>Proxy required or <code>NO_PROXY</code> wrong</td>
+<td>Works with <code>curl -x</code>, or internal calls hit the proxy</td>
+</tr>
+<tr>
+<td>Missing SNAT</td>
+<td>Pod IP visible outside the cluster</td>
+</tr>
+<tr>
+<td>NAT port exhaustion</td>
+<td>Provider metric, for example AWS <code>ErrorPortAllocation</code></td>
+</tr>
+<tr>
+<td>conntrack table full</td>
+<td>Count close to max, kernel message</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>sysctl net.netfilter.nf_conntrack_count net.netfilter.nf_conntrack_max
+dmesg -T | grep -i conntrack | tail</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root</li><li><strong>What it does:</strong> Compares tracked connections with the limit.</li><li><strong>Why run it:</strong> A full table drops all new connections.</li><li><strong>When to use it:</strong> Intermittent failures under load.</li><li><strong>Expected output:</strong> Count well below max, no kernel messages.</li><li><strong>How to interpret:</strong> Above 80 percent: find the source workload. Low count: check NAT gateway ports instead.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl run egresstest -n &lt;namespace&gt; --rm -it --restart=Never --image=nicolaka/netshoot:v0.17 -- curl -sv -m 10 https://&lt;external-host&gt;/</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> <code>create</code> on <code>pods</code> and <code>pods/attach</code></li><li><strong>What it does:</strong> Tests DNS, TCP and TLS from the affected namespace.</li><li><strong>Why run it:</strong> Shows exactly which stage fails.</li><li><strong>When to use it:</strong> An external call fails.</li><li><strong>Expected output:</strong> Connected, TLS complete, any HTTP status.</li><li><strong>How to interpret:</strong> No resolve: <a href="1-4-networking.html#s2">DNS</a>. Timeout at connect: firewall, NAT or policy. TLS error: proxy inspection or CA.</li></ul>
+<p>Missing SNAT: capture on the node interface as in <a href="1-4-networking.html#s1">Layered Fault Isolation</a>. A pod IP as source means masquerade is missing.</p>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li><strong>Compare pod and node</strong> to the same destination.</li>
+<li><strong>Test a second destination.</strong> One failing target means its firewall or allowlist.</li>
+<li><strong>Check proxy variables</strong> in the pod.</li>
+<li><strong>Check conntrack</strong> on the client node.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Constant failure means rules, routing or proxy. Failure that follows load means conntrack or NAT ports.</p>
+<h3>6. Resolution</h3>
+<p>Raise the conntrack limit after checking free memory:</p>
+<div class="code"><div class="code-head"><span>Kubernetes worker node <span class="badge md">Modifying</span></span></div><pre><code>sysctl -n net.netfilter.nf_conntrack_max | tee conntrack-max.before
+sudo sysctl -w net.netfilter.nf_conntrack_max=&lt;new-max&gt;</code></pre></div>
+<p>Rollback: set the saved value again. Make it permanent with kube-proxy <code>--conntrack-max-per-core</code> (RKE2: <code>kube-proxy-arg</code>).</p>
+<ul>
+<li><strong>NAT ports:</strong> reuse connections first, then add NAT IPs. Allowlists need the new IPs.</li>
+<li><strong>Proxy:</strong> <code>NO_PROXY</code> needs pod CIDR, service CIDR, <code>.svc</code>, <code>.cluster.local</code> and node network.</li>
+<li><strong>SNAT:</strong> correct the CNI masquerade or <code>ipMasq</code> setting in Git.</li>
+</ul>
+<h3>7. Verification</h3>
+<p>The test pod succeeds 100 times in a row, and conntrack use stays below 70 percent at peak.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert on conntrack use above 80 percent and on NAT port errors.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Higher conntrack limits use kernel memory. NAT changes can alter the source IP that partners allow.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://kubernetes.io/docs/reference/networking/ports-and-protocols/" target="_blank" rel="noopener">Ports and Protocols</a></li>
+<li><a href="https://kubernetes.io/docs/reference/networking/virtual-ips/" target="_blank" rel="noopener">Virtual IPs and Service Proxies</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/administer-cluster/dns-debugging-resolution/" target="_blank" rel="noopener">Debugging DNS Resolution</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/administer-cluster/nodelocaldns/" target="_blank" rel="noopener">NodeLocal DNSCache</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/services-networking/service/" target="_blank" rel="noopener">Service</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/services-networking/network-policies/" target="_blank" rel="noopener">Network Policies</a></li>
+<li><a href="https://gateway-api.sigs.k8s.io/" target="_blank" rel="noopener">Gateway API</a></li>
+<li><a href="https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/" target="_blank" rel="noopener">Ingress NGINX Retirement</a></li>
+<li><a href="https://docs.rke2.io/install/requirements" target="_blank" rel="noopener">RKE2 Requirements and Ports</a></li>
+<li><a href="https://docs.rke2.io/networking/basic_network_options" target="_blank" rel="noopener">RKE2 Network Options</a></li>
+<li><a href="https://docs.cilium.io/en/stable/operations/system_requirements/" target="_blank" rel="noopener">Cilium System Requirements</a></li>
+<li><a href="https://docs.tigera.io/calico/latest/networking/configuring/mtu" target="_blank" rel="noopener">Calico MTU</a></li>
+<li><a href="https://coredns.io/plugins/loop/" target="_blank" rel="noopener">CoreDNS loop plugin</a></li>
+<li><a href="https://metallb.io/troubleshooting/" target="_blank" rel="noopener">MetalLB Troubleshooting</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

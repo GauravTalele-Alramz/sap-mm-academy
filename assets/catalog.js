@@ -27,6 +27,16 @@ window.ACADEMY = {
       level: "Beginner → 5-Year Expert",
       desc: "SAP Integration Suite from first iFlow to senior architect: BTP setup, every iFlow step, mapping, XSLT, Groovy, adapters, security, Cloud Connector, S/4HANA, events, APIs and transports, with hands-on labs.",
       status: "live"
+    },
+    {
+      id: "kubernetes",
+      title: "Kubernetes Operations",
+      category: "Cloud & DevOps",
+      logo: "K8s",
+      color: "linear-gradient(135deg, #326ce5, #0b7a86)",
+      level: "Intermediate → Expert",
+      desc: "Troubleshooting and administration handbook for Kubernetes, Argo CD and Kustomize: production scenarios, playbooks, decision trees and command references.",
+      status: "live"
     }
   ]
 };

@@ -22,7 +22,7 @@ Repo: a **pure static** multi-skill learning site (no build step, no server; wor
 
 Topic pages: `<body data-root="../../../" data-track="<id>" data-topic="<file>">`, scripts at the end: `../nav.js` then `../../../assets/app.js`. Chapters are `<section class="chapter" id="...">` with `<h2><span class="ch-num">Chapter N</span>Title</h2>`; app.js builds the sidebar sub-list and right index from them. Never hand-write sidebar, index, pager or gate.
 
-Best existing models: `tracks/sap-cpi/AUTHORING_GUIDE.md` (technical skill with toolkit + open-source alternatives) and `tracks/sap-mm/AUTHORING_GUIDE.md` (functional SAP module).
+Best existing models: `tracks/sap-cpi/AUTHORING_GUIDE.md` (technical skill with toolkit + open-source alternatives) and `tracks/sap-mm/AUTHORING_GUIDE.md` (functional SAP module). For an incident handbook (scenarios instead of lessons, low text) use `tracks/kubernetes/AUTHORING_GUIDE.md`.
 
 ## User preferences (always apply)
 - Every small detail, click-by-click labs, examples everywhere, memory tricks; never drop an important concept to save space.
@@ -51,13 +51,14 @@ Read the user's scope (lecture list, screenshot). Fold duplicates, add the gaps 
 
 ### 4. Validate (always, before reporting done)
 - `python scripts/check_topics.py tracks/<id>/topics/[0-9]*.html` : HTML nesting, chapter ids/order, Mermaid label hazards, raw `&`, em dashes. Tracks with extra chapters (sap-mm has `tables` after ch3) pass `--ids ch1,ch2,ch3,tables,ch4,...`.
-- `python scripts/render_check.py <repo> <id> <code>` : opens every page in headless Chrome over file://, unlocks the gate, reports page errors, Mermaid render errors and horizontal scroll.
+- `python scripts/render_check.py <repo> <id> <code>` : opens every page in headless Chrome over file://, unlocks the gate, reports page errors, Mermaid render errors and horizontal scroll. Use `--only <prefixes>` to run several shards in parallel.
 - Look at 2 to 3 screenshots yourself.
 
 ### 5. Resources (Resources section of the track)
 Add entries to `nav.js` `resources` (`title, desc, file, type, size, pages, updated`); files live in `tracks/<id>/resources/`. Downloads work on hosts; on file:// browsers open PDFs instead (expected).
 - **Handbook (MD + PDF):** writer agents produce one `NN.md` section per topic following `references/handbook-spec.md`; you write `00-overview.md` and appendices; then `python scripts/build_handbook.py <sections_dir> <out.md> --title "..." --pdf <out.pdf>` (validates Mermaid, anchors, prints A4 page count; keep under the user's page budget).
 - **Chapter compilation PDF** (e.g. one chapter id from every topic): `python scripts/build_chapter_pdf.py <repo> <id> <section_id> <out.pdf> --title "..."`.
+- **Whole track as one PDF:** same script with section id `all` (`--portrait` for code-heavy pages); contents list every chapter and page links work inside the PDF.
 - Starter packs (ZIP of payloads/scripts), API collections (Bruno folder + Postman v2.1 JSON with variables, never real secrets), cheat sheets (Markdown → PDF via `build_handbook.py`).
 
 ### 6. Ship

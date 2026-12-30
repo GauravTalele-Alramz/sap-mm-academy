@@ -1,0 +1,885 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cluster Maintenance &amp; Disaster Recovery · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="1-8-maintenance-disaster-recovery.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 1 · Kubernetes Cluster · 1.8</div>
+    <h1>Cluster Maintenance &amp; Disaster Recovery</h1>
+    <p>Upgrades, etcd snapshots and restore, certificate rotation, node replacement, namespace cleanup and graceful shutdown.</p>
+    <div class="hero-chips"><span>Kubernetes</span><span>etcd</span><span>Disaster Recovery</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>Planned maintenance and full recovery for kubeadm, RKE2 and managed clusters. Restore, cluster reset and CA changes are one-way: take a copy of the current state first.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Upgrade stopped halfway</td>
+<td><code>kubectl get nodes -o wide</code></td>
+<td><a href="1-8-maintenance-disaster-recovery.html#s2">Failed Upgrade</a></td>
+</tr>
+<tr>
+<td>Objects lost or etcd corrupt</td>
+<td><code>etcdutl snapshot status &lt;snapshot-file&gt;</code></td>
+<td><a href="1-8-maintenance-disaster-recovery.html#s4">Restore etcd</a></td>
+</tr>
+<tr>
+<td>No API server answers on any node</td>
+<td><code>crictl ps -a --name etcd</code></td>
+<td><a href="1-8-maintenance-disaster-recovery.html#s5">Total Control Plane Loss</a></td>
+</tr>
+<tr>
+<td>Certificates expire soon</td>
+<td><code>kubeadm certs check-expiration</code></td>
+<td><a href="1-8-maintenance-disaster-recovery.html#s6">Rotate Certificates</a></td>
+</tr>
+<tr>
+<td>Node hardware is dead</td>
+<td><code>kubectl get nodes</code></td>
+<td><a href="1-8-maintenance-disaster-recovery.html#s7">Replace a Node</a></td>
+</tr>
+<tr>
+<td>Namespace never finishes deleting</td>
+<td><code>kubectl get namespace &lt;namespace&gt; -o yaml</code></td>
+<td><a href="1-8-maintenance-disaster-recovery.html#s9">Stuck Namespace</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Procedure 1.8.1</span>Upgrade a Cluster</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 1 to 4 hours</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Upgrade</span> <span class="badge optional">Production</span></p>
+<h3>Purpose</h3>
+<p>Move one minor version forward: control plane first, then workers.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>Never skip a minor version for the control plane. The kubelet may lag by three and must never be newer.</li>
+<li>Read the &quot;Urgent Upgrade Notes&quot; of the target changelog.</li>
+<li>Take a <a href="1-8-maintenance-disaster-recovery.html#s3">verified snapshot</a> with PKI and tokens. A minor downgrade needs it.</li>
+<li>Confirm that CNI, CSI, ingress and webhooks support the target.</li>
+<li>Since 1.35 the kubelet refuses to start on cgroup v1 by default.</li>
+</ul>
+<p>Find clients of deprecated APIs. Any series with <code>removed_release</code> at or below the target blocks the upgrade:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get --raw /metrics | grep '^apiserver_requested_deprecated_apis'
+kubectl get nodes -o wide
+kubectl get pdb -A</code></pre></div>
+<p>The metric resets when an API server restarts and covers one instance. Also scan manifests in Git.</p>
+<h3>Procedure</h3>
+<p><strong>kubeadm, first control plane node</strong> (point the package repository to the new minor first):</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code>sudo apt-mark unhold kubeadm
+sudo apt-get update &amp;&amp; sudo apt-get install -y kubeadm='&lt;version&gt;-*'
+sudo apt-mark hold kubeadm
+sudo kubeadm upgrade plan
+sudo kubeadm upgrade apply v&lt;version&gt;</code></pre></div>
+<p><strong>Every other control plane node and every worker</strong>, one at a time, after installing the new kubeadm:</p>
+<div class="code"><div class="code-head"><span>Any cluster node <span class="badge md">Modifying</span></span></div><pre><code>sudo kubeadm upgrade node</code></pre></div>
+<p><strong>Then the kubelet on each node, control plane included.</strong> Drain, upgrade, uncordon:</p>
+<div class="callout danger"><span class="c-title">Drain evicts pods and deletes emptyDir data</span>
+<p>Check <a href="1-2-node-troubleshooting.html#s8">PDBs and spare capacity</a> first. Add <code>--delete-emptydir-data</code> only when that data is disposable. <code>kubectl uncordon</code> reverses the cordon, not the data loss.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl drain &lt;node-name&gt; --ignore-daemonsets --timeout=15m</code></pre></div>
+<div class="code"><div class="code-head"><span>Any cluster node <span class="badge md">Modifying</span></span></div><pre><code>sudo apt-mark unhold kubelet kubectl
+sudo apt-get update &amp;&amp; sudo apt-get install -y kubelet='&lt;version&gt;-*' kubectl='&lt;version&gt;-*'
+sudo apt-mark hold kubelet kubectl
+sudo systemctl daemon-reload &amp;&amp; sudo systemctl restart kubelet</code></pre></div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl uncordon &lt;node-name&gt;</code></pre></div>
+<p><strong>RKE2</strong>: servers one at a time, then agents. Drain and uncordon around each node:</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code>curl -sfL https://get.rke2.io | sudo INSTALL_RKE2_VERSION=v&lt;version&gt;+rke2r1 sh -
+sudo systemctl restart rke2-server</code></pre></div>
+<div class="code"><div class="code-head"><span>Kubernetes worker node <span class="badge md">Modifying</span></span></div><pre><code>curl -sfL https://get.rke2.io | sudo INSTALL_RKE2_VERSION=v&lt;version&gt;+rke2r1 INSTALL_RKE2_TYPE=agent sh -
+sudo systemctl restart rke2-agent</code></pre></div>
+<div class="callout s4"><span class="c-title">Distribution differences</span>
+<p>RKE2 from RPM: upgrade with the package manager. RKE2 provisioned by Rancher: upgrade in Rancher only. EKS, AKS and GKE: upgrade the control plane through the provider, then node pools, then managed add-ons.</p>
+</div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl version
+kubectl get nodes
+kubectl get --raw '/readyz?verbose'
+kubectl get pods -A --field-selector=status.phase!=Running,status.phase!=Succeeded</code></pre></div>
+<p>All nodes are <code>Ready</code> on the target version. Finish one node completely before starting the next.</p>
+<h3>Rollback</h3>
+<ul>
+<li>kubeadm rolls back static pods itself if a component fails to start.</li>
+<li>kubeadm does not support a minor downgrade. Recover forward, see <a href="1-8-maintenance-disaster-recovery.html#s2">Failed Upgrade</a>.</li>
+<li>RKE2: reinstall the old version, then restore a snapshot taken on that old minor.</li>
+<li>Managed control planes: assume no downgrade unless the provider documents one.</li>
+</ul>
+<h3>Production Risk</h3>
+<p><strong>High Risk.</strong> One-way for minor versions. Test the same path on a staging cluster first.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Scenario 1.8.2</span>Failed or Partial Upgrade</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 20 to 90 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Upgrade</span> <span class="badge optional">Troubleshooting</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>kubeadm upgrade apply</code> or <code>kubeadm upgrade node</code> exits with an error.</li>
+<li>Nodes report mixed versions, or an upgraded node stays <code>NotReady</code>.</li>
+<li>API works, but DNS, networking or webhooks fail after the upgrade.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Static pod did not start</td>
+<td>Container exits, old manifest restored</td>
+</tr>
+<tr>
+<td>Removed flag or feature gate</td>
+<td>Unknown flag in the component log</td>
+</tr>
+<tr>
+<td>Kubelet rejects the host</td>
+<td>cgroup v1 or old config field in kubelet log</td>
+</tr>
+<tr>
+<td>Control plane only partly upgraded</td>
+<td>API servers on two minor versions</td>
+</tr>
+<tr>
+<td>Add-on incompatible</td>
+<td>CNI, CSI or webhook pods crash</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get nodes -o wide
+kubectl -n kube-system get pods -l tier=control-plane -o custom-columns='POD:.metadata.name,NODE:.spec.nodeName,IMAGE:.spec.containers[0].image'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>nodes</code>, <code>list</code> on <code>pods</code> in <code>kube-system</code></li><li><strong>What it does:</strong> Lists kubelet versions and control plane image versions.</li><li><strong>Why run it:</strong> Shows exactly where the upgrade stopped.</li><li><strong>When to use it:</strong> First, while any API server answers.</li><li><strong>Expected output:</strong> One minor version across all control plane pods.</li><li><strong>How to interpret:</strong> Mixed control plane images mean unfinished nodes. Old kubelets alone are supported skew, up to three minors, so there is time.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node</span></div><pre><code>sudo ls -l /etc/kubernetes/tmp /etc/kubernetes/manifests
+sudo crictl ps -a --name 'kube-apiserver|etcd|kube-controller-manager|kube-scheduler'
+sudo journalctl -u kubelet --since "30 min ago" --no-pager | tail -60</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root</li><li><strong>What it does:</strong> Shows kubeadm backups, component containers and recent kubelet log.</li><li><strong>Why run it:</strong> Finds the failing component without a working API.</li><li><strong>When to use it:</strong> A control plane node fails during upgrade.</li><li><strong>Expected output:</strong> Four running containers with low attempt counts.</li><li><strong>How to interpret:</strong> <code>Exited</code> with rising attempts: read <code>crictl logs &lt;container-id&gt;</code>. Running containers with a failing kubelet: see <a href="1-2-node-troubleshooting.html#s5">Kubelet Failing to Start</a>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Stop. Do not start another node.</li>
+<li>Confirm quorum: <a href="1-1-cluster-health-control-plane.html#s5">etcd Quorum Loss</a>.</li>
+<li>Read the log of the first failing component.</li>
+<li>Compare its flags with the target changelog.</li>
+<li>API healthy: check CNI, CoreDNS and webhooks.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The first error after the version change: usually a flag, host setting or add-on.</p>
+<h3>6. Resolution</h3>
+<p>Fix the cause, then rerun. <code>kubeadm upgrade</code> is idempotent:</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code>sudo kubeadm upgrade apply v&lt;version&gt;     # first control plane node
+sudo kubeadm upgrade node                 # any other node</code></pre></div>
+<p><code>sudo kubeadm upgrade apply --force v&lt;current-version&gt;</code> repairs a bad state without changing the version.</p>
+<p>If automatic rollback failed, restore the saved manifests:</p>
+<div class="callout danger"><span class="c-title">Restoring old manifests by hand</span>
+<p>Mixing versions can break etcd. Copy the current manifests away first, as below, to be able to undo it. Do not start an older etcd minor on data already used by a newer one.</p>
+</div>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code>sudo cp -a /etc/kubernetes/manifests /root/manifests-failed
+sudo cp /etc/kubernetes/tmp/kubeadm-backup-manifests-&lt;date&gt;-&lt;time&gt;/&lt;component&gt;.yaml /etc/kubernetes/manifests/</code></pre></div>
+<p>RKE2: fix <code>/etc/rancher/rke2/config.yaml</code>, then restart the unit. Otherwise use the <a href="1-8-maintenance-disaster-recovery.html#s1">RKE2 rollback</a>.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get --raw '/readyz?verbose'
+kubectl get nodes
+kubectl -n kube-system get pods -o wide</code></pre></div>
+<p>CoreDNS and kube-proxy images change only after the last control plane node is upgraded.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Run <code>sudo kubeadm upgrade apply v&lt;version&gt; --dry-run</code> first.</li>
+<li>Exclude system namespaces from webhooks: <a href="1-6-security-access.html#s11">Webhook Failures</a>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Rerunning is safe. Manual manifest or etcd data rollback can cause data loss.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Procedure 1.8.3</span>Take and Verify etcd Snapshots</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">etcd</span> <span class="badge optional">Backup</span></p>
+<h3>Purpose</h3>
+<p>Produce a snapshot that can really be restored, with the keys it depends on.</p>
+<h3>Before You Start</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Needed for restore</th>
+<th>kubeadm</th>
+<th>RKE2</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Snapshot</td>
+<td><code>etcdctl snapshot save</code></td>
+<td><code>rke2 etcd-snapshot save</code></td>
+</tr>
+<tr>
+<td>CAs and ServiceAccount key</td>
+<td><code>/etc/kubernetes/pki</code></td>
+<td>Inside the snapshot, encrypted with the token</td>
+</tr>
+<tr>
+<td>Join secret</td>
+<td>Not needed</td>
+<td><code>/var/lib/rancher/rke2/server/token</code></td>
+</tr>
+<tr>
+<td>Secret encryption keys</td>
+<td>File in <code>--encryption-provider-config</code></td>
+<td>Inside the snapshot</td>
+</tr>
+<tr>
+<td>Configuration</td>
+<td><code>kubeadm-config</code> ConfigMap, manifests</td>
+<td><code>/etc/rancher/rke2/</code></td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout danger"><span class="c-title">Without the keys the snapshot is not enough</span>
+<p>Lost encryption keys make encrypted Secrets unreadable forever. A lost RKE2 token makes the snapshot unusable on new hosts. With a KMS provider, protect the KMS key as well.</p>
+</div>
+<h3>Procedure</h3>
+<p><strong>kubeadm:</strong></p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge config">Diagnostic</span></span></div><pre><code>sudo install -d -m 700 /var/backups/etcd
+sudo etcdctl --endpoints=https://127.0.0.1:2379 \
+  --cacert=/etc/kubernetes/pki/etcd/ca.crt \
+  --cert=/etc/kubernetes/pki/etcd/server.crt \
+  --key=/etc/kubernetes/pki/etcd/server.key \
+  snapshot save /var/backups/etcd/&lt;snapshot-file&gt;
+sudo grep -- --encryption-provider-config /etc/kubernetes/manifests/kube-apiserver.yaml
+sudo sh -c 'umask 077; tar czf /var/backups/etcd/kubernetes-$(hostname).tgz /etc/kubernetes'</code></pre></div>
+<p>If the encryption file is outside <code>/etc/kubernetes</code>, add its path to the archive.</p>
+<p><strong>RKE2</strong> (scheduled at 00:00 and 12:00 by default, five kept per server):</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge config">Diagnostic</span></span></div><pre><code>sudo rke2 etcd-snapshot save --name pre-change
+sudo rke2 etcd-snapshot list
+sudo sh -c 'umask 077; mkdir -p /var/backups/etcd; tar czf /var/backups/etcd/rke2-$(hostname).tgz /etc/rancher/rke2 /var/lib/rancher/rke2/server/token'</code></pre></div>
+<p>Files are in <code>/var/lib/rancher/rke2/server/db/snapshots</code>. On-demand snapshots have no retention.</p>
+<p><strong>Both:</strong> copy everything off the host, encrypted. Store keys and token apart from the snapshot.</p>
+<div class="callout s4"><span class="c-title">Managed clusters</span>
+<p>EKS, AKS and GKE give no etcd access. Use <a href="1-8-maintenance-disaster-recovery.html#s8">workload backup</a>.</p>
+</div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge enduser">Read-only</span></span></div><pre><code>sudo etcdutl snapshot status /var/backups/etcd/&lt;snapshot-file&gt; -w table
+sudo sha256sum /var/backups/etcd/&lt;snapshot-file&gt;</code></pre></div>
+<p>Compare <code>REVISION</code> and <code>TOTAL KEYS</code> with the previous backup. etcd 3.6 has <code>snapshot status</code> only in <code>etcdutl</code>. Decompress compressed RKE2 snapshots first.</p>
+<p>Only a restore on isolated hosts proves the backup. Schedule one every quarter.</p>
+<h3>Rollback</h3>
+<p>Nothing to undo. Prune old RKE2 snapshots so that the disk does not fill:</p>
+<div class="callout danger"><span class="c-title">Deletes snapshots permanently</span>
+<p>Confirm that the off-host copies exist before pruning.</p>
+</div>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge mandatory">Destructive</span></span></div><pre><code>sudo rke2 etcd-snapshot list
+sudo rke2 etcd-snapshot prune --name pre-change --snapshot-retention 5</code></pre></div>
+<h3>Production Risk</h3>
+<p><strong>Low Risk</strong> for the cluster. The files contain every Secret and CA key: treat them as root credentials.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Procedure 1.8.4</span>Restore etcd from a Snapshot</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 30 to 90 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">etcd</span> <span class="badge optional">Disaster Recovery</span> <span class="badge optional">Production</span></p>
+<h3>Purpose</h3>
+<p>Return the whole cluster state to a snapshot.</p>
+<h3>Before You Start</h3>
+<div class="callout danger"><span class="c-title">Everything after the snapshot is lost</span>
+<p>The API forgets all later objects, and volumes created later become orphans. Restore only for lost quorum, corruption or mass deletion. For one namespace, use <a href="1-8-maintenance-disaster-recovery.html#s8">Velero or Git</a>. Keep the old data directories until sign-off.</p>
+</div>
+<ul>
+<li><a href="1-8-maintenance-disaster-recovery.html#s3">Verify the snapshot</a> and note its creation time.</li>
+<li>Use <code>etcdutl</code> of the same etcd minor version as the snapshot.</li>
+<li>Copy the <strong>same</strong> snapshot file to every member and compare <code>sha256sum</code>.</li>
+<li>Stop GitOps and automation that write to the cluster.</li>
+<li>External etcd: stop every API server, restore on the etcd hosts, start etcd, then the API servers.</li>
+</ul>
+<h3>Procedure</h3>
+<h4>kubeadm, stacked etcd</h4>
+<p><strong>1. On every control plane node</strong>, record the member name and peer URL:</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge enduser">Read-only</span></span></div><pre><code>sudo grep -E -- '--name=|--initial-advertise-peer-urls=|--data-dir=' /etc/kubernetes/manifests/etcd.yaml</code></pre></div>
+<p><strong>2. On every control plane node</strong>, stop the API server, controllers and etcd:</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge mandatory">Destructive</span></span></div><pre><code>sudo mkdir -p /root/manifests-stopped
+sudo mv /etc/kubernetes/manifests/kube-apiserver.yaml /root/manifests-stopped/
+sudo mv /etc/kubernetes/manifests/kube-controller-manager.yaml /root/manifests-stopped/
+sudo mv /etc/kubernetes/manifests/kube-scheduler.yaml /root/manifests-stopped/
+sudo mv /etc/kubernetes/manifests/etcd.yaml /root/manifests-stopped/
+sudo crictl ps --name 'kube-apiserver|etcd'</code></pre></div>
+<p>Repeat the last command until it lists nothing <strong>on all nodes</strong>. Do not continue before.</p>
+<p><strong>3. On every control plane node</strong>, keep the old data, then restore:</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge mandatory">Destructive</span></span></div><pre><code>sudo mv /var/lib/etcd /var/lib/etcd.before-restore
+sudo etcdutl snapshot restore /var/backups/etcd/&lt;snapshot-file&gt; \
+  --name &lt;member-name&gt; \
+  --initial-cluster &lt;cp-01&gt;=https://&lt;ip-1&gt;:2380,&lt;cp-02&gt;=https://&lt;ip-2&gt;:2380,&lt;cp-03&gt;=https://&lt;ip-3&gt;:2380 \
+  --initial-cluster-token etcd-restore-&lt;date&gt; \
+  --initial-advertise-peer-urls https://&lt;this-node-ip&gt;:2380 \
+  --bump-revision 1000000000 --mark-compacted \
+  --data-dir /var/lib/etcd
+sudo chmod 700 /var/lib/etcd</code></pre></div>
+<ul>
+<li>Only <code>--name</code> and <code>--initial-advertise-peer-urls</code> differ between nodes.</li>
+<li>The bump keeps revisions increasing. <code>--mark-compacted</code> ends old watches, so controllers reload their caches.</li>
+<li>If <code>/var/lib/etcd</code> is a mount point, move its <code>member</code> directory instead.</li>
+<li><code>--skip-hash-check</code> is only for a file copied from <code>member/snap/db</code>.</li>
+</ul>
+<p><strong>4. Start etcd on all nodes</strong>, then check it:</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code>sudo mv /root/manifests-stopped/etcd.yaml /etc/kubernetes/manifests/</code></pre></div>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge enduser">Read-only</span></span></div><pre><code>sudo etcdctl --endpoints=https://&lt;ip-1&gt;:2379,https://&lt;ip-2&gt;:2379,https://&lt;ip-3&gt;:2379 \
+  --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt \
+  --key=/etc/kubernetes/pki/etcd/server.key endpoint status -w table</code></pre></div>
+<p>All members must show one leader and close <code>RAFT INDEX</code> values.</p>
+<p><strong>5. Start the rest on all nodes</strong>, then restart every kubelet in the cluster:</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code>sudo sh -c 'mv /root/manifests-stopped/kube-*.yaml /etc/kubernetes/manifests/'
+sudo systemctl restart kubelet</code></pre></div>
+<h4>RKE2, embedded etcd</h4>
+<p><strong>1. Stop all servers.</strong> Stopping the unit leaves containers running, so check:</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge mandatory">Destructive</span></span></div><pre><code>sudo systemctl stop rke2-server
+sudo /var/lib/rancher/rke2/bin/crictl --config /var/lib/rancher/rke2/agent/etc/crictl.yaml ps --name 'kube-apiserver|etcd'</code></pre></div>
+<p>If they still run, use <code>sudo rke2-killall.sh</code>. It force-kills <strong>every</strong> pod on that server.</p>
+<p><strong>2. On the first server only.</strong> Copy the snapshot outside <code>server/db</code>, then reset:</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge mandatory">Destructive</span></span></div><pre><code>sudo mkdir -p /var/backups/etcd
+sudo cp -a /var/lib/rancher/rke2/server/db/snapshots /var/backups/etcd/
+sudo rke2 server --cluster-reset --cluster-reset-restore-path=/var/backups/etcd/snapshots/&lt;snapshot-file&gt;
+sudo systemctl start rke2-server</code></pre></div>
+<p>Start the unit only after RKE2 prints that membership has been reset. The old database is kept as <code>server/db/etcd-old-&lt;timestamp&gt;</code>.</p>
+<p><strong>3. On each other server</strong>, one at a time, after the first is <code>Ready</code>:</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge mandatory">Destructive</span></span></div><pre><code>sudo mv /var/lib/rancher/rke2/server/db /var/lib/rancher/rke2/server/db.before-restore
+sudo systemctl start rke2-server</code></pre></div>
+<div class="callout s4"><span class="c-title">RKE2 details</span>
+<p>S3 snapshot: pass the <code>--etcd-s3-*</code> flags and only the file name. Local file with S3 configured: add <code>--etcd-s3=false</code>. New host: add <code>--token=&lt;original-server-token&gt;</code>. The reset sets no revision bump (K3s source), so restart <code>rke2-agent</code> on every worker and restart operators afterwards.</p>
+</div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get --raw '/readyz?verbose'
+kubectl get nodes
+kubectl get pods -A -o wide
+kubectl get pv</code></pre></div>
+<ul>
+<li>Create and delete a test Deployment to prove that controllers and scheduler work.</li>
+<li>Delete Node objects of machines that no longer exist.</li>
+<li>Compare workloads with Git, then resume GitOps.</li>
+</ul>
+<h3>Rollback</h3>
+<p>Stop the same components on all nodes again. Move the restored directory away, put <code>/var/lib/etcd.before-restore</code> back on <strong>every</strong> member, then start etcd first. RKE2: restore a different snapshot the same way. Mixing old and restored members never works.</p>
+<h3>Production Risk</h3>
+<p><strong>High Risk.</strong> Full control plane outage. Running pods continue, but nothing is rescheduled.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 1.8.5</span>Total Control Plane Loss</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 1 to 4 hours</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">etcd</span> <span class="badge optional">Disaster Recovery</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>kubectl</code> fails against the load balancer and against every control plane node.</li>
+<li>Pods still run, nothing is rescheduled, most etcd members are gone.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Zone, storage or hypervisor failure hit most control plane nodes.</li>
+<li>Automation deleted or rebuilt the control plane machines.</li>
+<li>etcd data is corrupt on a majority of members.</li>
+<li>Not a loss: load balancer fault or <a href="1-1-cluster-health-control-plane.html#s9">expired certificates</a>. Exclude these first.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node</span></div><pre><code>sudo crictl ps -a --name 'kube-apiserver|etcd'
+sudo du -sh /var/lib/etcd /var/lib/rancher/rke2/server/db 2&gt;/dev/null
+curl -k https://127.0.0.1:6443/livez</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root on each reachable control plane node</li><li><strong>What it does:</strong> Checks containers, etcd data and the local API.</li><li><strong>Why run it:</strong> Surviving data may be newer than the last backup.</li><li><strong>When to use it:</strong> On every control plane host that still boots.</li><li><strong>Expected output:</strong> Running etcd and API server, <code>livez</code> returns <code>ok</code>.</li><li><strong>How to interpret:</strong> Healthy locally means a load balancer fault. Data present without quorum means recover from this member. No data means restore from backup.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node</span></div><pre><code>sudo etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key endpoint status -w table</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root, etcd client certificate</li><li><strong>What it does:</strong> Reads local member state without needing quorum.</li><li><strong>Why run it:</strong> Finds the survivor with the newest data.</li><li><strong>When to use it:</strong> At least one etcd process still runs.</li><li><strong>Expected output:</strong> A leader and matching raft index on all members.</li><li><strong>How to interpret:</strong> No leader confirms lost quorum. Recover from the member with the highest <code>RAFT INDEX</code>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Exclude load balancer, firewall, clock and certificates.</li>
+<li>Count members that can <strong>ever</strong> return. A majority restores quorum alone.</li>
+<li>Copy the data directory of each survivor before any change.</li>
+<li>Locate snapshot, PKI, encryption keys and RKE2 token.</li>
+<li>Choose the path below. Rebuild one node first, then add the others.</li>
+</ol>
+<div class="diagram">
+<pre class="mermaid">
+flowchart TD
+ A["Can a majority of members return?"] -->|yes| B["Repair hosts, quorum returns"]
+ A -->|no| C["Does a member with data survive?"]
+ C -->|yes| D["Rebuild from that member"]
+ C -->|no| E["Snapshot plus keys available?"]
+ E -->|yes| F["Restore on a new control plane node"]
+ E -->|no| G["New cluster, deploy from Git and Velero"]
+</pre>
+<div class="diagram-caption">Choosing the recovery path</div>
+</div>
+<h3>5. Root Cause Identification</h3>
+<p>Compare host failure times. One shared time means a shared zone, datastore or automation run.</p>
+<h3>6. Resolution</h3>
+<div class="callout danger"><span class="c-title">Never run two versions of one cluster</span>
+<p>Power off or isolate all old members first. Old members that return cause split state. Back up each data directory before touching it: that copy is your only rollback.</p>
+</div>
+<p><strong>A member survived.</strong> RKE2 resets to one member and keeps its data:</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge mandatory">Destructive</span></span></div><pre><code>sudo rke2-killall.sh
+sudo cp -a /var/lib/rancher/rke2/server/db /root/rke2-db-copy
+sudo rke2 server --cluster-reset
+sudo systemctl start rke2-server</code></pre></div>
+<p>kubeadm: stop etcd, copy <code>/var/lib/etcd/member/snap/db</code>, then follow <a href="1-8-maintenance-disaster-recovery.html#s4">Restore</a> with one member in <code>--initial-cluster</code> and <code>--skip-hash-check</code>. Recent writes still in the WAL can be lost.</p>
+<p>etcd also has <code>--force-new-cluster</code>, which keeps the data directory. Upstream strongly discourages it: use it once, with all other members off, then remove the flag.</p>
+<p><strong>All nodes lost, kubeadm.</strong> On a new host with the original endpoint and versions:</p>
+<ol>
+<li>Copy only <code>ca.*</code>, <code>sa.*</code>, <code>front-proxy-ca.*</code> and <code>etcd/ca.*</code> into <code>/etc/kubernetes/pki</code>.</li>
+<li>Restore the encryption configuration file to its original path.</li>
+<li>Restore the snapshot with this node as the only member.</li>
+<li>Initialise on top of the restored data:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge mandatory">Destructive</span></span></div><pre><code>sudo kubeadm init --config &lt;kubeadm-config-file&gt; --ignore-preflight-errors=DirAvailable--var-lib-etcd</code></pre></div>
+<p>Rehearse this path: upstream documents the parts, not one combined procedure.</p>
+<p><strong>All nodes lost, RKE2.</strong> Put the original token in <code>config.yaml</code>, then use the <a href="1-8-maintenance-disaster-recovery.html#s4">RKE2 restore</a>.</p>
+<p>Then delete stale Node objects and <a href="1-8-maintenance-disaster-recovery.html#s7">join new control plane nodes</a> one by one.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get --raw '/readyz?verbose'
+kubectl get nodes
+kubectl auth can-i '*' '*'</code></pre></div>
+<p>Read one encrypted Secret to prove that the keys match. Workers must return to <code>Ready</code> without a new join.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Spread members across failure zones.</li>
+<li>Keep snapshots, keys and token off-site. Alert on backup age.</li>
+<li>Point <code>controlPlaneEndpoint</code> to DNS or a VIP. Rehearse the rebuild.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Wrong order or returning old members can destroy the last good copy.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Procedure 1.8.6</span>Rotate Cluster Certificates</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 20 to 60 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Certificates</span> <span class="badge optional">Security</span></p>
+<h3>Purpose</h3>
+<p>Renew leaf certificates before expiry. Replace a CA only when it is compromised or near its end.</p>
+<h3>Before You Start</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Type</th>
+<th>Default life</th>
+<th>Renewal</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>kubeadm leaf</td>
+<td>1 year</td>
+<td>At <code>kubeadm upgrade</code>, or manual</td>
+</tr>
+<tr>
+<td>kubeadm CA</td>
+<td>10 years</td>
+<td>Manual, not automated by kubeadm</td>
+</tr>
+<tr>
+<td>Kubelet client</td>
+<td>1 year</td>
+<td>Automatic rotation</td>
+</tr>
+<tr>
+<td>RKE2 leaf</td>
+<td>365 days</td>
+<td>At service start, within 120 days of expiry</td>
+</tr>
+<tr>
+<td>RKE2 CA</td>
+<td>10 years</td>
+<td><code>rke2 certificate rotate-ca</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Certificates already expired: start with <a href="1-1-cluster-health-control-plane.html#s9">Expired Certificates</a>.</p>
+<h3>Procedure</h3>
+<p><strong>kubeadm leaf certificates</strong>, on every control plane node, one at a time:</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code>sudo cp -a /etc/kubernetes /root/kubernetes-before-renew
+sudo kubeadm certs check-expiration
+sudo kubeadm certs renew all</code></pre></div>
+<p>Running components keep the old certificates. Restart the static pods:</p>
+<div class="callout danger"><span class="c-title">This node's control plane and etcd member stop briefly</span>
+<p>Check that the other etcd members are healthy first. A single control plane cluster loses its API meanwhile. To undo, move the manifests back.</p>
+</div>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code>sudo mkdir -p /root/manifests-stopped
+sudo sh -c 'mv /etc/kubernetes/manifests/*.yaml /root/manifests-stopped/'
+while sudo crictl ps -q --name 'kube-apiserver|etcd|kube-controller-manager|kube-scheduler' | grep -q .; do sleep 2; done
+sudo sh -c 'mv /root/manifests-stopped/*.yaml /etc/kubernetes/manifests/'</code></pre></div>
+<p>The loop waits until the old containers are gone. Afterwards distribute the new <code>admin.conf</code>.</p>
+<p><strong>RKE2 leaf certificates</strong>, servers first, one at a time. A restart renews what is due. To force new keys:</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code>sudo rke2 certificate check --output table
+sudo systemctl stop rke2-server
+sudo rke2 certificate rotate
+sudo systemctl start rke2-server</code></pre></div>
+<p>On agents, <code>sudo systemctl restart rke2-agent</code> renews certificates that are due.</p>
+<p><strong>Kubelet serving certificates</strong> with <code>serverTLSBootstrap: true</code> need approval:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl get csr
+kubectl describe csr &lt;csr-name&gt;
+kubectl certificate approve &lt;csr-name&gt;</code></pre></div>
+<p>Check that the requestor, IPs and DNS names belong to that node before approving.</p>
+<h3>CA Rotation</h3>
+<div class="callout danger"><span class="c-title">A wrong CA rotation cuts off every node and pod</span>
+<p>Take a <a href="1-8-maintenance-disaster-recovery.html#s3">full backup</a> and rehearse first. Never overwrite the CA files in use without a trust period for old plus new.</p>
+</div>
+<ul>
+<li><strong>kubeadm:</strong> follow the upstream manual guide. Trust both CAs, reissue leaves, restart pods, then remove the old CA.</li>
+<li><strong>RKE2:</strong> stage new files in a separate directory, never in <code>server/tls</code>. Load them, then restart servers, then agents:</li>
+</ul>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge mandatory">Destructive</span></span></div><pre><code>sudo rke2 certificate rotate-ca --path=/var/lib/rancher/rke2/server/rotate-ca</code></pre></div>
+<ul>
+<li>Generate that directory with the K3s script <code>rotate-default-ca-certs.sh</code> and <code>PRODUCT=rke2</code>.</li>
+<li>Nodes joined with a full <code>K10</code> token need the new token before restart.</li>
+<li>Avoid <code>--force</code>: it skips the integrity checks and is disruptive.</li>
+</ul>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge enduser">Read-only</span></span></div><pre><code>echo | openssl s_client -connect 127.0.0.1:6443 2&gt;/dev/null | openssl x509 -noout -enddate -issuer
+sudo kubeadm certs check-expiration</code></pre></div>
+<p>The served date matters, not only the file. Then confirm nodes are <code>Ready</code>.</p>
+<h3>Rollback</h3>
+<p>Leaf: restore <code>/root/kubernetes-before-renew</code> and restart the static pods. CA: restore the complete PKI on all nodes, not on one.</p>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk</strong> for leaf certificates in HA, <strong>High Risk</strong> for a CA.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Procedure 1.8.7</span>Replace a Failed Node</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 30 to 60 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Nodes</span> <span class="badge optional">etcd</span></p>
+<h3>Purpose</h3>
+<p>Replace a dead worker or control plane member without losing quorum or volumes.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>Confirm that the machine is powered off and will not return.</li>
+<li>Local PersistentVolumes and emptyDir on it are lost.</li>
+<li>For a control plane node, check that the other etcd members are healthy: <a href="1-1-cluster-health-control-plane.html#s5">etcd Quorum Loss</a>.</li>
+<li>Never remove a member when quorum depends on it.</li>
+</ul>
+<h3>Procedure</h3>
+<p><strong>Worker.</strong> Release its pods and volumes, then remove it:</p>
+<div class="callout danger"><span class="c-title">Only for a machine that is powered off</span>
+<p>The <code>out-of-service</code> taint force-deletes pods and detaches volumes. If the node still runs, two writers can corrupt data. Fence it at the hypervisor or cloud first.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl taint nodes &lt;node-name&gt; node.kubernetes.io/out-of-service=nodeshutdown:NoExecute
+kubectl get volumeattachments | grep &lt;node-name&gt;
+kubectl delete node &lt;node-name&gt;</code></pre></div>
+<p>Delete the node only when its attachments are gone. Join the replacement: <a href="1-2-node-troubleshooting.html#s9">Join Worker Nodes</a>.</p>
+<p><strong>kubeadm control plane.</strong> Remove the dead member <strong>before</strong> adding a new one:</p>
+<div class="callout danger"><span class="c-title">Removing the wrong member can end quorum</span>
+<p>Match the ID with the dead node's name and IP. Take a <a href="1-8-maintenance-disaster-recovery.html#s3">snapshot</a> first. A removed member cannot return with its old data.</p>
+</div>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge mandatory">Destructive</span></span></div><pre><code>alias e='sudo etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key'
+e member list -w table
+e member remove &lt;member-id&gt;</code></pre></div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl delete node &lt;node-name&gt;</code></pre></div>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code>sudo kubeadm init phase upload-certs --upload-certs   # healthy node, prints the certificate key
+sudo kubeadm token create --print-join-command        # healthy node
+sudo &lt;join-command&gt; --control-plane --certificate-key &lt;certificate-key&gt;   # new node</code></pre></div>
+<p>Copy the encryption configuration file to the new node <strong>before</strong> the join. <code>upload-certs</code> does not include it.</p>
+<p><strong>RKE2 server.</strong> Deleting the Node object also removes its etcd member:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl delete node &lt;node-name&gt;</code></pre></div>
+<div class="code"><div class="code-head"><span>/etc/rancher/rke2/config.yaml on the new server</span></div><pre><code>server: https://&lt;healthy-server&gt;:9345
+token: &lt;server-token&gt;</code></pre></div>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code>sudo systemctl enable --now rke2-server</code></pre></div>
+<div class="callout s4"><span class="c-title">Managed clusters</span>
+<p>Delete the instance through the node pool, not only the Node object. The pool creates the replacement.</p>
+</div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get nodes -o wide
+kubectl get volumeattachments
+kubectl -n kube-system get pods -o wide --field-selector spec.nodeName=&lt;node-name&gt;</code></pre></div>
+<p>For a control plane node, <code>member list</code> shows all members <code>started</code>, none as learner. Update the load balancer backends.</p>
+<h3>Rollback</h3>
+<p>A removed member or node must rejoin as new. If a recovered node only has the taint, remove it:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl taint nodes &lt;node-name&gt; node.kubernetes.io/out-of-service=nodeshutdown:NoExecute-</code></pre></div>
+<h3>Production Risk</h3>
+<p><strong>High Risk</strong> for control plane members: a three-member cluster has no spare during the replacement.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Procedure 1.8.8</span>Back Up and Recover Workloads and Namespaces</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 30 to 90 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Backup</span> <span class="badge optional">Velero</span> <span class="badge optional">Storage</span></p>
+<h3>Purpose</h3>
+<p>Back up and restore namespaces and volumes without touching the rest of the cluster.</p>
+<h3>Before You Start</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Covers</th>
+<th>Does not cover</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Git manifests</td>
+<td>Desired state</td>
+<td>Data, runtime Secrets</td>
+</tr>
+<tr>
+<td>Velero</td>
+<td>Objects, plus volumes if configured</td>
+<td>Application consistency without hooks</td>
+</tr>
+<tr>
+<td>CSI VolumeSnapshot</td>
+<td>One volume</td>
+<td>Objects, often not off-site</td>
+</tr>
+<tr>
+<td>etcd snapshot</td>
+<td>All objects</td>
+<td>Volume data</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>Velero CSI snapshots need the <code>EnableCSI</code> feature and a default or labelled VolumeSnapshotClass.</li>
+<li><code>--snapshot-move-data</code> copies them to object storage. It needs the Velero node agent.</li>
+<li>For databases, prefer the native backup tool.</li>
+</ul>
+<h3>Procedure</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge config">Diagnostic</span></span></div><pre><code>velero backup-location get
+velero backup create payments-manual --include-namespaces payments --snapshot-move-data --wait
+velero schedule create payments-daily --schedule="0 2 * * *" --include-namespaces payments --ttl 720h</code></pre></div>
+<p><strong>Restore test</strong>, into a new namespace of the same cluster:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>velero restore create payments-test --from-backup payments-manual \
+  --namespace-mappings payments:payments-restore --wait</code></pre></div>
+<p>Restored CronJobs, consumers and Ingresses become active. Isolate the test namespace first.</p>
+<p><strong>Real recovery.</strong> Protect the backup, then restore:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl patch backupstoragelocation default -n velero --type merge -p '{"spec":{"accessMode":"ReadOnly"}}'
+velero restore create payments-recovery --from-backup payments-manual --include-namespaces payments --wait
+kubectl patch backupstoragelocation default -n velero --type merge -p '{"spec":{"accessMode":"ReadWrite"}}'</code></pre></div>
+<div class="callout warn"><span class="c-title">Existing objects are skipped</span>
+<p>By default Velero does not overwrite existing objects. <code>--existing-resource-policy=update</code> patches them, but does not restore PVC data. Pause GitOps self-heal during the restore.</p>
+</div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>velero backup describe payments-manual --details
+velero restore describe payments-recovery
+velero restore logs payments-recovery
+kubectl -n payments get pods,pvc,svc</code></pre></div>
+<p>Phase is <code>Completed</code>. <code>PartiallyFailed</code> needs a review of the log. Verify application data, not only pod status.</p>
+<h3>Rollback</h3>
+<div class="callout danger"><span class="c-title">Deleting a restored namespace deletes its volumes</span>
+<p>Volumes with reclaim policy <code>Delete</code> go with it. Check the name twice and list its PVCs first.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl -n payments-restore get pvc
+kubectl delete namespace payments-restore</code></pre></div>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk.</strong> Backups contain Secrets: encrypt the bucket. Velero does not support restoring into a lower Kubernetes version.</p>
+  </section>
+
+  <section class="chapter" id="s9">
+    <h2><span class="ch-num">Scenario 1.8.9</span>Namespace Stuck in Terminating</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 45 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Namespace</span> <span class="badge optional">Finalizers</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>kubectl get namespace</code> shows <code>Terminating</code> for more than a few minutes.</li>
+<li>New objects are rejected, so GitOps cannot recreate the application.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Namespace condition is <code>True</code></th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>NamespaceDeletionDiscoveryFailure</code></td>
+<td>An aggregated API is down</td>
+</tr>
+<tr>
+<td><code>NamespaceDeletionContentFailure</code></td>
+<td>Deleting some objects failed, often a webhook</td>
+</tr>
+<tr>
+<td><code>NamespaceContentRemaining</code></td>
+<td>Objects still exist</td>
+</tr>
+<tr>
+<td><code>NamespaceFinalizersRemaining</code></td>
+<td>Objects wait for a controller</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get namespace &lt;namespace&gt; -o jsonpath='{range .status.conditions[*]}{.type}{"\t"}{.status}{"\t"}{.message}{"\n"}{end}'
+kubectl get apiservices | grep False</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>namespaces</code> and <code>apiservices</code> (cluster-scoped)</li><li><strong>What it does:</strong> Prints deletion conditions and broken aggregated APIs.</li><li><strong>Why run it:</strong> The namespace controller states exactly what blocks it.</li><li><strong>When to use it:</strong> First command for every stuck namespace.</li><li><strong>Expected output:</strong> No condition <code>True</code> and no unavailable APIService.</li><li><strong>How to interpret:</strong> Discovery failure: fix the APIService first. Finalizers remaining: the message names the finalizer and object count.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl api-resources --verbs=list --namespaced -o name | xargs -n1 kubectl get --show-kind --ignore-not-found -n &lt;namespace&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on all namespaced resources</li><li><strong>What it does:</strong> Lists every object left in the namespace.</li><li><strong>Why run it:</strong> <code>kubectl get all</code> hides custom resources.</li><li><strong>When to use it:</strong> Content or finalizers remain.</li><li><strong>Expected output:</strong> No output when the namespace is empty.</li><li><strong>How to interpret:</strong> Custom resources left over usually mean their operator is gone. Pods left over: see <a href="1-3-pod-workload-troubleshooting.html#s17">Pod Stuck in Terminating</a>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the conditions.</li>
+<li>Repair a failing APIService, or its backing Service and pods.</li>
+<li>List the leftover objects and their <code>metadata.finalizers</code>.</li>
+<li>Check that the controller owning each finalizer runs.</li>
+<li>Let the controller finish. Edit finalizers only as a last step.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Usually the operator was deleted before its custom resources, so nobody handles the finalizer.</p>
+<h3>6. Resolution</h3>
+<p><strong>Preferred:</strong> reinstall the operator or repair the API, then wait. Deletion continues alone.</p>
+<p><strong>Second choice:</strong> remove the finalizer from one object whose controller is gone for good:</p>
+<div class="callout danger"><span class="c-title">Finalizer removal skips cleanup</span>
+<p>Cloud load balancers, disks, DNS records and database instances may stay and cost money. Save the object first and clean up the external resource by hand. This cannot be undone.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl -n &lt;namespace&gt; get &lt;resource&gt; &lt;name&gt; -o yaml &gt; &lt;name&gt;-backup.yaml
+kubectl -n &lt;namespace&gt; patch &lt;resource&gt; &lt;name&gt; --type=merge -p '{"metadata":{"finalizers":null}}'</code></pre></div>
+<p><strong>Last resort:</strong> the finalize API, only when the listing above is empty or fully understood:</p>
+<div class="callout danger"><span class="c-title">The finalize API hides objects, it does not delete them</span>
+<p>Leftover objects stay in etcd and reappear when the same namespace name is recreated. Never use it while an APIService is unavailable: you cannot see what is left.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl get namespace &lt;namespace&gt; -o yaml &gt; &lt;namespace&gt;-backup.yaml
+kubectl get namespace &lt;namespace&gt; -o json | jq '.spec.finalizers = []' \
+  | kubectl replace --raw "/api/v1/namespaces/&lt;namespace&gt;/finalize" -f -</code></pre></div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get namespace &lt;namespace&gt;
+kubectl get pv | grep &lt;namespace&gt;</code></pre></div>
+<p>The namespace is <code>NotFound</code>. Check the cloud account for leftover load balancers and disks.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Delete custom resources first, then the operator, then the namespace.</li>
+<li>Alert on any APIService that is not <code>Available</code>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk</strong> for finalizer edits and the finalize API. Diagnosis and API repair are Low Risk.</p>
+  </section>
+
+  <section class="chapter" id="s10">
+    <h2><span class="ch-num">Procedure 1.8.10</span>Find and Clean Orphaned Resources</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 30 to 60 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Cleanup</span> <span class="badge optional">Storage</span></p>
+<h3>Purpose</h3>
+<p>Find unused objects and remove them without deleting data that is still needed.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>&quot;Unused now&quot; is not &quot;orphaned&quot;: check scaled-down apps, CronJobs and Git.</li>
+<li>Ask the namespace owner. Keep a list and wait at least one week.</li>
+<li>Take a <a href="1-8-maintenance-disaster-recovery.html#s8">backup</a> of the namespace first.</li>
+</ul>
+<h3>Procedure</h3>
+<p><strong>1. PVCs not used by any pod:</strong></p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get pvc -A -o custom-columns='NS:.metadata.namespace,PVC:.metadata.name,UNUSED:.status.conditions[?(@.type=="Unused")].status,SINCE:.status.conditions[?(@.type=="Unused")].lastTransitionTime'</code></pre></div>
+<p>The <code>Unused</code> condition is on by default since 1.37. On 1.36 compare the PVC list with the claims in use:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get pods -A -o json | jq -r '.items[] | .metadata.namespace as $n | .spec.volumes[]?.persistentVolumeClaim.claimName // empty | "\($n)/\(.)"' | sort -u</code></pre></div>
+<p><strong>2. Released volumes:</strong></p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get pv -o custom-columns='PV:.metadata.name,PHASE:.status.phase,POLICY:.spec.persistentVolumeReclaimPolicy,NS:.spec.claimRef.namespace,CLAIM:.spec.claimRef.name' | grep Released</code></pre></div>
+<p><strong>3. ReplicaSets without an owner</strong>, and ConfigMaps without an owner:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get rs -A -o json | jq -r '.items[] | select(.metadata.ownerReferences == null) | "\(.metadata.namespace)/\(.metadata.name)"'
+kubectl get cm -A -o json | jq -r '.items[] | select(.metadata.ownerReferences == null) | "\(.metadata.namespace)/\(.metadata.name)"'</code></pre></div>
+<ul>
+<li>ReplicaSets with 0 replicas and an owner are rollback history. Tune <code>revisionHistoryLimit</code> instead.</li>
+<li>Most ConfigMaps have no owner. Search pods, workload templates and Git for each name.</li>
+</ul>
+<p><strong>4. Delete a PVC, but keep its disk for now:</strong></p>
+<div class="callout danger"><span class="c-title">Deleting a PVC can delete the disk</span>
+<p>With reclaim policy <code>Delete</code> the storage is erased. Switch the PV to <code>Retain</code> and take a volume snapshot first.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl patch pv &lt;pv-name&gt; -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+kubectl get pv &lt;pv-name&gt;
+kubectl -n &lt;namespace&gt; delete pvc &lt;pvc-name&gt;</code></pre></div>
+<p>Deleting a <code>Retain</code> PV object later leaves the backend disk. Remove that disk in the storage system.</p>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get pv,pvc -A
+kubectl get events -A --field-selector type=Warning</code></pre></div>
+<p>No new <code>FailedMount</code> or <code>CreateContainerConfigError</code> appears. Run the next CronJob cycle before closing.</p>
+<h3>Rollback</h3>
+<p>Retained volume: remove <code>claimRef</code> and bind it again, see <a href="1-5-storage.html#s2">PV Binding</a>. Other objects: apply from Git or <a href="1-8-maintenance-disaster-recovery.html#s8">restore with Velero</a>. An erased disk needs a storage backup.</p>
+<h3>Production Risk</h3>
+<p><strong>High Risk</strong> for PVC and PV, <strong>Low Risk</strong> for old ReplicaSets. Never automate volume deletion.</p>
+  </section>
+
+  <section class="chapter" id="s11">
+    <h2><span class="ch-num">Procedure 1.8.11</span>Graceful Cluster Shutdown and Restart</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 1 to 2 hours</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Maintenance</span> <span class="badge optional">etcd</span></p>
+<h3>Purpose</h3>
+<p>Power off a whole cluster and bring it back without data loss.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>Check that no certificate expires during the downtime. If one does, <a href="1-8-maintenance-disaster-recovery.html#s6">renew it now</a>.</li>
+<li>Copy a <a href="1-8-maintenance-disaster-recovery.html#s3">verified snapshot</a> with keys off-site.</li>
+<li>Save current replica counts and node addresses. IP addresses must not change.</li>
+<li>Verify that DNS, storage, registry and load balancer start without this cluster.</li>
+</ul>
+<h3>Procedure</h3>
+<p><strong>1. Record the state and cordon the workers:</strong></p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl get deploy,sts -A -o wide &gt; workloads-before.txt
+kubectl get cronjob -A &gt; cronjobs-before.txt
+kubectl cordon &lt;node-name&gt;</code></pre></div>
+<p><strong>2. Stop writers cleanly.</strong> Pause GitOps and autoscaling, then applications, then databases:</p>
+<div class="callout danger"><span class="c-title">Full outage starts here</span>
+<p>Databases need a clean stop to avoid recovery or corruption. Follow the vendor or operator procedure. To go back, scale to the counts in <code>workloads-before.txt</code>.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n &lt;namespace&gt; scale deployment/&lt;deployment-name&gt; --replicas=0
+kubectl -n &lt;namespace&gt; scale statefulset/&lt;statefulset-name&gt; --replicas=0
+kubectl get volumeattachments</code></pre></div>
+<p><strong>3. Power off in this order:</strong> workers, control plane nodes, external etcd last, then storage.</p>
+<div class="code"><div class="code-head"><span>Any cluster node <span class="badge mandatory">Destructive</span></span></div><pre><code>sudo shutdown -h now</code></pre></div>
+<ul>
+<li>Stacked etcd: shut down control plane nodes quickly, one after another. Quorum ends at the second of three.</li>
+<li>Stopping <code>kubelet</code> or <code>rke2-server</code> does not stop containers. Shut down the operating system.</li>
+</ul>
+<p><strong>4. Power on in reverse:</strong> storage, network and DNS, external etcd, all control plane nodes, workers.</p>
+<p><strong>5. Uncordon, then start</strong> databases, applications and GitOps:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl uncordon &lt;node-name&gt;
+kubectl -n &lt;namespace&gt; scale statefulset/&lt;statefulset-name&gt; --replicas=&lt;count&gt;</code></pre></div>
+<div class="callout s4"><span class="c-title">Managed clusters</span>
+<p>EKS and GKE have no stop function for the control plane: scale node pools to zero. AKS can stop the whole cluster.</p>
+</div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get --raw '/readyz?verbose'
+kubectl get nodes
+kubectl get csr
+kubectl get pods -A --field-selector=status.phase!=Running,status.phase!=Succeeded</code></pre></div>
+<ul>
+<li><code>x509</code> errors: check node clocks first, then <a href="1-1-cluster-health-control-plane.html#s9">Expired Certificates</a>.</li>
+<li>After a long downtime, kubelet client certificates may have expired too: <a href="1-1-cluster-health-control-plane.html#s7">Node Registration</a>.</li>
+<li>Compare replica counts with <code>workloads-before.txt</code>.</li>
+</ul>
+<h3>Rollback</h3>
+<p>Before power off: uncordon and scale back. After power on: if etcd has no quorum, start the missing members first. Use a <a href="1-8-maintenance-disaster-recovery.html#s4">restore</a> only when data is damaged.</p>
+<h3>Production Risk</h3>
+<p><strong>High Risk.</strong> Complete outage. Hidden dependencies, such as a registry inside the cluster, can block the start.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/kubeadm-upgrade/" target="_blank" rel="noopener">Upgrading kubeadm clusters</a></li>
+<li><a href="https://kubernetes.io/releases/version-skew-policy/" target="_blank" rel="noopener">Version skew policy</a></li>
+<li><a href="https://kubernetes.io/docs/reference/using-api/deprecation-guide/" target="_blank" rel="noopener">Deprecated API migration guide</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/administer-cluster/configure-upgrade-etcd/" target="_blank" rel="noopener">Operating etcd clusters for Kubernetes</a></li>
+<li><a href="https://etcd.io/docs/v3.6/op-guide/recovery/" target="_blank" rel="noopener">etcd disaster recovery</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/kubeadm-certs/" target="_blank" rel="noopener">Certificate management with kubeadm</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/tls/manual-rotation-of-ca-certificates/" target="_blank" rel="noopener">Manual rotation of CA certificates</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/administer-cluster/encrypt-data/" target="_blank" rel="noopener">Encrypting data at rest</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/" target="_blank" rel="noopener">Node shutdowns and the out-of-service taint</a></li>
+<li><a href="https://docs.rke2.io/datastore/backup_restore" target="_blank" rel="noopener">RKE2 backup and restore</a></li>
+<li><a href="https://docs.rke2.io/security/certificates" target="_blank" rel="noopener">RKE2 certificate management</a></li>
+<li><a href="https://docs.rke2.io/upgrades/manual" target="_blank" rel="noopener">RKE2 manual upgrades</a> and <a href="https://docs.rke2.io/upgrades/roll-back" target="_blank" rel="noopener">rollback</a></li>
+<li><a href="https://velero.io/docs/main/disaster-case/" target="_blank" rel="noopener">Velero disaster recovery</a> and <a href="https://velero.io/docs/main/restore-reference/" target="_blank" rel="noopener">restore reference</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

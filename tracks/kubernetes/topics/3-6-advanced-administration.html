@@ -1,0 +1,925 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Advanced Kustomize Administration · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="3-6-advanced-administration.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 3 · Kustomize · 3.6</div>
+    <h1>Advanced Kustomize Administration</h1>
+    <p>Components, replacements, vars migration, Helm, remote bases, plugins, reproducibility, validation, Argo CD and CI/CD.</p>
+    <div class="hero-chips"><span>Kustomize</span><span>GitOps</span><span>Argo CD</span><span>CI/CD</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>Advanced features and enterprise operation. Every quoted build error was reproduced with Kustomize v5.8.1 and Helm v4.3.0.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>accumulating components</code> error</td>
+<td><code>kustomize build &lt;overlay-path&gt;</code></td>
+<td><a href="3-6-advanced-administration.html#s1">Component Failures</a></td>
+</tr>
+<tr>
+<td>Placeholder still in the output</td>
+<td><code>kustomize build &lt;overlay-path&gt;</code></td>
+<td><a href="3-6-advanced-administration.html#s2">Replacements</a></td>
+</tr>
+<tr>
+<td>Warning <code>'vars' is deprecated</code></td>
+<td><code>grep -rn &quot;^vars:&quot; &lt;repository-path&gt;</code></td>
+<td><a href="3-6-advanced-administration.html#s3">Migrating vars</a></td>
+</tr>
+<tr>
+<td><code>must specify --enable-helm</code></td>
+<td><code>helm version</code></td>
+<td><a href="3-6-advanced-administration.html#s4">Helm Inflation</a></td>
+</tr>
+<tr>
+<td>Plugin error or no plugin effect</td>
+<td><code>kustomize build --enable-alpha-plugins --enable-exec &lt;overlay-path&gt;</code></td>
+<td><a href="3-6-advanced-administration.html#s6">Plugins</a></td>
+</tr>
+<tr>
+<td>Custom resource keeps the old name</td>
+<td><code>kustomize build &lt;overlay-path&gt;</code></td>
+<td><a href="3-6-advanced-administration.html#s7">CRD Configuration</a></td>
+</tr>
+<tr>
+<td>Same commit, different output</td>
+<td><code>kustomize version</code></td>
+<td><a href="3-6-advanced-administration.html#s8">Non-Reproducible Builds</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Scenario 3.6.1</span>Component Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 5 to 15 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Components</span> <span class="badge optional">Overlays</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>The build stops with <code>accumulating components</code>.</li>
+<li>The build passes, but the component has no effect.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Evidence</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>expected kind != 'Component'</code></td>
+<td>Component listed under <code>resources</code></td>
+</tr>
+<tr>
+<td><code>expected kind 'Component' ... but got 'Kustomization'</code></td>
+<td>Base listed under <code>components</code></td>
+</tr>
+<tr>
+<td><code>apiVersion for Component should be ...v1alpha1</code></td>
+<td>Component uses <code>v1beta1</code></td>
+</tr>
+<tr>
+<td><code>already registered id</code></td>
+<td>Component with <code>resources</code> included twice</td>
+</tr>
+<tr>
+<td><code>no resource matches strategic merge patch</code></td>
+<td>Patch target absent</td>
+</tr>
+<tr>
+<td>No error, no change</td>
+<td>JSON 6902 <code>target</code> matched nothing</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>grep -rn -A8 "^components:" --include=kustomization.yaml &lt;repository-path&gt;
+grep -rn -B1 "^kind: Component" &lt;repository-path&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Local clone of the GitOps repository</li><li><strong>What it does:</strong> Lists component users and component definitions.</li><li><strong>Why run it:</strong> Shows wrong lists, wrong versions and double use.</li><li><strong>When to use it:</strong> Any <code>accumulating components</code> error.</li><li><strong>Expected output:</strong> Each component is included once per final build.</li><li><strong>How to interpret:</strong> A path in both a base and its overlay is applied twice.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>diff &lt;(kustomize build &lt;base-path&gt;) &lt;(kustomize build &lt;overlay-path&gt;)</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> bash or zsh for process substitution</li><li><strong>What it does:</strong> Shows the effect of the overlay and its components.</li><li><strong>Why run it:</strong> Unmatched JSON patches give no error.</li><li><strong>When to use it:</strong> Component seems ignored.</li><li><strong>Expected output:</strong> The component's changes are visible.</li><li><strong>How to interpret:</strong> No change means the target selector is wrong, see <a href="3-4-patches-transformations.html#s3">Patch Target Not Found</a>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Match the error with the table.</li>
+<li>Check <code>kind</code> and <code>apiVersion</code> of the component.</li>
+<li>Check that the overlay resources contain the patch target.</li>
+<li>Check the order: components run in list order, before the overlay's own transformers.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The component is in the wrong list, is included twice, or patches something that is not in the build yet.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>components/metrics/kustomization.yaml</span></div><pre><code>apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+- path: metrics-patch.yaml</code></pre></div>
+<div class="code"><div class="code-head"><span>overlays/prod/kustomization.yaml</span></div><pre><code>resources:
+- ../../base
+components:
+- ../../components/metrics</code></pre></div>
+<h3>7. Verification</h3>
+<p>Repeat the diff. Then build every overlay that uses the component.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Include components only in final overlays.</li>
+<li>Prefer strategic merge patches: a missing target fails the build.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> One shared component changes many overlays. Revert the commit to roll back.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Scenario 3.6.2</span>Replacements Not Applied</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Replacements</span> <span class="badge optional">Build</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>placeholder</code> or an old value reaches the rendered output.</li>
+<li>The build stops with <code>nothing selected by</code> or <code>unable to find field</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Evidence</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>nothing selected by ConfigMap...</code></td>
+<td>Source name or kind is wrong</td>
+</tr>
+<tr>
+<td><code>is missing for replacement source</code></td>
+<td>Source <code>fieldPath</code> is wrong</td>
+</tr>
+<tr>
+<td><code>multiple matches for selector</code></td>
+<td>Source selector is too broad</td>
+</tr>
+<tr>
+<td><code>unable to find field ... in replacement target</code></td>
+<td>Target path is wrong or needs <code>create: true</code></td>
+</tr>
+<tr>
+<td>No error, no change</td>
+<td>Target <code>select</code> matched nothing</td>
+</tr>
+<tr>
+<td>Old value</td>
+<td>An overlay changed the source after the base replacement ran</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build &lt;overlay-path&gt; | grep -n -i "placeholder"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Local clone of the GitOps repository</li><li><strong>What it does:</strong> Finds fields that were not replaced.</li><li><strong>Why run it:</strong> An unmatched target gives no error.</li><li><strong>When to use it:</strong> Build passes but values look wrong.</li><li><strong>Expected output:</strong> No output.</li><li><strong>How to interpret:</strong> Any hit is a target that is unmatched or not listed.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>grep -rn -A14 "^replacements:" --include=kustomization.yaml &lt;repository-path&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Local clone of the GitOps repository</li><li><strong>What it does:</strong> Shows which layer runs each replacement.</li><li><strong>Why run it:</strong> A base replacement never sees overlay changes.</li><li><strong>When to use it:</strong> Rendered value is old, not a placeholder.</li><li><strong>Expected output:</strong> Replacement in the last layer that changes the source.</li><li><strong>How to interpret:</strong> Base replacement plus overlay source patch explains the old value.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the selector in the error: <code>[noNs]</code> means not set.</li>
+<li>Copy the real kind and name from the output.</li>
+<li>Check the path: dots between fields, <code>[name=api]</code> for list items.</li>
+<li>Check in which layer the source value changes.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Source faults fail the build. A wrong target selector is silent.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>Overlay kustomization.yaml</span></div><pre><code>replacements:
+- source:
+    kind: ConfigMap
+    name: env-values
+    fieldPath: data.host
+  targets:
+  - select:
+      kind: Deployment
+      name: checkout-api
+    fieldPaths:
+    - spec.template.spec.containers.[name=api].env.[name=PUBLIC_HOST].value
+  - select:
+      kind: Ingress
+    fieldPaths:
+    - metadata.annotations.[external-dns.alpha.kubernetes.io/hostname]
+    options:
+      create: true</code></pre></div>
+<div class="callout warn"><span class="c-title">Names are read before the hash</span>
+<p>A replacement that copies a generated name gets <code>prod-g</code>, without the hash suffix. Use a <a href="3-6-advanced-administration.html#s7">nameReference</a> for that.</p>
+</div>
+<h3>7. Verification</h3>
+<p>Repeat the <code>grep</code>: no placeholder is left. Diff the output against the previous commit.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Use one obvious placeholder word and fail CI when it is rendered.</li>
+<li>With <code>delimiter</code>, check <code>index</code>: a too large index appends text without an error.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A wrong host or name reaches production silently. Revert in Git to roll back.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Scenario 3.6.3</span>Migrating from Deprecated vars</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 30 to 60 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Migration</span> <span class="badge optional">Replacements</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Every build prints <code>'vars' is deprecated. Please use 'replacements' instead</code>.</li>
+<li><code>kustomize edit fix --vars</code> stops with <code>is not delimited</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Difference</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>vars</code> replace text inside a string</td>
+<td><code>replacements</code> set a field or one delimited part</td>
+</tr>
+<tr>
+<td><code>vars</code> resolve at the end of the full build</td>
+<td><code>replacements</code> run in their own layer</td>
+</tr>
+<tr>
+<td><code>vars</code> work in known fields only</td>
+<td>Custom resources need <a href="3-6-advanced-administration.html#s7">varReference</a></td>
+</tr>
+<tr>
+<td>Var never used</td>
+<td>Log: <code>well-defined vars that were never replaced</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>grep -rn -A8 "^vars:" --include=kustomization.yaml &lt;repository-path&gt;
+grep -rnE '\$\([A-Z_]+\)' --include='*.yaml' &lt;repository-path&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Local clone of the GitOps repository</li><li><strong>What it does:</strong> Lists var definitions and every use.</li><li><strong>Why run it:</strong> Defines the migration scope.</li><li><strong>When to use it:</strong> Before any change.</li><li><strong>Expected output:</strong> Each <code>$(NAME)</code> maps to a var or a container variable.</li><li><strong>How to interpret:</strong> Names without a var definition resolve at runtime. Leave them.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build &lt;overlay-path&gt; &gt; /tmp/before.yaml</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> Local clone, write access to a temporary folder</li><li><strong>What it does:</strong> Saves the current output as reference.</li><li><strong>Why run it:</strong> The migration must not change the result.</li><li><strong>When to use it:</strong> Before the first edit, for every overlay.</li><li><strong>Expected output:</strong> A file with all values resolved.</li><li><strong>How to interpret:</strong> A remaining <code>$(NAME)</code> was already broken or is a runtime variable.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Save the output of all overlays.</li>
+<li>List names, uses and the layer that sets the final prefix or suffix.</li>
+<li>Convert one var at a time.</li>
+<li>Compare with the saved output after each step.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Conversion fails when <code>$(NAME)</code> has no clear delimiter, for example <code>http://$(PAY_SVC).payments.svc</code>.</p>
+<h3>6. Resolution</h3>
+<p>Put the value in one environment variable and let Kubernetes expand it in <code>args</code>:</p>
+<div class="code"><div class="code-head"><span>Container fragment</span></div><pre><code>args: ["--upstream=http://$(PAY_SVC).payments.svc:8080"]
+env:
+- name: PAY_SVC
+  value: placeholder</code></pre></div>
+<div class="code"><div class="code-head"><span>kustomization.yaml, replaces vars</span></div><pre><code>replacements:
+- source:
+    kind: Service
+    name: payments-svc
+    fieldPath: metadata.name
+  targets:
+  - select:
+      kind: Deployment
+      name: checkout-api
+    fieldPaths:
+    - spec.template.spec.containers.[name=api].env.[name=PAY_SVC].value</code></pre></div>
+<div class="callout danger"><span class="c-title">Prefix or suffix in a higher layer</span>
+<p>If an overlay above adds <code>nameSuffix</code>, the Service is renamed but the copied value is not. Put the replacement in the layer that sets the final name. Commit first: <code>kustomize edit fix --vars</code> overwrites resource files.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kustomize build &lt;overlay-path&gt; | diff /tmp/before.yaml -</code></pre></div>
+<p>Only the new variable and the changed <code>args</code> may differ. Test the application in staging.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Block new <code>vars</code> in CI.</li>
+<li>Migrate base and overlays in one pull request.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A wrong name builds cleanly and breaks traffic at runtime. Rollback: <code>git revert</code>.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Scenario 3.6.4</span>Helm Chart Inflation Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 25 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Helm</span> <span class="badge optional">Build</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>The build stops with <code>HelmChartInflationGenerator</code> or <code>unable to run: 'helm ...'</code>.</li>
+<li>The chart renders, but objects for optional APIs are missing.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Evidence</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>must specify --enable-helm</code></td>
+<td>Flag missing</td>
+</tr>
+<tr>
+<td><code>unknown shorthand flag: 'c' in -c</code></td>
+<td>Helm 4 with Kustomize before 5.8.1</td>
+</tr>
+<tr>
+<td><code>executable file not found in $PATH</code></td>
+<td>Helm not installed</td>
+</tr>
+<tr>
+<td><code>chart &quot;web&quot; version &quot;1.2.4&quot; not found</code></td>
+<td>Wrong version</td>
+</tr>
+<tr>
+<td><code>security; file ... is not in or below</code></td>
+<td><code>chartHome</code> outside the root</td>
+</tr>
+<tr>
+<td><code>chart requires kubeVersion</code></td>
+<td><code>kubeVersion</code> too old</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout s4"><span class="c-title">Helm and Kustomize versions</span>
+<p>Tested with Helm v4.3.0: v5.7.1 and v5.8.0 fail, v5.8.1 works. Argo CD 3.4.0 bundles Kustomize 5.8.1 and Helm 3.19.4. Argo CD 3.6.0 bundles 5.8.3 and 4.3.1.</p>
+</div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize version
+helm version --short</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> The same tool versions as the pipeline</li><li><strong>What it does:</strong> Shows both tool versions.</li><li><strong>Why run it:</strong> The pair must be compatible.</li><li><strong>When to use it:</strong> First step for every inflation error.</li><li><strong>Expected output:</strong> Kustomize v5.8.1 or later with Helm 4.</li><li><strong>How to interpret:</strong> Older Kustomize with Helm 4 explains the <code>-c</code> error.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build --enable-helm --helm-kube-version 1.37.0 --helm-api-versions monitoring.coreos.com/v1 &lt;overlay-path&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> Network access to the chart repository, writes a <code>charts</code> folder</li><li><strong>What it does:</strong> Renders the chart with explicit cluster capabilities.</li><li><strong>Why run it:</strong> Offline Helm does not know your CRDs.</li><li><strong>When to use it:</strong> Optional objects are missing.</li><li><strong>Expected output:</strong> Missing objects now appear.</li><li><strong>How to interpret:</strong> If they appear, the chart checks <code>.Capabilities</code>. If not, check the values.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check the flag and both versions.</li>
+<li>Read the exact <code>helm pull</code> or <code>helm template</code> command in the error.</li>
+<li>Run that command alone to separate Helm from Kustomize.</li>
+<li>Check chart path, version and values.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p><code>helm pull</code> failures are repository, network or version faults. <code>helm template</code> failures are chart or values faults.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>kustomization.yaml</span></div><pre><code>helmCharts:
+- name: web
+  repo: https://charts.example.com
+  version: 1.2.3
+  releaseName: checkout
+  namespace: payments
+  includeCRDs: true
+  kubeVersion: "1.37.0"
+  valuesFile: values-prod.yaml</code></pre></div>
+<p>Upgrade Kustomize, or point to Helm 3 with <code>--helm-command &lt;path-to-helm3&gt;</code>.</p>
+<h3>7. Verification</h3>
+<p>Build with <code>--enable-helm</code> and validate with <a href="3-6-advanced-administration.html#s9">kubeconform</a>. CRDs appear only with <code>includeCRDs: true</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Always set <code>version</code>, and pin both tools in CI and Argo CD.</li>
+<li><code>kubectl kustomize</code> supports <code>--enable-helm</code>, <code>kubectl apply -k</code> does not: use a pipe.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Kustomize only renders: there is no Helm release, so <code>helm rollback</code> is not available. Revert in Git.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Procedure 3.6.5</span>Pin and Vendor Remote Bases</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 20 to 40 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Supply Chain</span> <span class="badge optional">Git</span></p>
+<h3>Purpose</h3>
+<p>Make remote bases immutable and available when the upstream host is down.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Protects against</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>?ref=&lt;tag&gt;</code></td>
+<td>Branch changes</td>
+<td>Tags can be moved</td>
+</tr>
+<tr>
+<td><code>?ref=&lt;full-commit-sha&gt;</code></td>
+<td>Moved tags</td>
+<td>Manual updates</td>
+</tr>
+<tr>
+<td>Vendored copy</td>
+<td>Upstream outage and deletion</td>
+<td>Larger repository</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Before You Start</h3>
+<ul>
+<li>Find all remote references and save the current output:</li>
+</ul>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>grep -rnE "https?://|git@|ssh://|\?ref=" --include=kustomization.yaml &lt;repository-path&gt;
+kustomize build &lt;overlay-path&gt; &gt; /tmp/before.yaml</code></pre></div>
+<ul>
+<li>Check the upstream license and review the content.</li>
+</ul>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Resolve the tag to a commit:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>git ls-remote &lt;repository-url&gt; 'refs/tags/v1.4.0*'</code></pre></div>
+<p>For an annotated tag, use the line that ends with <code>^{}</code>.</p>
+<ol start="2">
+<li>Pin the full SHA:</li>
+</ol>
+<div class="code"><div class="code-head"><span>kustomization.yaml</span></div><pre><code>resources:
+- https://git.example.com/platform/web-base.git//deploy/web?ref=&lt;full-commit-sha&gt;</code></pre></div>
+<p>A short SHA fails with <code>couldn't find remote ref</code>.</p>
+<ol start="3">
+<li>Optional: vendor the content into a new folder.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kustomize localize &lt;overlay-path&gt; &lt;new-directory&gt;</code></pre></div>
+<p>It compares both builds and prints <code>VERIFICATION SUCCESS</code>.</p>
+<div class="callout s4"><span class="c-title">Alpha command</span>
+<p><code>kustomize localize</code> does not localize Helm or KRM plugin fields. Vendor charts with <code>helm pull --untar</code>.</p>
+</div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kustomize build &lt;overlay-path&gt; | diff /tmp/before.yaml -</code></pre></div>
+<p>No output means the pin changed nothing. If there is a diff, the old reference had moved: review it first.</p>
+<h3>Rollback</h3>
+<p>Revert the commit. Keep the old reference in the commit message, because an unpinned branch may render something else today.</p>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk.</strong> Pinning is safe when the diff is empty. An unpinned base is the larger risk. For fetch errors, see <a href="3-2-build-manifest-generation.html#s8">Remote Repository Access Failures</a>.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 3.6.6</span>Plugin and KRM Function Failures</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">KRM</span> <span class="badge optional">Plugins</span> <span class="badge optional">Security</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>The build stops with <code>unable to load external plugin</code>.</li>
+<li>The build passes, but the function changed nothing.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Evidence</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>external plugins disabled</code></td>
+<td><code>--enable-alpha-plugins</code> missing</td>
+</tr>
+<tr>
+<td>No error, no effect</td>
+<td><code>--enable-exec</code> missing for an exec function</td>
+</tr>
+<tr>
+<td><code>fork/exec ./ann.sh: permission denied</code></td>
+<td>File not executable</td>
+</tr>
+<tr>
+<td><code>exec: &quot;docker&quot;: executable file not found</code></td>
+<td>Container function without a container runtime</td>
+</tr>
+<tr>
+<td><code>unable to find plugin root</code></td>
+<td>Function annotation missing, treated as legacy plugin</td>
+</tr>
+<tr>
+<td><code>couldn't execute function: exit status 1</code></td>
+<td>Function failed, its own message is one line above</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>grep -rn -A4 "config.kubernetes.io/function" &lt;repository-path&gt;
+git ls-files -s &lt;function-path&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Local clone of the GitOps repository</li><li><strong>What it does:</strong> Lists functions and the file mode in Git.</li><li><strong>Why run it:</strong> Shows exec or container type and executable bit.</li><li><strong>When to use it:</strong> Before running untrusted plugin code.</li><li><strong>Expected output:</strong> Mode <code>100755</code> for exec functions.</li><li><strong>How to interpret:</strong> <code>100644</code> explains <code>permission denied</code> in CI. No annotation explains <code>unable to find plugin root</code>.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build --enable-alpha-plugins --enable-exec &lt;overlay-path&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> Reviewed function code, it runs on this machine</li><li><strong>What it does:</strong> Runs the build with exec functions enabled.</li><li><strong>Why run it:</strong> Without <code>--enable-exec</code> the function is skipped silently.</li><li><strong>When to use it:</strong> Function has no effect.</li><li><strong>Expected output:</strong> Output contains the function's changes.</li><li><strong>How to interpret:</strong> Works here but not in CI means the pipeline lacks a flag, the binary or the mode.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Review the function code before you run it.</li>
+<li>Check both flags in the failing environment.</li>
+<li>Check file mode, path and runtime.</li>
+<li>Read stderr above the final error.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Compare one build with both flags and one with only <code>--enable-alpha-plugins</code>. If only the first changes the output, the flag is the cause.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>git update-index --chmod=+x &lt;function-path&gt;</code></pre></div>
+<div class="callout danger"><span class="c-title">Plugins execute code from the repository</span>
+<p>In Argo CD, <code>--enable-exec</code> in <code>kustomize.buildOptions</code> applies to all Kustomize applications. Anyone who can push can then run code in the repo server. Prefer a sandboxed config management plugin. Rollback: remove the flags from <code>argocd-cm</code>.</p>
+</div>
+<h3>7. Verification</h3>
+<p>Search the output for the expected change, and add that check to CI.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Replace plugins with <code>replacements</code>, components or validators in CI where possible.</li>
+<li>Pin function images by digest.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A skipped function can silently remove policy settings, and exec code can expose credentials.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Scenario 3.6.7</span>Custom Transformer Configuration for CRDs</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">CRD</span> <span class="badge optional">Transformers</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>A custom resource still references <code>checkout-config</code>, but the object is now <code>prod-checkout-config-89g4tffbfk</code>.</li>
+<li><code>images</code> does not change the image in a custom resource.</li>
+<li><code>$(NAME)</code> stays unresolved in a custom resource.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Kustomize has built-in field rules for Kubernetes kinds only.</li>
+<li>Wrong <code>group</code> or <code>kind</code> in the configuration: no error.</li>
+<li>Dots instead of slashes in <code>path</code>: no error.</li>
+<li>Configuration listed under <code>resources</code>: <code>missing Resource metadata</code>.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build &lt;overlay-path&gt; | grep -A25 "^kind: &lt;custom-kind&gt;"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Local clone of the GitOps repository</li><li><strong>What it does:</strong> Shows the rendered custom resource.</li><li><strong>Why run it:</strong> Reveals fields that kept the original value.</li><li><strong>When to use it:</strong> Operator reports a missing object.</li><li><strong>Expected output:</strong> Prefix, suffix and hash on every reference.</li><li><strong>How to interpret:</strong> Each unchanged field needs one <code>fieldSpecs</code> entry.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>grep -rn -A3 "^configurations:" --include=kustomization.yaml &lt;repository-path&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Local clone of the GitOps repository</li><li><strong>What it does:</strong> Finds the loaded transformer configurations.</li><li><strong>Why run it:</strong> Rules must be loaded by the correct layer.</li><li><strong>When to use it:</strong> A rule exists but has no effect.</li><li><strong>Expected output:</strong> The file with your rules is listed.</li><li><strong>How to interpret:</strong> Listed but no effect means a wrong <code>group</code>, <code>kind</code> or <code>path</code>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>List every field that holds a name or image.</li>
+<li>Copy <code>group</code> and <code>kind</code> from the resource.</li>
+<li>Write the path with slashes, without list indexes.</li>
+<li>Rebuild and compare.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>If built-in workloads are rewritten and only the custom resource is not, a field rule is missing or does not match.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>kustomizeconfig.yaml</span></div><pre><code>nameReference:
+- kind: ConfigMap
+  version: v1
+  fieldSpecs:
+  - kind: BatchRun
+    group: ops.example.com
+    path: spec/configName
+- kind: Secret
+  version: v1
+  fieldSpecs:
+  - kind: BatchRun
+    group: ops.example.com
+    path: spec/secrets/name
+images:
+- kind: BatchRun
+  group: ops.example.com
+  path: spec/image</code></pre></div>
+<div class="code"><div class="code-head"><span>kustomization.yaml</span></div><pre><code>configurations:
+- kustomizeconfig.yaml</code></pre></div>
+<p>Two more common cases:</p>
+<ul>
+<li>HPA that scales a Rollout: use <code>kind: Rollout</code>, target path <code>spec/scaleTargetRef/name</code>.</li>
+<li>Remaining <code>vars</code>: add <code>varReference</code> with <code>path</code> and <code>kind</code>, then plan the <a href="3-6-advanced-administration.html#s3">migration</a>.</li>
+</ul>
+<h3>7. Verification</h3>
+<p>In the output, the reference and the object name are identical, including the hash.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Ship the configuration file with the base that owns the custom resource.</li>
+<li>Test with a prefix in CI: missing rules become visible.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> The custom resource changes and its operator reacts. Check for a restart or a new job first.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Scenario 3.6.8</span>Non-Reproducible Builds</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">GitOps</span> <span class="badge optional">Reproducibility</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>The same commit renders differently in CI, on a laptop and in Argo CD.</li>
+<li>An application becomes <code>OutOfSync</code> without a commit.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Remote base not pinned</td>
+<td>No <code>?ref=</code>, or a branch</td>
+</tr>
+<tr>
+<td>Chart version missing</td>
+<td>Newest chart is pulled</td>
+</tr>
+<tr>
+<td>Old local <code>charts/</code> folder</td>
+<td>Existing copy is reused</td>
+</tr>
+<tr>
+<td>Random functions in a chart</td>
+<td><code>randAlphaNum</code> creates a new value per build</td>
+</tr>
+<tr>
+<td>Different tool versions</td>
+<td>Kustomize or Helm</td>
+</tr>
+<tr>
+<td>Different cluster capabilities</td>
+<td><code>kubeVersion</code> not set</td>
+</tr>
+<tr>
+<td>Untracked local files</td>
+<td>Env file only on one laptop</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>for i in 1 2 3; do kustomize build --enable-helm &lt;overlay-path&gt; | shasum -a 256; done
+kustomize version
+helm version --short</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Local clone of the GitOps repository</li><li><strong>What it does:</strong> Hashes repeated builds and shows tool versions.</li><li><strong>Why run it:</strong> Separates random output from environment differences.</li><li><strong>When to use it:</strong> First check for unexplained diffs.</li><li><strong>Expected output:</strong> Three identical hashes.</li><li><strong>How to interpret:</strong> Different hashes: random functions. Identical here only: versions, inputs or cache.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>git status --short --ignored &lt;overlay-path&gt;
+grep -rnE "https?://|\?ref=" --include=kustomization.yaml &lt;repository-path&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Local clone of the GitOps repository</li><li><strong>What it does:</strong> Finds uncommitted inputs and remote references.</li><li><strong>Why run it:</strong> Both change output without a commit.</li><li><strong>When to use it:</strong> Hashes differ between machines.</li><li><strong>Expected output:</strong> Clean tree, every remote pinned.</li><li><strong>How to interpret:</strong> Ignored <code>charts/</code>: cached chart. No <code>?ref=</code>: follows the default branch.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Build three times and compare hashes.</li>
+<li>Compare versions with the pipeline and Argo CD.</li>
+<li>Repeat in a clean clone.</li>
+<li>Diff the two outputs: the changed field names the source.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Different hashes on one machine: a random function. Same versions, clean clone, different output: an external input moved.</p>
+<h3>6. Resolution</h3>
+<ul>
+<li>Pin <a href="3-6-advanced-administration.html#s5">remote bases</a> to a full commit SHA.</li>
+<li>Set chart <code>version</code> and <code>kubeVersion</code>.</li>
+<li>Replace random chart values with an existing Secret.</li>
+<li>Use one tool image, pinned by digest, for CI and developers.</li>
+</ul>
+<div class="callout warn"><span class="c-title">Review the first pinned render</span>
+<p>The pin can differ from production. Diff against live state first.</p>
+</div>
+<h3>7. Verification</h3>
+<p>Two builds from two clean clones have the same hash. Argo CD stays <code>Synced</code> after a hard refresh.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Fail CI on a remote URL without <code>?ref=</code>.</li>
+<li>Upgrade Kustomize in its own pull request, with a full rendered diff.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> With auto-sync, a moved input deploys itself without review.</p>
+  </section>
+
+  <section class="chapter" id="s9">
+    <h2><span class="ch-num">Procedure 3.6.9</span>Validate Generated Manifests</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Validation</span> <span class="badge optional">kubeconform</span></p>
+<h3>Purpose</h3>
+<p>Catch faults that a clean <code>kustomize build</code> does not detect.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Check</th>
+<th>Finds</th>
+<th>Needs a cluster</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kustomize build</code></td>
+<td>Missing files, bad patches</td>
+<td>No</td>
+</tr>
+<tr>
+<td><code>kubeconform -strict</code></td>
+<td>Wrong types, unknown fields</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Server-side dry run</td>
+<td>Admission, immutable fields, quotas</td>
+<td>Yes</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Before You Start</h3>
+<ul>
+<li>Know the Kubernetes version of the target cluster.</li>
+<li>Collect schemas for your CRDs, or use a CRD catalog.</li>
+</ul>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Render to a file:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kustomize build &lt;overlay-path&gt; &gt; /tmp/rendered.yaml</code></pre></div>
+<ol start="2">
+<li>Validate built-in kinds and CRDs:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubeconform -strict -summary -kubernetes-version 1.37.0 \
+  -schema-location default \
+  -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+  /tmp/rendered.yaml</code></pre></div>
+<div class="code"><div class="code-head"><span>Example output, shortened</span></div><pre><code>Service checkout-api is invalid: ... at '/spec/ports/0': additional properties 'targetport' not allowed
+Deployment checkout-api is invalid: ... at '/spec/replicas': got string, want null or integer
+Summary: 3 resources found in 1 file - Valid: 0, Invalid: 2, Errors: 1, Skipped: 0</code></pre></div>
+<ol start="3">
+<li>Ask the API server, without saving anything:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl apply --dry-run=server -f /tmp/rendered.yaml</code></pre></div>
+<p>The dry run needs <code>create</code> and <code>patch</code> rights. It fails if the namespace or CRD does not exist yet.</p>
+<div class="callout warn"><span class="c-title">Missing schemas</span>
+<p><code>could not find schema for Rollout</code> is an error by default. <code>-ignore-missing-schemas</code> turns it into <code>Skipped</code>, so read the summary.</p>
+</div>
+<h3>Verification</h3>
+<p>Exit code 0, <code>Invalid: 0, Errors: 0</code>, and the expected number of resources. Delete <code>/tmp/rendered.yaml</code> if it contains Secrets.</p>
+<h3>Rollback</h3>
+<p>Nothing to roll back: no command changes the cluster. If a new check blocks an urgent fix, use the approved bypass and record it.</p>
+<h3>Production Risk</h3>
+<p><strong>Low Risk.</strong> kubeconform does not see every rule: <code>value</code> together with <code>valueFrom</code> passes, but the API server rejects it.</p>
+  </section>
+
+  <section class="chapter" id="s10">
+    <h2><span class="ch-num">Procedure 3.6.10</span>Integrate Kustomize with Argo CD</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 20 to 40 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Argo CD</span> <span class="badge optional">GitOps</span></p>
+<h3>Purpose</h3>
+<p>Deploy a Kustomize overlay with Argo CD and get the same output as CI.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>Compare versions: <code>argocd version</code> shows the bundled Kustomize version.</li>
+<li>Build the overlay locally with the same options.</li>
+<li>For an existing workload, start without auto-sync and prune.</li>
+</ul>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Create the Application, and point <code>path</code> to the overlay:</li>
+</ol>
+<div class="code"><div class="code-head"><span>application.yaml</span></div><pre><code>apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: checkout-api-prod
+  namespace: argocd
+spec:
+  project: payments
+  source:
+    repoURL: https://git.example.com/platform/gitops.git
+    targetRevision: main
+    path: apps/checkout-api/overlays/prod
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: payments
+  syncPolicy:
+    syncOptions:
+    - PruneLast=true
+    - ServerSideApply=true</code></pre></div>
+<ol start="2">
+<li>Only if needed, set build options in <code>argocd-cm</code>. They apply to all Kustomize applications:</li>
+</ol>
+<div class="code"><div class="code-head"><span>argocd-cm fragment</span></div><pre><code>data:
+  kustomize.buildOptions: --enable-helm</code></pre></div>
+<ol start="3">
+<li>Review before the first sync:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app manifests checkout-api-prod --source git
+argocd app diff checkout-api-prod</code></pre></div>
+<ol start="4">
+<li>Sync, and enable <code>automated</code> only after a clean run:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>argocd app sync checkout-api-prod</code></pre></div>
+<div class="callout warn"><span class="c-title">Overrides hide drift from Git</span>
+<p><code>spec.source.kustomize</code> (<code>images</code>, <code>replicas</code>, <code>patches</code>, <code>namespace</code>) changes the output outside the overlay. CI does not see it. Keep these values in Git.</p>
+</div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app wait checkout-api-prod --sync --health --timeout 600</code></pre></div>
+<p>The output of <code>argocd app manifests</code> has the same objects as <code>kustomize build</code>. Argo CD adds only its tracking metadata.</p>
+<h3>Rollback</h3>
+<p>Revert the Git commit and sync. If build options broke other applications, restore <code>argocd-cm</code> and hard refresh them. See <a href="2-4-kustomize-integration.html#s7">Kustomize Build Options</a>.</p>
+<h3>Production Risk</h3>
+<p><strong>High Risk.</strong> Prune with a wrong <code>path</code> can delete live objects. Private remote bases must use the same credentials as the application repository.</p>
+  </section>
+
+  <section class="chapter" id="s11">
+    <h2><span class="ch-num">Procedure 3.6.11</span>Integrate Kustomize with CI/CD Pipelines</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 30 to 60 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">CI/CD</span> <span class="badge optional">Validation</span></p>
+<h3>Purpose</h3>
+<p>Every pull request renders, validates and shows the real change.</p>
+<div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  A["Pull request"] --> B["Render all overlays"]
+  B --> C["kubeconform and Secret check"]
+  C --> D["Diff against target branch"]
+  D --> E["Review and merge"]
+  E --> F["Argo CD sync"]
+</pre>
+<div class="diagram-caption">Pull request pipeline</div>
+</div>
+<h3>Before You Start</h3>
+<ul>
+<li>Build a tool image with pinned <code>git</code>, <code>kustomize</code>, <code>kubeconform</code> and, if used, <code>helm</code>.</li>
+<li>Give the job read-only repository access and no cluster credentials.</li>
+</ul>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Add the script:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge config">Diagnostic</span></span></div><pre><code>#!/usr/bin/env bash
+# ci/render.sh &lt;base-ref&gt;
+set -euo pipefail
+base_ref="${1:?base ref}"; out="$(mktemp -d)"; rc=0
+trap 'git worktree remove --force "$out/base" || true; rm -rf "$out"' EXIT
+git worktree add --quiet --detach "$out/base" "$base_ref"
+for k in apps/*/overlays/*/kustomization.yaml; do
+  dir="$(dirname "$k")"
+  kustomize build "$dir" &gt; "$out/new.yaml" || { echo "BUILD FAILED: $dir"; rc=1; continue; }
+  kubeconform -strict -summary -reject Secret -kubernetes-version 1.37.0 "$out/new.yaml" || { rc=1; continue; }
+  : &gt; "$out/old.yaml"
+  if [ -d "$out/base/$dir" ]; then
+    kustomize build "$out/base/$dir" &gt; "$out/old.yaml" || echo "BASE BUILD FAILED: $dir"
+  fi
+  diff -u --label "base/$dir" --label "head/$dir" "$out/old.yaml" "$out/new.yaml" || true
+done
+exit "$rc"</code></pre></div>
+<ol start="2">
+<li>Call it from the pipeline, for example GitHub Actions:</li>
+</ol>
+<div class="code"><div class="code-head"><span>.github/workflows/render.yaml</span></div><pre><code>name: render
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@&lt;commit-sha&gt;
+      with:
+        fetch-depth: 0
+    - run: ./ci/render.sh "origin/${{ github.base_ref }}"</code></pre></div>
+<ol start="3">
+<li>Make the job a required check.</li>
+</ol>
+<div class="callout warn"><span class="c-title">Secrets and forks</span>
+<p><code>-reject Secret</code> stops the job before a rendered Secret is printed. Never enable exec plugins or credentials for pull requests from forks.</p>
+</div>
+<h3>Verification</h3>
+<p>Test pull requests must behave like this:</p>
+<ul>
+<li>Change <code>replicas</code>: the job passes and the diff shows one line.</li>
+<li>Write <code>targetport</code>: the job fails with <code>additional properties</code>.</li>
+</ul>
+<h3>Rollback</h3>
+<p>Remove the required check if the pipeline itself is broken. To undo a merged change, follow <a href="3-7-incident-techniques-command-reference.html#s3">Roll Back a Bad Kustomize Change</a>.</p>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk.</strong> The job changes nothing in the cluster, but a merge can deploy automatically. Overlays outside the path pattern are not checked.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://kubectl.docs.kubernetes.io/references/kustomize/" target="_blank" rel="noopener">Kustomize documentation</a></li>
+<li><a href="https://kubectl.docs.kubernetes.io/references/kustomize/kustomization/components/" target="_blank" rel="noopener">Kustomize: components</a></li>
+<li><a href="https://kubectl.docs.kubernetes.io/references/kustomize/kustomization/replacements/" target="_blank" rel="noopener">Kustomize: replacements</a></li>
+<li><a href="https://kubectl.docs.kubernetes.io/references/kustomize/kustomization/helmcharts/" target="_blank" rel="noopener">Kustomize: helmCharts</a></li>
+<li><a href="https://github.com/kubernetes-sigs/kustomize/releases/tag/kustomize%2Fv5.8.1" target="_blank" rel="noopener">Kustomize v5.8.1 release notes</a></li>
+<li><a href="https://github.com/kubernetes-sigs/kustomize/tree/master/examples/transformerconfigs" target="_blank" rel="noopener">Transformer configurations</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/kustomize/" target="_blank" rel="noopener">Argo CD: Kustomize</a></li>
+<li><a href="https://github.com/yannh/kubeconform" target="_blank" rel="noopener">kubeconform</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

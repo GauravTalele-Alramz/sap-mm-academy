@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{PAGE TITLE}} · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="{{N-N-file-name.html}}">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">{{Section}} · {{N.N}}</div>
+    <h1>{{PAGE TITLE}}</h1>
+    <p>{{One-sentence description.}}</p>
+    <div class="hero-chips"><span>Kubernetes</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>This page covers faults that live on a single machine: the kubelet, containerd, kernel resources and the operating system. If several nodes fail together, suspect something they share (load balancer, CNI, DNS, storage, certificates) and start with <a href="1-9-incident-techniques-command-reference.html#s2">Isolation Techniques</a>.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Node shows <code>NotReady</code> or <code>Unknown</code></td>
+<td><code>kubectl describe node &lt;node-name&gt;</code></td>
+<td><a href="1-2-node-troubleshooting.html#s1">Node NotReady</a></td>
+</tr>
+<tr>
+<td><code>kubectl drain</code> never finishes</td>
+<td><code>kubectl get pdb -A</code></td>
+<td><a href="1-2-node-troubleshooting.html#s7">Node Drain Blocked</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <!-- Scenario: nine headings. Procedures and references: see AUTHORING_GUIDE.md -->
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Scenario N.N.1</span>Node NotReady</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>kubectl get nodes</code> shows <code>NotReady</code>, or <code>NotReady,SchedulingDisabled</code> during maintenance.</li>
+<li>After about 40 seconds without a heartbeat the control plane sets the <code>Ready</code> condition to <code>Unknown</code>. Pods with the default tolerations are marked for eviction about 5 minutes later.</li>
+<li>Pods on the node stay <code>Running</code> in the API but their endpoints are removed, so Services lose capacity.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th><code>Ready</code> status</th>
+<th>Typical evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Kubelet stopped or crash looping</td>
+<td><code>Unknown</code></td>
+<td><code>systemctl status</code> shows failed or activating</td>
+</tr>
+<tr>
+<td>Node lost network to the API server</td>
+<td><code>Unknown</code></td>
+<td>Kubelet running, log shows timeouts to port 6443</td>
+</tr>
+<tr>
+<td>containerd down or hung</td>
+<td><code>False</code></td>
+<td>Condition message names the container runtime</td>
+</tr>
+<tr>
+<td>CNI not initialised</td>
+<td><code>False</code></td>
+<td><code>cni plugin not initialized</code> in the condition message</td>
+</tr>
+<tr>
+<td>Kernel hang, full disk or exhausted memory</td>
+<td><code>Unknown</code></td>
+<td>SSH slow or impossible, kernel messages</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get node &lt;node-name&gt; -o jsonpath='{range .status.conditions[*]}{.type}{"\t"}{.status}{"\t"}{.lastHeartbeatTime}{"\t"}{.reason}{"\t"}{.message}{"\n"}{end}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>nodes</code> (cluster-scoped)</li><li><strong>What it does:</strong> Prints every node condition with its status, last heartbeat, reason and message.</li><li><strong>Why run it:</strong> The difference between <code>False</code> and <code>Unknown</code> halves the search space.</li><li><strong>When to use it:</strong> First command for any unhealthy node.</li><li><strong>Expected output:</strong> <code>Ready</code> is <code>True</code> with reason <code>KubeletReady</code> on a healthy node. All pressure conditions are <code>False</code>.</li><li><strong>How to interpret:</strong> <code>Unknown</code> with reason <code>NodeStatusUnknown</code> means the kubelet stopped reporting: check the host and its network. <code>False</code> means the kubelet is alive and tells you what is wrong in the message.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>systemctl status kubelet --no-pager
+journalctl -u kubelet --since "15 min ago" --no-pager | grep -E "^[A-Z][a-z]{2} .* [EF][0-9]{4}" | tail -40</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root or <code>systemd-journal</code> group</li><li><strong>What it does:</strong> Shows the service state, then only the error (<code>E</code>) and fatal (<code>F</code>) klog lines.</li><li><strong>Why run it:</strong> The kubelet logs the reason it cannot register, reach the API server or talk to the runtime.</li><li><strong>When to use it:</strong> The condition is <code>Unknown</code>, or the condition message is not specific enough.</li><li><strong>Expected output:</strong> <code>active (running)</code> and few or no recent error lines.</li><li><strong>How to interpret:</strong> Exits right after start point to configuration (<a href="1-2-node-troubleshooting.html#s5">Kubelet Failing to Start</a>). <code>x509</code> errors point to certificates (<a href="1-1-cluster-health-control-plane.html#s9">Expired Certificates</a>). Timeouts to the API server point to the network.</li></ul>
+<div class="callout s4"><span class="c-title">RKE2 and managed clusters</span>
+<p>RKE2 runs the kubelet as a child of its own service. Use <code>systemctl status rke2-agent</code> (or <code>rke2-server</code>) and read <code>/var/lib/rancher/rke2/agent/logs/kubelet.log</code>. On EKS, AKS and GKE you may have no SSH: use the provider's session tool or <code>kubectl debug node/&lt;node-name&gt;</code>, which only works while the kubelet still responds.</p>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li><strong>Count the affected nodes.</strong> One node is a host problem. Many nodes at once is a shared dependency. Do not restart anything yet.</li>
+<li><strong>Read the conditions</strong> with the first command and separate <code>Unknown</code> from <code>False</code>.</li>
+<li><strong>Check capacity elsewhere.</strong> Confirm the remaining nodes can carry the evicted pods before touching this one.</li>
+<li><strong>Log in to the host</strong> and check the kubelet, then containerd (<a href="1-2-node-troubleshooting.html#s6">Container Runtime Failures</a>), then disk, memory and time.</li>
+<li><strong>Test the API path from the node:</strong> <code>curl -k https://&lt;api-server&gt;:6443/livez</code>. Any HTTP answer, even 401 or 403, proves that network and TLS work.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The root cause is the first failure in the chain, not the last. Compare the <code>Ready</code> transition time with the first error in the kubelet log, the containerd log and <code>journalctl -k</code>. If a kernel out-of-memory event comes before the kubelet failure, the kubelet is a victim and memory is the cause.</p>
+<h3>6. Resolution</h3>
+<p>Restart only the component you proved to be broken. Restarting the kubelet does not stop running containers, but probes and status updates pause.</p>
+<div class="code"><div class="code-head"><span>Kubernetes worker node <span class="badge md">Modifying</span></span></div><pre><code>sudo systemctl restart kubelet       # kubeadm and most managed nodes
+sudo systemctl restart rke2-agent    # RKE2 worker</code></pre></div>
+<p>If the host is unstable, move workloads away first, then repair or replace it:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl cordon &lt;node-name&gt;
+kubectl drain &lt;node-name&gt; --ignore-daemonsets --delete-emptydir-data --timeout=10m</code></pre></div>
+<div class="callout danger"><span class="c-title">Data in emptyDir is lost</span>
+<p><code>--delete-emptydir-data</code> permanently deletes emptyDir volumes of the evicted pods. Check which pods use them first. There is no rollback for that data. <code>kubectl uncordon &lt;node-name&gt;</code> reverses the cordon only.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl wait --for=condition=Ready node/&lt;node-name&gt; --timeout=5m
+kubectl get pods -A --field-selector spec.nodeName=&lt;node-name&gt;</code></pre></div>
+<p>The node stays <code>Ready</code> for at least 15 minutes, DaemonSet pods are <code>Running</code>, and no new <code>NodeNotReady</code> events appear.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert when a node is not Ready for 5 minutes, and separately when more than 10 percent of nodes are not Ready.</li>
+<li>Reserve resources for the system with <code>systemReserved</code> and <code>kubeReserved</code> so that pods cannot starve the kubelet.</li>
+<li>Spread replicas with topology spread constraints so that one node loss is not an outage.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Diagnosis is read-only. Restarting the kubelet is Medium Risk. Draining is High Risk when spare capacity is low, because evicted pods may stay Pending.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://kubernetes.io/docs/concepts/architecture/nodes/" target="_blank" rel="noopener">Nodes</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

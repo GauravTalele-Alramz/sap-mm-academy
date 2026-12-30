@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Production Safety Checklist · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="7-production-safety-checklist.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Incident Toolkit · 7</div>
+    <h1>Production Safety Checklist</h1>
+    <p>Pre-change, during-change and post-change controls, destructive command rules and backup requirements.</p>
+    <div class="hero-chips"><span>Kubernetes</span><span>Argo CD</span><span>Kustomize</span><span>Production</span><span>Safety</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>Short checks before, during and after any production change.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Moment</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Before</td>
+<td><a href="7-production-safety-checklist.html#s1">Before You Touch Production</a></td>
+</tr>
+<tr>
+<td>About to delete or force</td>
+<td><a href="7-production-safety-checklist.html#s2">Destructive Commands</a></td>
+</tr>
+<tr>
+<td>Emergency access</td>
+<td><a href="7-production-safety-checklist.html#s5">Break-Glass Rules</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Reference 7.1</span>Before You Touch Production</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Check</th>
+<th>How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Right cluster</td>
+<td><code>kubectl config current-context</code></td>
+</tr>
+<tr>
+<td>Right identity</td>
+<td><code>kubectl auth whoami</code></td>
+</tr>
+<tr>
+<td>Change is approved</td>
+<td>Ticket and owner known</td>
+</tr>
+<tr>
+<td>Preview is reviewed</td>
+<td><code>kubectl diff -f &lt;file&gt;</code> or <code>argocd app diff &lt;application-name&gt;</code></td>
+</tr>
+<tr>
+<td>Capacity exists</td>
+<td><code>kubectl top nodes</code>, PDBs allow disruption</td>
+</tr>
+<tr>
+<td>Backup is recent and tested</td>
+<td>etcd snapshot, volume snapshot, Git tag</td>
+</tr>
+<tr>
+<td>Way back is written down</td>
+<td>Exact reverse command</td>
+</tr>
+<tr>
+<td>Argo CD will not revert it</td>
+<td><a href="2-9-incident-techniques-command-reference.html#s2">Freeze</a> if needed</td>
+</tr>
+</tbody>
+</table></div>
+<div class="code"><div class="code-head"><span>Pre-change evidence <span class="badge enduser">Read-only</span></span></div><pre><code>D=change-$(date -u +%Y%m%dT%H%MZ); mkdir "$D"
+kubectl get nodes -o wide &gt; "$D/nodes.txt"
+kubectl get pods -A -o wide &gt; "$D/pods.txt"
+kubectl get events -A -o json &gt; "$D/events.json"
+kubectl -n payments get deploy,svc,ingress,cm -o yaml &gt; "$D/payments.yaml"</code></pre></div>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Reference 7.2</span>Destructive Command Register</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Consequence</th>
+<th>Before you run it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kubectl delete ns &lt;namespace&gt;</code></td>
+<td>Deletes everything in it, including PVCs</td>
+<td>Backup, list all resources</td>
+</tr>
+<tr>
+<td><code>kubectl delete pvc &lt;pvc-name&gt;</code></td>
+<td>Deletes data when the policy is <code>Delete</code></td>
+<td>Set the PV to <code>Retain</code></td>
+</tr>
+<tr>
+<td><code>kubectl delete crd &lt;name&gt;</code></td>
+<td>Deletes every custom resource of that type</td>
+<td>Export all instances</td>
+</tr>
+<tr>
+<td><code>kubectl drain &lt;node-name&gt; --force</code></td>
+<td>Bare pods are lost for good</td>
+<td>List pods without an owner</td>
+</tr>
+<tr>
+<td><code>kubectl delete pod &lt;pod-name&gt; --force --grace-period=0</code></td>
+<td>The container may still run</td>
+<td>Confirm the node is off</td>
+</tr>
+<tr>
+<td><code>kubectl replace --force -f &lt;file&gt;</code></td>
+<td>Deletes and recreates</td>
+<td>Use apply instead</td>
+</tr>
+<tr>
+<td><code>etcdutl snapshot restore &lt;file&gt;</code></td>
+<td>The cluster goes back in time</td>
+<td>Stop all API servers</td>
+</tr>
+<tr>
+<td><code>etcdctl member remove &lt;member-id&gt;</code></td>
+<td>Can break quorum</td>
+<td>Check member health</td>
+</tr>
+<tr>
+<td><code>kubeadm reset</code></td>
+<td>Wipes the node role</td>
+<td>Drain, check etcd membership</td>
+</tr>
+<tr>
+<td><code>argocd app delete &lt;application-name&gt;</code></td>
+<td>Deletes all its resources</td>
+<td><code>--cascade=false</code> to keep them</td>
+</tr>
+<tr>
+<td><code>argocd app sync &lt;application-name&gt; --prune</code></td>
+<td>Deletes what is not in Git</td>
+<td>Read the diff</td>
+</tr>
+<tr>
+<td><code>argocd app sync &lt;application-name&gt; --force</code></td>
+<td>Delete and recreate, downtime</td>
+<td>Try a normal sync</td>
+</tr>
+<tr>
+<td><code>kubectl delete -k &lt;path&gt;</code></td>
+<td>Deletes all rendered resources</td>
+<td>Render and review first</td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Reference 7.3</span>During the Change</h2>
+<ul>
+<li>One operator types. One person checks.</li>
+<li>One change at a time. Wait for the result.</li>
+<li>Start with one pod, one node or one cluster.</li>
+<li>Watch while you work:</li>
+</ul>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl -n payments get pods -w
+kubectl events -A --types=Warning --watch</code></pre></div>
+<p><strong>Stop and roll back when:</strong></p>
+<ul>
+<li>The error rate rises above the agreed limit.</li>
+<li>A second node or workload fails.</li>
+<li>You cannot explain what you see.</li>
+</ul>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Reference 7.4</span>After the Change</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Check</th>
+<th>Command</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Rollout is complete</td>
+<td><code>kubectl -n &lt;namespace&gt; rollout status deploy/&lt;deployment-name&gt;</code></td>
+</tr>
+<tr>
+<td>No new warnings</td>
+<td><code>kubectl events -A --types=Warning</code></td>
+</tr>
+<tr>
+<td>No Pending pods</td>
+<td><code>kubectl get pods -A --field-selector=status.phase=Pending</code></td>
+</tr>
+<tr>
+<td>Git matches the cluster</td>
+<td><code>argocd app diff &lt;application-name&gt;</code></td>
+</tr>
+<tr>
+<td>Freeze is removed</td>
+<td><code>argocd proj windows list &lt;project&gt;</code></td>
+</tr>
+<tr>
+<td>Nodes are back in service</td>
+<td><code>kubectl get nodes</code> shows no <code>SchedulingDisabled</code></td>
+</tr>
+<tr>
+<td>Debug pods are gone</td>
+<td><code>kubectl get pods -A -o name | grep node-debugger</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Then watch for 30 minutes, update the ticket and remove temporary access.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Reference 7.5</span>Break-Glass Access Rules</h2>
+<ul>
+<li>Use a separate break-glass account, never a daily one.</li>
+<li>Store the kubeconfig offline and encrypted, with two-person access.</li>
+<li>Every use raises an alert and creates a ticket.</li>
+<li>Limit the session to 1 hour and rotate the credential after use.</li>
+<li>Test it every quarter.</li>
+</ul>
+<div class="callout s4"><span class="c-title">Where it comes from</span>
+<p>kubeadm: <code>/etc/kubernetes/super-admin.conf</code> bypasses RBAC, created since 1.29. RKE2: <code>/etc/rancher/rke2/rke2.yaml</code>. Managed clusters: the provider's IAM role.</p>
+</div>
+<div class="callout danger"><span class="c-title">Never share it</span>
+<p>A leaked <code>system:masters</code> certificate cannot be revoked. The cluster CA must be rotated.</p>
+</div>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Reference 7.6</span>Readiness Review for Clusters, Argo CD and Kustomize</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Ready when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Control plane</td>
+<td>3 or 5 etcd members, spread over zones</td>
+</tr>
+<tr>
+<td>Backup</td>
+<td>Automatic etcd snapshots stored off the cluster, restore tested this quarter</td>
+</tr>
+<tr>
+<td>Certificates</td>
+<td>Expiry alert at 30 days</td>
+</tr>
+<tr>
+<td>Workloads</td>
+<td>Requests set, probes correct, 2 or more replicas, PDB present</td>
+</tr>
+<tr>
+<td>Network</td>
+<td>Default-deny policies with DNS allowed</td>
+</tr>
+<tr>
+<td>Upgrades</td>
+<td>At most one minor version behind the plan, removed APIs checked</td>
+</tr>
+<tr>
+<td>Argo CD</td>
+<td>HA install, SSO, admin disabled, export scheduled</td>
+</tr>
+<tr>
+<td>Argo CD safety</td>
+<td>Prune reviewed, PVCs protected, project restrictions in place</td>
+</tr>
+<tr>
+<td>Kustomize</td>
+<td>Version pinned, remote bases pinned to a commit, CI validates every overlay</td>
+</tr>
+<tr>
+<td>Monitoring</td>
+<td>Alerts for nodes, API latency, etcd fsync, Argo CD sync failures</td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://kubernetes.io/docs/setup/production-environment/" target="_blank" rel="noopener">Production environment</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/workloads/pods/disruptions/" target="_blank" rel="noopener">Disruptions and PDBs</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/administer-cluster/configure-upgrade-etcd/" target="_blank" rel="noopener">Backing up etcd</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/security/" target="_blank" rel="noopener">Argo CD security</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

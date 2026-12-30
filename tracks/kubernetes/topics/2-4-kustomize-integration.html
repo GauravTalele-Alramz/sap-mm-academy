@@ -1,0 +1,665 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kustomize Integration with Argo CD · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="2-4-kustomize-integration.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 2 · Argo CD · 2.4</div>
+    <h1>Kustomize Integration with Argo CD</h1>
+    <p>Build failures, overlays, paths, remote bases, versions and build options inside the repo server.</p>
+    <div class="hero-chips"><span>Argo CD</span><span>Kustomize</span><span>Troubleshooting</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>The repo-server runs <code>kustomize build</code> with its own binary, flags and credentials. Reproduce with the same commit, version and options before changing anything.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kustomize build ... failed</code></td>
+<td><code>argocd app manifests &lt;application-name&gt; --source git</code></td>
+<td><a href="2-4-kustomize-integration.html#s1">Build failures</a></td>
+</tr>
+<tr>
+<td>Patch or base not found</td>
+<td><code>kustomize build &lt;overlay-path&gt;</code></td>
+<td><a href="2-4-kustomize-integration.html#s2">Overlay resolution</a></td>
+</tr>
+<tr>
+<td>Object absent, no error</td>
+<td>Compare rendered object lists</td>
+<td><a href="2-4-kustomize-integration.html#s3">Missing resources</a></td>
+</tr>
+<tr>
+<td><code>app path does not exist</code></td>
+<td><code>git ls-tree</code> at the synced commit</td>
+<td><a href="2-4-kustomize-integration.html#s4">Application path</a></td>
+</tr>
+<tr>
+<td>Error names <code>git fetch</code></td>
+<td>Render remote base in the pod</td>
+<td><a href="2-4-kustomize-integration.html#s5">Remote bases</a></td>
+</tr>
+<tr>
+<td>Works locally only</td>
+<td>Compare Kustomize versions</td>
+<td><a href="2-4-kustomize-integration.html#s6">Version incompatibility</a></td>
+</tr>
+<tr>
+<td>Flag needed, for example <code>--enable-helm</code></td>
+<td>Read <code>argocd-cm</code></td>
+<td><a href="2-4-kustomize-integration.html#s7">Build options</a></td>
+</tr>
+<tr>
+<td><code>Manifest generation error (cached)</code></td>
+<td><code>argocd app get &lt;application-name&gt; --hard-refresh</code></td>
+<td><a href="2-4-kustomize-integration.html#s8">Generation failures</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Scenario 2.4.1</span>Kustomize Build Failures in Argo CD</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Kustomize</span> <span class="badge optional">GitOps</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Sync status is <code>Unknown</code> with a <code>ComparisonError</code> that names <code>kustomize build</code>.</li>
+<li>Workloads keep running, but nothing new deploys.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Error text</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>no such file or directory</code></td>
+<td><a href="2-4-kustomize-integration.html#s2">Missing file or base</a></td>
+</tr>
+<tr>
+<td><code>may not add resource with an already registered id</code></td>
+<td>Same object loaded twice</td>
+</tr>
+<tr>
+<td><code>security; file ... is not in or below</code></td>
+<td>File outside the overlay root</td>
+</tr>
+<tr>
+<td><code>json: unknown field</code></td>
+<td>Typing error or wrong version</td>
+</tr>
+<tr>
+<td><code>must specify --enable-helm</code></td>
+<td><a href="2-4-kustomize-integration.html#s7">Build option missing</a></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd app get &lt;application-name&gt; --refresh -o json | jq -r '.status.conditions[]? | "\(.type): \(.message)"'
+argocd app get &lt;application-name&gt; -o json | jq '.spec.source'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD RBAC <code>applications, get</code></li><li><strong>What it does:</strong> Prints the full error and build source.</li><li><strong>Why run it:</strong> The UI may truncate the message.</li><li><strong>When to use it:</strong> First check for any render failure.</li><li><strong>Expected output:</strong> No <code>ComparisonError</code> line.</li><li><strong>How to interpret:</strong> The innermost quoted error is the cause. Fields under <code>kustomize</code> are edits that a plain local build misses.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd exec deploy/argocd-repo-server -c argocd-repo-server -- kustomize version
+kustomize version
+git worktree add ../repro &lt;commit-sha&gt;
+kustomize build ../repro/apps/checkout-api/overlays/prod &gt; rendered.yaml</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> <code>get</code> on <code>deployments</code>, <code>create</code> on <code>pods/exec</code> in <code>argocd</code>; Git read access</li><li><strong>What it does:</strong> Reproduces the build at the failing commit.</li><li><strong>Why run it:</strong> Excludes uncommitted files.</li><li><strong>When to use it:</strong> The error message is known.</li><li><strong>Expected output:</strong> Matching versions and the same error.</li><li><strong>How to interpret:</strong> Same error: fix Git. Local success: check inline fields, options, credentials or version.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Copy the innermost error.</li>
+<li>Match commit, version and <code>kustomize.buildOptions</code>.</li>
+<li>Apply inline fields with <code>kustomize edit</code> in the worktree.</li>
+<li>If it still passes, build inside the pod:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge config">Diagnostic</span></span></div><pre><code>POD=$(kubectl -n argocd get pod -l app.kubernetes.io/name=argocd-repo-server -o jsonpath='{.items[0].metadata.name}')
+kubectl -n argocd exec $POD -c argocd-repo-server -- mkdir /tmp/repro
+kubectl -n argocd cp ../repro/apps $POD:/tmp/repro/apps -c argocd-repo-server
+kubectl -n argocd exec $POD -c argocd-repo-server -- kustomize build /tmp/repro/apps/checkout-api/overlays/prod
+kubectl -n argocd exec $POD -c argocd-repo-server -- rm -rf /tmp/repro</code></pre></div>
+<h3>5. Root Cause Identification</h3>
+<p>Local failure means repository content. Pod-only failure means version, options, network or credentials.</p>
+<h3>6. Resolution</h3>
+<p>Fix in Git, or revert the breaking commit:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>git revert &lt;commit-sha&gt;
+git push origin &lt;branch-name&gt;</code></pre></div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app get &lt;application-name&gt; --hard-refresh
+argocd app diff &lt;application-name&gt;</code></pre></div>
+<p>Clean up with <code>git worktree remove ../repro</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Build every overlay in CI with the repo-server version.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Low Risk.</strong> Review the diff first, because automated sync applies the fix immediately.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Scenario 2.4.2</span>Overlay Resolution Failures</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 15 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Kustomize</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>accumulating resources</code> with <code>no such file or directory</code>.</li>
+<li><code>no resource matches strategic merge patch</code>.</li>
+<li>The build passes, but an override has no effect.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Relative path is wrong after a directory move.</li>
+<li>Name differs only by case: works on macOS, fails on Linux.</li>
+<li>Patch name does not match the base object.</li>
+<li>File exists locally but is not committed.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build apps/checkout-api/overlays/prod
+git ls-files apps/checkout-api</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> repository checkout</li><li><strong>What it does:</strong> Renders the overlay and lists committed files.</li><li><strong>Why run it:</strong> Uncommitted or wrongly cased files become visible.</li><li><strong>When to use it:</strong> The error names a path.</li><li><strong>Expected output:</strong> Rendered YAML; every referenced file is listed.</li><li><strong>How to interpret:</strong> The last path in the error is the missing file. Listed with other case means a Linux-only failure.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>diff &lt;(kustomize build apps/checkout-api/base) &lt;(kustomize build apps/checkout-api/overlays/prod)</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> repository checkout</li><li><strong>What it does:</strong> Shows what the overlay really changes.</li><li><strong>Why run it:</strong> Some unmatched overrides are skipped silently.</li><li><strong>When to use it:</strong> The build passes but values are wrong.</li><li><strong>Expected output:</strong> Every intended override appears.</li><li><strong>How to interpret:</strong> A missing change means a patch target or image name matches nothing.</li></ul>
+<div class="code"><div class="code-head"><span>Real error, Kustomize 5.8 (shortened)</span></div><pre><code>Error: no resource matches strategic merge patch "Deployment.v1.apps/checkout.[noNs]": no matches for Id Deployment.v1.apps/checkout.[noNs]</code></pre></div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Resolve each path relative to its own <code>kustomization.yaml</code>.</li>
+<li>Build the base alone, then the overlay.</li>
+<li>Compare patch names with the base before <code>namePrefix</code>.</li>
+<li>Compare <code>images[].name</code> with the full base image name.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>If the base fails, the overlay is innocent. If only the overlay fails, check its paths and patch targets.</p>
+<div class="callout warn"><span class="c-title">Silent no-op</span>
+<p>A patch with an explicit <code>target</code> that matches nothing does not fail. The same applies to unmatched <code>images</code> entries.</p>
+</div>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>overlays/prod/kustomization.yaml</span></div><pre><code>apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+patches:
+  - target:
+      kind: Deployment
+      name: checkout-api
+    patch: |-
+      - op: add
+        path: /spec/replicas
+        value: 3</code></pre></div>
+<p>Commit through a pull request. Rollback: <code>git revert &lt;commit-sha&gt;</code>.</p>
+<h3>7. Verification</h3>
+<p>Rerun the <code>diff</code> command, then <code>argocd app diff &lt;application-name&gt;</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Run builds on Linux in CI.</li>
+<li>Post the rendered diff on each pull request.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Low Risk.</strong> Fixing a silent patch changes live values, so review the diff.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Scenario 2.4.3</span>Missing Resources After Sync</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Kustomize</span> <span class="badge optional">GitOps</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>The app is <code>Synced</code>, but an expected object does not exist.</li>
+<li>An object disappeared after a harmless-looking commit.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>File not listed in <code>resources</code></td>
+<td>Absent from local render</td>
+</tr>
+<tr>
+<td>Missing component is skipped</td>
+<td><code>ignoreMissingComponents: true</code> is set</td>
+</tr>
+<tr>
+<td><code>config.kubernetes.io/local-config: &quot;true&quot;</code></td>
+<td>Kustomize drops the object</td>
+</tr>
+<tr>
+<td><code>resource.exclusions</code> in <code>argocd-cm</code></td>
+<td>Rendered, but Argo CD ignores the kind</td>
+</tr>
+<tr>
+<td>Old remote base in cache</td>
+<td>Appears after a hard refresh</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd app manifests &lt;application-name&gt; --source git | grep -A6 "^kind: &lt;kind&gt;"
+argocd app resources &lt;application-name&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD RBAC <code>applications, get</code></li><li><strong>What it does:</strong> Compares rendered manifests with managed resources.</li><li><strong>Why run it:</strong> Finds the stage where the object disappears.</li><li><strong>When to use it:</strong> An object is missing without an error.</li><li><strong>Expected output:</strong> The object appears in both.</li><li><strong>How to interpret:</strong> Missing from the render: fix Kustomize. Rendered but not managed: check exclusions, project rules and sync result.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>git grep -n "&lt;resource-file&gt;" -- "*kustomization.y*ml"
+git log --oneline -5 -- apps/checkout-api</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> repository checkout</li><li><strong>What it does:</strong> Finds references to the file and recent changes.</li><li><strong>Why run it:</strong> Kustomize ignores files that no kustomization lists.</li><li><strong>When to use it:</strong> The object is missing from the render.</li><li><strong>Expected output:</strong> At least one kustomization references the file.</li><li><strong>How to interpret:</strong> No match confirms an unlisted file. The log shows which commit removed it.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Pause automated sync if pruning is in progress (<a href="2-9-incident-techniques-command-reference.html#s2">Freeze</a>).</li>
+<li>Check render, then managed resources, then cluster.</li>
+<li>Verify source path and revision.</li>
+<li>Read <code>resource.exclusions</code> in <code>argocd-cm</code>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The cause sits between the last stage that contains the object and the first that does not.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>cd apps/checkout-api/overlays/prod
+kustomize edit add resource &lt;resource-file&gt;
+git diff</code></pre></div>
+<p>Commit, review the diff, then sync.</p>
+<div class="callout danger"><span class="c-title">A pruned object may have lost data</span>
+<p>Git restores the manifest, not the content. Restore PVC data from backup, and check the PV reclaim policy before recreating a claim.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app diff &lt;application-name&gt;
+argocd app resources &lt;application-name&gt;</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Fail CI when a YAML file is not referenced.</li>
+<li>Add <code>argocd.argoproj.io/sync-options: Prune=false</code> to PVCs and Namespaces.</li>
+<li>Compare object counts between commits.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk</strong> with automated prune: dropping a line from <code>resources</code> deletes the live object.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Scenario 2.4.4</span>Application Path Configuration Errors</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 15 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Kustomize</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>&lt;path&gt;: app path does not exist</code>.</li>
+<li>The app renders as <code>Directory</code> instead of <code>Kustomize</code>, or renders nothing.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Message or effect</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>app path does not exist</code></td>
+<td>Wrong path, case, or revision</td>
+</tr>
+<tr>
+<td><code>app path is absolute</code></td>
+<td>Path starts with <code>/</code></td>
+</tr>
+<tr>
+<td><code>app path is not a directory</code></td>
+<td>Path points to <code>kustomization.yaml</code></td>
+</tr>
+<tr>
+<td>Type is <code>Directory</code></td>
+<td>No <code>kustomization.yaml</code>, <code>kustomization.yml</code> or <code>Kustomization</code> there</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd app get &lt;application-name&gt; -o json | jq '{path: .spec.source.path, rev: .spec.source.targetRevision, type: .status.sourceType}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD RBAC <code>applications, get</code></li><li><strong>What it does:</strong> Shows path, revision and detected tool.</li><li><strong>Why run it:</strong> All three must agree.</li><li><strong>When to use it:</strong> Path errors or unexpected objects.</li><li><strong>Expected output:</strong> <code>type</code> is <code>Kustomize</code>.</li><li><strong>How to interpret:</strong> <code>Directory</code> means no kustomization file at that path. Multi-source apps use <code>.spec.sources</code> and <code>.status.sourceTypes</code>.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>git fetch origin
+git ls-tree --name-only &lt;commit-sha&gt; apps/checkout-api/overlays/prod/</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> repository checkout</li><li><strong>What it does:</strong> Lists the path at the exact commit.</li><li><strong>Why run it:</strong> The path may exist only on another branch.</li><li><strong>When to use it:</strong> The path looks correct.</li><li><strong>Expected output:</strong> <code>kustomization.yaml</code> is listed.</li><li><strong>How to interpret:</strong> No output means the path is absent at that revision. Compare upper and lower case.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read path and revision from the live Application.</li>
+<li>List that path at that commit.</li>
+<li>Look for a recent rename: <code>git log --follow</code>.</li>
+<li>Check ApplicationSet templates if the app is generated.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Path missing at the commit: path or revision is wrong. Path present but type <code>Directory</code>: the kustomization file is missing or misnamed.</p>
+<h3>6. Resolution</h3>
+<p>Preview the correct path before changing it:</p>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>argocd app diff &lt;application-name&gt; --local ./apps/checkout-api/overlays/prod --local-repo-root .
+argocd app set &lt;application-name&gt; --path apps/checkout-api/overlays/prod</code></pre></div>
+<div class="callout danger"><span class="c-title">A new path can prune the old objects</span>
+<p>With automated prune, objects absent from the new path are deleted. Disable automated sync, or confirm the diff, first. Rollback: set the old path.</p>
+</div>
+<p>If Git or an ApplicationSet manages the Application, change it there.</p>
+<h3>7. Verification</h3>
+<p><code>argocd app get &lt;application-name&gt;</code> shows type <code>Kustomize</code> and no unexpected <code>OutOfSync</code> objects.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Validate every Application path in CI.</li>
+<li>Keep <code>allowEmpty</code> disabled, so an empty render cannot prune everything.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk</strong> when automated prune is enabled, otherwise Low.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 2.4.5</span>Remote Base Failures in the Repo Server</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Git</span> <span class="badge optional">Networking</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>failed to run '.../git fetch --depth=1 ...'</code>.</li>
+<li>The build works locally but not in Argo CD.</li>
+<li>Changes in the remote base do not appear.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No egress or DNS</td>
+<td><code>Could not resolve host</code></td>
+</tr>
+<tr>
+<td>Different credentials needed</td>
+<td>Authentication error; app repository works</td>
+</tr>
+<tr>
+<td>Bad <code>ref</code></td>
+<td><code>couldn't find remote ref</code></td>
+</tr>
+<tr>
+<td>Cached manifests</td>
+<td>Moving <code>ref</code>; app repository has no new commit</td>
+</tr>
+</tbody>
+</table></div>
+<p>Remote bases inherit only the application repository's credentials. Argo CD never uses another repository's Secret for them.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>git grep -nE "https?://|ssh://|git@|\?ref=" -- "*kustomization.y*ml"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> repository checkout</li><li><strong>What it does:</strong> Lists remote references in all kustomizations.</li><li><strong>Why run it:</strong> Nested bases hide remote URLs.</li><li><strong>When to use it:</strong> The error mentions <code>git fetch</code>.</li><li><strong>Expected output:</strong> Pinned references with <code>?ref=&lt;tag&gt;</code>.</li><li><strong>How to interpret:</strong> No <code>ref</code>, or a branch, means unpredictable content. Another host or organization may need other credentials.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd exec deploy/argocd-repo-server -c argocd-repo-server -- env GIT_TERMINAL_PROMPT=0 kustomize build "https://git.example.com/platform/bases.git//checkout?ref=v1.4.0"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> <code>create</code> on <code>pods/exec</code> in <code>argocd</code></li><li><strong>What it does:</strong> Builds only the remote base inside the pod.</li><li><strong>Why run it:</strong> Tests DNS, proxy and access from there.</li><li><strong>When to use it:</strong> The reference is correct but Argo CD fails.</li><li><strong>Expected output:</strong> Rendered YAML for public repositories.</li><li><strong>How to interpret:</strong> <code>terminal prompts disabled</code> is normal for private repositories here. Name resolution or timeout errors point to egress.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Find the failing URL in the error.</li>
+<li>Verify the reference with <code>git ls-remote</code>.</li>
+<li>Test network from the pod (<a href="2-3-git-repository-connectivity.html#s3">Connection failures</a>).</li>
+<li>Compare credential scope of both repositories.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The text after <code>git fetch</code> decides: name resolution, authentication or missing reference.</p>
+<h3>6. Resolution</h3>
+<ul>
+<li><strong>Preferred:</strong> move the base into the application repository.</li>
+<li><strong>Shared access:</strong> use one read-only identity for both repositories.</li>
+<li><strong>Always:</strong> pin to an immutable tag or SHA.</li>
+</ul>
+<div class="code"><div class="code-head"><span>Pinned remote base</span></div><pre><code>apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - https://git.example.com/platform/bases.git//checkout?ref=v1.4.0</code></pre></div>
+<p>Rollback: restore the previous <code>ref</code>.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app get &lt;application-name&gt; --hard-refresh
+argocd app diff &lt;application-name&gt;</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Vendor critical bases, so a remote outage cannot block deployment.</li>
+<li>Reject unpinned references in CI.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> An unpinned base can change production without a commit in your repository.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 2.4.6</span>Kustomize Version Incompatibility</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Upgrade</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>unknown field</code> or <code>unknown flag</code> in Argo CD only.</li>
+<li><code>kustomize version v5.4.3 is not registered</code>.</li>
+<li>Many apps become <code>OutOfSync</code> after an Argo CD upgrade.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>The local or CI version differs from the bundled one.</li>
+<li>The Application requests a version missing from <code>argocd-cm</code>.</li>
+<li>The registered binary path does not exist in the pod.</li>
+<li>The Argo CD upgrade changed the bundled version.</li>
+</ul>
+<div class="callout s4"><span class="c-title">Bundled versions</span>
+<p>Latest Argo CD 3.4, 3.5 and 3.6 patches bundle Kustomize 5.8.3. Avoid 5.8.0: it has a namespace propagation regression, fixed in 5.8.1.</p>
+</div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd exec deploy/argocd-repo-server -c argocd-repo-server -- kustomize version
+kubectl -n argocd get configmap argocd-cm -o json | jq '.data | with_entries(select(.key | startswith("kustomize.")))'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>create</code> on <code>pods/exec</code>, <code>get</code> on <code>configmaps</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows the bundled version and custom registrations.</li><li><strong>Why run it:</strong> Both decide which binary renders.</li><li><strong>When to use it:</strong> Local and Argo CD results differ.</li><li><strong>Expected output:</strong> The version your CI uses.</li><li><strong>How to interpret:</strong> <code>kustomize.path.&lt;version&gt;</code> keys are custom binaries. No such keys means only the bundled version exists.</li></ul>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd app list -o json | jq -r '.[] | select(.spec.source.kustomize.version != null) | [.metadata.name, .spec.source.kustomize.version] | @tsv'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD RBAC <code>applications, get</code></li><li><strong>What it does:</strong> Lists single-source apps with a pinned version.</li><li><strong>Why run it:</strong> Finds every app affected by a registration change.</li><li><strong>When to use it:</strong> Before adding, changing or removing a version.</li><li><strong>Expected output:</strong> Few or no rows.</li><li><strong>How to interpret:</strong> Each listed version needs an identical <code>kustomize.path.&lt;version&gt;</code> key.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Record the local, CI and repo-server versions.</li>
+<li>Render once with each version and <code>diff</code> the output.</li>
+<li>Verify the registered path inside the pod.</li>
+<li>Decide: fix the manifests, or pin temporarily.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Same commit and options with different output proves a version cause.</p>
+<h3>6. Resolution</h3>
+<p>Prefer updating the manifests. To pin, add the binary with an init container or custom image, then register it:</p>
+<div class="code"><div class="code-head"><span>argocd-cm (add this key)</span></div><pre><code>apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cm
+  namespace: argocd
+data:
+  kustomize.path.v5.4.3: /custom-tools/kustomize_5_4_3</code></pre></div>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>argocd app set &lt;application-name&gt; --kustomize-version v5.4.3</code></pre></div>
+<p>Rollback: <code>argocd app unset &lt;application-name&gt; --kustomize-version</code>.</p>
+<h3>7. Verification</h3>
+<p><code>argocd app diff &lt;application-name&gt; --hard-refresh</code> shows only expected changes.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Pin CI to the repo-server version.</li>
+<li>Diff all rendered overlays before each Argo CD upgrade.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Changing the repo-server Deployment restarts rendering for all applications.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Procedure 2.4.7</span>Configure Kustomize Build Options</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 15 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Security</span></p>
+<h3>Purpose</h3>
+<p>Pass flags to <code>kustomize build</code>. Options are global or per Kustomize version, not per Application.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Effect</th>
+<th>Security impact</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--enable-helm</code></td>
+<td>Renders <code>helmCharts</code></td>
+<td>Repositories can pull charts</td>
+</tr>
+<tr>
+<td><code>--load-restrictor LoadRestrictionsNone</code></td>
+<td>Loads files outside the root</td>
+<td>Weaker isolation for all apps</td>
+</tr>
+<tr>
+<td><code>--enable-alpha-plugins --enable-exec</code></td>
+<td>Runs executables</td>
+<td>Code execution in repo-server: avoid</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Before You Start</h3>
+<ul>
+<li>Test locally with identical flags.</li>
+<li>Use hyphens: Kustomize 5 rejects <code>--load_restrictor</code>.</li>
+<li>Back up the ConfigMap:</li>
+</ul>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl -n argocd get configmap argocd-cm -o yaml &gt; argocd-cm-backup.yaml</code></pre></div>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Reproduce the need:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kustomize build --enable-helm apps/checkout-api/overlays/prod</code></pre></div>
+<ol start="2">
+<li>Set the option. Commit it in Git if Argo CD manages itself:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n argocd patch configmap argocd-cm --type merge -p '{"data":{"kustomize.buildOptions":"--enable-helm"}}'</code></pre></div>
+<ol start="3">
+<li>To limit the scope, set options for one registered version only, then select it per Application:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Version-specific options</span></div><pre><code>apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cm
+  namespace: argocd
+data:
+  kustomize.path.v5.8.1: /custom-tools/kustomize_5_8_1
+  kustomize.buildOptions.v5.8.1: --enable-helm</code></pre></div>
+<ol start="4">
+<li>Hard refresh one application. If options are not applied, restart the repo-server and application controller in a quiet period.</li>
+</ol>
+<h3>Per-Application Overrides</h3>
+<p><code>spec.source.kustomize</code> supports <code>images</code>, <code>replicas</code>, <code>patches</code>, <code>components</code>, <code>namespace</code> and <code>version</code>. Prefer it over new global flags:</p>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>argocd app set &lt;application-name&gt; --kustomize-image registry.example.com/checkout-api:1.8.2</code></pre></div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app get &lt;application-name&gt; --hard-refresh
+argocd app diff &lt;application-name&gt;</code></pre></div>
+<p>Also check one unrelated Kustomize application.</p>
+<h3>Rollback</h3>
+<p>Patch the previous value, or remove a new key:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n argocd patch configmap argocd-cm --type merge -p '{"data":{"kustomize.buildOptions":null}}'</code></pre></div>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk.</strong> A wrong global flag breaks rendering for every Kustomize application.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Scenario 2.4.8</span>Common Manifest Generation Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Performance</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>Manifest generation error (cached)</code> persists after the fix.</li>
+<li>The wrong tool renders the application.</li>
+<li>Several apps fail together.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Message or effect</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Manifest generation error (cached)</code></td>
+<td>Earlier failure is replayed</td>
+</tr>
+<tr>
+<td><code>multiple application sources defined</code></td>
+<td>Spec sets two tools, for example <code>helm</code> and <code>kustomize</code></td>
+</tr>
+<tr>
+<td>Unexpected overrides</td>
+<td><code>.argocd-source.yaml</code> or <code>.argocd-source-&lt;application-name&gt;.yaml</code> in the path</td>
+</tr>
+<tr>
+<td>Label or annotation <code>already in kustomization file</code></td>
+<td>Inline value collides with Git</td>
+</tr>
+<tr>
+<td>Timeout near 90 seconds</td>
+<td><a href="2-5-controller-repo-server.html#s3">Repo-server overload</a></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd app get &lt;application-name&gt; --hard-refresh</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> Argo CD RBAC <code>applications, get</code></li><li><strong>What it does:</strong> Discards cached manifests and renders again.</li><li><strong>Why run it:</strong> Shows whether the error is current.</li><li><strong>When to use it:</strong> The message contains <code>(cached)</code>.</li><li><strong>Expected output:</strong> No <code>ComparisonError</code>.</li><li><strong>How to interpret:</strong> Error gone: stale cache. New error without <code>(cached)</code>: that is the real cause.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get applications.argoproj.io &lt;application-name&gt; -o json | jq '.spec.source | {helm, kustomize, directory, plugin}'
+git ls-files | grep -E "Chart.yaml|[Kk]ustomization|\.argocd-source"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>applications.argoproj.io</code> in <code>argocd</code>; repository checkout</li><li><strong>What it does:</strong> Shows explicit tools and tool marker files.</li><li><strong>Why run it:</strong> Conflicts change tool selection.</li><li><strong>When to use it:</strong> The wrong tool renders, or sources conflict.</li><li><strong>Expected output:</strong> One explicit tool at most.</li><li><strong>How to interpret:</strong> Two values in the spec cause the conflict error. Chart and kustomization in one directory make detection ambiguous.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Count affected apps: many means repo-server, one means content.</li>
+<li>Hard refresh one app, not all.</li>
+<li>Check explicit tools and override files.</li>
+<li>Reproduce the build (<a href="2-4-kustomize-integration.html#s1">Build failures</a>).</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>A hard refresh separates old errors from current ones. Diagnose only the message without <code>(cached)</code>.</p>
+<h3>6. Resolution</h3>
+<ul>
+<li><strong>Two tools:</strong> keep one tool block in the spec.</li>
+<li><strong>Chart plus kustomization:</strong> move them to separate directories.</li>
+<li><strong>Label collision:</strong> remove the duplicate, or set <code>forceCommonLabels: true</code>.</li>
+</ul>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n argocd get applications.argoproj.io &lt;application-name&gt; -o yaml &gt; app-backup.yaml
+kubectl -n argocd patch applications.argoproj.io &lt;application-name&gt; --type json -p '[{"op":"remove","path":"/spec/source/helm"}]'</code></pre></div>
+<p>Rollback: restore <code>spec.source</code> from the backup. If Git manages the Application, change it there.</p>
+<h3>7. Verification</h3>
+<p><code>argocd app get &lt;application-name&gt;</code> shows the correct source type and no <code>ComparisonError</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Do not script hard refreshes for all apps: each one renders again.</li>
+<li>Keep one tool per directory.</li>
+<li>Alert on repeated <code>ComparisonError</code> conditions.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Low Risk</strong> for one application. A mass hard refresh can overload the repo-server.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/kustomize/" target="_blank" rel="noopener">Kustomize in Argo CD</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/tool_detection/" target="_blank" rel="noopener">Tool detection</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/custom_tools/" target="_blank" rel="noopener">Custom tooling</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/kustomize/#private-remote-bases" target="_blank" rel="noopener">Private remote bases</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/declarative-setup/" target="_blank" rel="noopener">Declarative setup</a></li>
+<li><a href="https://github.com/kubernetes-sigs/kustomize/releases" target="_blank" rel="noopener">Kustomize releases</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

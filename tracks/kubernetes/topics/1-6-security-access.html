@@ -1,0 +1,941 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security &amp; Access Management · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="1-6-security-access.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 1 · Kubernetes Cluster · 1.6</div>
+    <h1>Security &amp; Access Management</h1>
+    <p>RBAC, ServiceAccounts, Secrets, Pod Security Admission, SecurityContext, TLS, audit logs and admission webhooks.</p>
+    <div class="hero-chips"><span>Kubernetes</span><span>Security</span><span>RBAC</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>Authentication, authorization, admission and TLS faults. Fix each with the smallest grant or change that works.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Unauthorized</code> (401)</td>
+<td><code>kubectl auth whoami</code></td>
+<td><a href="1-6-security-access.html#s1">Authentication</a></td>
+</tr>
+<tr>
+<td><code>Forbidden</code> (403)</td>
+<td><code>kubectl auth can-i --list -n &lt;namespace&gt;</code></td>
+<td><a href="1-6-security-access.html#s2">RBAC</a></td>
+</tr>
+<tr>
+<td>Binding exists, access still denied</td>
+<td><code>kubectl describe rolebinding -n &lt;namespace&gt;</code></td>
+<td><a href="1-6-security-access.html#s3">Roles and bindings</a></td>
+</tr>
+<tr>
+<td>Pod gets 401 from the API</td>
+<td><code>kubectl get pod &lt;pod-name&gt; -o yaml</code></td>
+<td><a href="1-6-security-access.html#s4">ServiceAccount tokens</a></td>
+</tr>
+<tr>
+<td>Application has an old or missing secret</td>
+<td><code>kubectl describe secret &lt;secret-name&gt;</code></td>
+<td><a href="1-6-security-access.html#s5">Secrets</a></td>
+</tr>
+<tr>
+<td>Private image is not pulled</td>
+<td><code>kubectl describe pod &lt;pod-name&gt;</code></td>
+<td><a href="1-6-security-access.html#s6">Pull secrets</a></td>
+</tr>
+<tr>
+<td><code>violates PodSecurity</code></td>
+<td><code>kubectl get ns &lt;namespace&gt; --show-labels</code></td>
+<td><a href="1-6-security-access.html#s7">Pod Security Admission</a></td>
+</tr>
+<tr>
+<td><code>permission denied</code> in the container</td>
+<td><code>kubectl logs &lt;pod-name&gt;</code></td>
+<td><a href="1-6-security-access.html#s8">SecurityContext</a></td>
+</tr>
+<tr>
+<td><code>x509</code> errors</td>
+<td><code>openssl s_client</code></td>
+<td><a href="1-6-security-access.html#s9">TLS</a></td>
+</tr>
+<tr>
+<td>Something was deleted</td>
+<td><code>jq</code> on the audit log</td>
+<td><a href="1-6-security-access.html#s10">Audit logs</a></td>
+</tr>
+<tr>
+<td><code>failed calling webhook</code></td>
+<td><code>kubectl get validatingwebhookconfigurations</code></td>
+<td><a href="1-6-security-access.html#s11">Webhooks</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Scenario 1.6.1</span>API Authentication Failures (401)</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Security</span> <span class="badge optional">Authentication</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>error: You must be logged in to the server (Unauthorized)</code>.</li>
+<li>One user, one CI job or everyone fails.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Expired client certificate or token</td>
+<td><code>notAfter</code> or <code>exp</code> is in the past</td>
+</tr>
+<tr>
+<td>Wrong OIDC issuer or audience</td>
+<td><code>iss</code> or <code>aud</code> differs from the API server setting</td>
+</tr>
+<tr>
+<td>Identity provider or its CA unreachable</td>
+<td>OIDC fails, certificates work</td>
+</tr>
+<tr>
+<td>Clock skew</td>
+<td>New tokens fail with <code>nbf</code> or <code>iat</code> in the future</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl auth whoami
+kubectl config view --minify</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> any authenticated identity</li><li><strong>What it does:</strong> Shows the identity the API server sees, and the active context.</li><li><strong>Why run it:</strong> Separates a wrong context from a rejected credential.</li><li><strong>When to use it:</strong> First check for any 401 or unexpected 403.</li><li><strong>Expected output:</strong> Your username and groups. <code>config view</code> redacts credentials.</li><li><strong>How to interpret:</strong> <code>Unauthorized</code>: credential rejected. Unexpected name: wrong context. <code>system:anonymous</code>: no credential sent.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>jq -R 'split(".")[1] | gsub("-";"+") | gsub("_";"/") | @base64d | fromjson | {iss,aud,sub,groups,iat,nbf,exp}' &lt; &lt;token-file&gt;
+date -u +%s</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> the token in a local file with mode 0600</li><li><strong>What it does:</strong> Decodes token claims locally, without the signature.</li><li><strong>Why run it:</strong> Issuer, audience and expiry explain most rejections.</li><li><strong>When to use it:</strong> The client uses OIDC or a ServiceAccount token.</li><li><strong>Expected output:</strong> <code>exp</code> is greater than the current epoch time.</li><li><strong>How to interpret:</strong> Past <code>exp</code>: renew. Wrong <code>aud</code> or <code>iss</code>: client configuration. All correct: API server or identity provider.</li></ul>
+<div class="callout danger"><span class="c-title">Tokens are credentials</span>
+<p>Never paste a token into a website, ticket or chat. Decode it locally.</p>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Scope it: one user, one method, or everyone.</li>
+<li>Check context, then expiry. Client certificates: <a href="1-1-cluster-health-control-plane.html#s10">kubeconfig failures</a>.</li>
+<li>Compare <code>iss</code> and <code>aud</code> with the API server settings.</li>
+<li>Check <code>chronyc tracking</code> on every control-plane node.</li>
+<li>Search the kube-apiserver log for <code>authenticate</code> and <code>oidc</code>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>One API server rejects: its configuration or clock. All reject: the credential or identity provider.</p>
+<h3>6. Resolution</h3>
+<ul>
+<li>Expired: log in again or <a href="1-8-maintenance-disaster-recovery.html#s6">renew the certificate</a>.</li>
+<li>Wrong audience or issuer: fix the client configuration.</li>
+<li>Provider down: use the break-glass identity, then audit its use.</li>
+</ul>
+<div class="callout s4"><span class="c-title">Distribution differences</span>
+<ul>
+<li><strong>kubeadm:</strong> <code>--oidc-*</code> flags or <code>--authentication-config</code> in the static pod manifest.</li>
+<li><strong>RKE2:</strong> <code>kube-apiserver-arg</code> in <code>/etc/rancher/rke2/config.yaml</code>.</li>
+<li><strong>EKS:</strong> access entries, or the older <code>aws-auth</code> ConfigMap. <strong>AKS, GKE:</strong> cloud login first.</li>
+</ul>
+</div>
+<h3>7. Verification</h3>
+<p><code>kubectl auth whoami</code> returns the expected user and groups from the affected client.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert on certificate expiry at 30 days.</li>
+<li>Use short-lived OIDC tokens for people. Client certificates cannot be revoked.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A wrong API server flag stops that API server.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Scenario 1.6.2</span>RBAC Forbidden Errors (403)</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 15 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Security</span> <span class="badge optional">RBAC</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>Error from server (Forbidden): ... User &quot;&lt;user&gt;&quot; cannot list resource &quot;pods&quot; in API group &quot;&quot; in the namespace &quot;payments&quot;</code>.</li>
+<li>A controller logs <code>forbidden</code> repeatedly.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>No binding for this user, group or ServiceAccount.</li>
+<li>Rule misses the verb, API group or sub-resource, such as <code>pods/log</code>.</li>
+<li>RoleBinding is in another namespace.</li>
+<li>Cluster-scoped resource granted through a RoleBinding.</li>
+<li><code>resourceNames</code> used with <code>list</code>, <code>watch</code> or <code>create</code>.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl auth can-i get pods --subresource=log -n payments --as=system:serviceaccount:payments:checkout-api
+kubectl auth can-i list pods -n payments --as=&lt;user&gt; --as-group=&lt;group&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>impersonate</code> on the user, group or ServiceAccount</li><li><strong>What it does:</strong> Tests one exact permission as another identity.</li><li><strong>Why run it:</strong> Reproduces the denial without the user's credentials.</li><li><strong>When to use it:</strong> You have the verb and resource from the error.</li><li><strong>Expected output:</strong> <code>yes</code> or <code>no</code>.</li><li><strong>How to interpret:</strong> <code>no</code>: RBAC is missing. <code>yes</code> but the user fails: their real groups differ, check <code>kubectl auth whoami</code>.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get rolebindings,clusterrolebindings -A -o json | jq -r --arg n "&lt;subject-name&gt;" '.items[] | select(any(.subjects[]?; .name==$n)) | [.kind, (.metadata.namespace // "-"), .metadata.name, .roleRef.kind, .roleRef.name] | @tsv'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>rolebindings</code> and <code>clusterrolebindings</code></li><li><strong>What it does:</strong> Lists every binding that names one subject.</li><li><strong>Why run it:</strong> Shows what is granted, and where.</li><li><strong>When to use it:</strong> <code>can-i</code> returned <code>no</code>.</li><li><strong>Expected output:</strong> One row per binding with its role.</li><li><strong>How to interpret:</strong> No row: repeat for each group. Row in another namespace: that explains the denial.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Copy user, verb, API group, resource and namespace from the error.</li>
+<li>Reproduce with <code>can-i</code>.</li>
+<li>List bindings for the subject and its groups.</li>
+<li>Read the role: <code>kubectl describe role &lt;role-name&gt; -n &lt;namespace&gt;</code>.</li>
+<li>Confirm the access is justified.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The error names the missing tuple. RBAC only adds permissions, no rule can deny.</p>
+<h3>6. Resolution</h3>
+<p>Grant only the missing tuple, in one namespace. Preview with <code>--dry-run=server -o yaml</code>.</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl create role pod-log-reader -n payments --verb=get,list --resource=pods,pods/log
+kubectl create rolebinding checkout-api-logs -n payments --role=pod-log-reader --serviceaccount=payments:checkout-api</code></pre></div>
+<p>Rollback: <code>kubectl delete rolebinding checkout-api-logs -n payments</code>, then delete the Role.</p>
+<div class="callout warn"><span class="c-title">Do not fix a 403 with cluster-admin</span>
+<p>Avoid <code>*</code> verbs too. <code>list</code> on Secrets reveals values. <code>create</code> on pods can expose every Secret in the namespace.</p>
+</div>
+<h3>7. Verification</h3>
+<p>The same <code>can-i</code> returns <code>yes</code>. A nearby permission, such as <code>delete pods</code>, still returns <code>no</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Bind groups, not individual users.</li>
+<li>Keep RBAC in Git and review it like code.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> The change is instant and reversible. Granting too much is the real danger.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Scenario 1.6.3</span>Role and Binding Misconfiguration</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Security</span> <span class="badge optional">RBAC</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>The binding exists but <code>can-i</code> returns <code>no</code>.</li>
+<li>An update to <code>roleRef</code> is rejected as immutable.</li>
+<li><code>attempting to grant RBAC permissions not currently held</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Wrong ServiceAccount namespace in <code>subjects</code></td>
+<td>Namespace differs from the pod's</td>
+</tr>
+<tr>
+<td>Role missing or misspelled</td>
+<td><code>kubectl describe</code> on the role returns NotFound</td>
+</tr>
+<tr>
+<td>Wrong <code>apiGroups</code></td>
+<td>Deployments need <code>apps</code>, not <code>&quot;&quot;</code></td>
+</tr>
+<tr>
+<td>Aggregation label missing</td>
+<td>Rules absent from the aggregated ClusterRole</td>
+</tr>
+<tr>
+<td>Author lacks the permissions granted</td>
+<td>Escalation error above</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get rolebinding &lt;binding-name&gt; -n &lt;namespace&gt; -o jsonpath='{.roleRef}{"\n"}{.subjects}{"\n"}'
+kubectl describe role &lt;role-name&gt; -n &lt;namespace&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>rolebindings</code> and <code>roles</code></li><li><strong>What it does:</strong> Prints the role reference, the subjects and the rules.</li><li><strong>Why run it:</strong> Kubernetes accepts bindings to missing roles and subjects.</li><li><strong>When to use it:</strong> A binding exists but has no effect.</li><li><strong>Expected output:</strong> Exact names, and the ServiceAccount's own namespace.</li><li><strong>How to interpret:</strong> NotFound: dangling <code>roleRef</code>. Otherwise compare subject namespace and API groups.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get clusterroles -l rbac.authorization.k8s.io/aggregate-to-view=true
+kubectl get clusterrole view -o jsonpath='{.aggregationRule}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>clusterroles</code></li><li><strong>What it does:</strong> Lists ClusterRoles that feed the <code>view</code> role.</li><li><strong>Why run it:</strong> Custom resources need an aggregated role to appear in <code>view</code>.</li><li><strong>When to use it:</strong> <code>view</code>, <code>edit</code> or <code>admin</code> users cannot see a custom resource.</li><li><strong>Expected output:</strong> Your operator's ClusterRole is in the list.</li><li><strong>How to interpret:</strong> Role missing: add the label. Role present: its rules are wrong.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Confirm <code>roleRef</code> kind and name exist.</li>
+<li>Compare each subject with the real identity.</li>
+<li>Check API groups: <code>kubectl api-resources | grep &lt;resource&gt;</code>.</li>
+<li>For aggregated roles, check labels, not <code>rules</code>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Walk subject, binding, role, rule. The first mismatch is the cause.</p>
+<h3>6. Resolution</h3>
+<p>Wrong <code>roleRef</code>: add a new binding under a new name, test it, then remove the old one.</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl get rolebinding &lt;binding-name&gt; -n &lt;namespace&gt; -o yaml &gt; binding-backup.yaml
+kubectl auth reconcile -f new-binding.yaml --dry-run=server
+kubectl auth reconcile -f new-binding.yaml</code></pre></div>
+<div class="callout danger"><span class="c-title">Deleting a binding removes access at once</span>
+<p>Test the new binding first. To restore, remove <code>resourceVersion</code> and <code>uid</code> from the backup, then <code>kubectl create -f</code> it.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl delete rolebinding &lt;binding-name&gt; -n &lt;namespace&gt;</code></pre></div>
+<ul>
+<li>Aggregated role: edit the source ClusterRoles. The controller overwrites <code>rules</code>.</li>
+<li>Escalation error: apply through an authorized pipeline. Do not grant <code>escalate</code> or <code>bind</code>.</li>
+</ul>
+<h3>7. Verification</h3>
+<p>Run <code>can-i</code> for one allowed and one denied action, as in <a href="1-6-security-access.html#s2">RBAC</a>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Lint RBAC manifests in CI.</li>
+<li>Review holders of <code>escalate</code>, <code>bind</code> and <code>impersonate</code> every quarter.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Removing a binding can stop a controller immediately.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Scenario 1.6.4</span>ServiceAccount and Token Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Security</span> <span class="badge optional">ServiceAccount</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>In-cluster client gets 401, often some time after start.</li>
+<li>Token file is missing in the container.</li>
+<li>Vault or a cloud provider rejects the token audience.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li><code>automountServiceAccountToken: false</code> on the pod or ServiceAccount.</li>
+<li>Client reads the token once and never reloads it.</li>
+<li>Projected token has the wrong <code>audience</code>.</li>
+<li>ServiceAccount was deleted and recreated, so its UID changed.</li>
+<li>Software expects a token Secret, not created automatically since 1.24.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pod &lt;pod-name&gt; -n &lt;namespace&gt; -o json | jq '{sa: .spec.serviceAccountName, automount: .spec.automountServiceAccountToken, tokens: [.spec.volumes[]? | .projected.sources[]? | .serviceAccountToken // empty]}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code></li><li><strong>What it does:</strong> Shows the account, automount setting, audience and token lifetime.</li><li><strong>Why run it:</strong> Most failures are visible in the pod spec.</li><li><strong>When to use it:</strong> First check for any in-pod 401.</li><li><strong>Expected output:</strong> The intended account and one entry with <code>expirationSeconds: 3607</code>.</li><li><strong>How to interpret:</strong> <code>default</code>: <code>serviceAccountName</code> not set. Empty <code>tokens</code>: automount is off. The pod setting overrides the ServiceAccount.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl exec &lt;pod-name&gt; -n &lt;namespace&gt; -- cat /var/run/secrets/kubernetes.io/serviceaccount/token | jq -R 'split(".")[1] | gsub("-";"+") | gsub("_";"/") | @base64d | fromjson | {aud,exp,sub}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>create</code> on <code>pods/exec</code>, and <code>cat</code> in the image</li><li><strong>What it does:</strong> Decodes audience, expiry and subject of the mounted token.</li><li><strong>Why run it:</strong> Proves whether the kubelet still refreshes the file.</li><li><strong>When to use it:</strong> The token is mounted but rejected.</li><li><strong>Expected output:</strong> Future <code>exp</code> and the expected <code>aud</code>.</li><li><strong>How to interpret:</strong> Valid file but 401: client cached an old token. Past <code>exp</code>: kubelet cannot refresh, check its log.</li></ul>
+<div class="callout warn"><span class="c-title">Keep the pipe</span>
+<p>Without <code>jq</code> the first command prints a usable credential to your terminal.</p>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Separate 401 (token) from 403 (<a href="1-6-security-access.html#s2">RBAC</a>).</li>
+<li>Check account name and automount.</li>
+<li>Decode the mounted token.</li>
+<li>Compare <code>aud</code> with what the receiver expects.</li>
+<li>Compare pod age with the first failure time.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Failure from the start: mount, audience or account. Failure after hours: the client does not reload the token.</p>
+<h3>6. Resolution</h3>
+<p>External systems get their own audience:</p>
+<div class="code"><div class="code-head"><span>Pod spec fragment</span></div><pre><code>volumes:
+  - name: vault-token
+    projected:
+      sources:
+        - serviceAccountToken:
+            audience: vault
+            expirationSeconds: 3600
+            path: token</code></pre></div>
+<ul>
+<li>Old client: upgrade to one that reloads the file.</li>
+<li>Recreated account: check spare replicas, then <code>kubectl rollout restart deployment/&lt;deployment-name&gt;</code>.</li>
+</ul>
+<h3>7. Verification</h3>
+<p>The new pod authenticates, and still does after one token lifetime.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>One ServiceAccount per workload. Disable automount where the API is not used.</li>
+<li>For external jobs use <code>kubectl create token</code> with a short <code>--duration</code>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Inspection is safe. The fix usually needs a rolling restart.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 1.6.5</span>Kubernetes Secrets Problems</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 25 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Security</span> <span class="badge optional">Secrets</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>CreateContainerConfigError</code>: Secret or key not found.</li>
+<li>Application still uses the old value after rotation.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Trailing newline or double base64</td>
+<td>Byte count is larger than expected</td>
+</tr>
+<tr>
+<td>Missing key or wrong namespace</td>
+<td>Event names the key or Secret</td>
+</tr>
+<tr>
+<td>Used as environment variable or <code>subPath</code></td>
+<td>Never refreshed in a running pod</td>
+</tr>
+<tr>
+<td><code>immutable: true</code></td>
+<td>Update is rejected</td>
+</tr>
+<tr>
+<td>Encryption key changed</td>
+<td>API server cannot decrypt</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl describe secret &lt;secret-name&gt; -n &lt;namespace&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>secrets</code> in the namespace</li><li><strong>What it does:</strong> Lists type, key names and byte counts, never values.</li><li><strong>Why run it:</strong> Finds missing keys and stray newlines safely.</li><li><strong>When to use it:</strong> Always first, instead of <code>-o yaml</code>.</li><li><strong>Expected output:</strong> Every key the pod references, with the correct length.</li><li><strong>How to interpret:</strong> One byte too many: trailing newline. About one third too long: double encoding.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n kube-system exec etcd-cp-01 -- etcdctl --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key get /registry/secrets/payments/&lt;test-secret&gt; --print-value-only | head -c 24</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>create</code> on <code>pods/exec</code> in <code>kube-system</code></li><li><strong>What it does:</strong> Reads the first 24 bytes of a stored test Secret.</li><li><strong>Why run it:</strong> The prefix proves encryption at rest.</li><li><strong>When to use it:</strong> Encryption was enabled or keys were rotated.</li><li><strong>Expected output:</strong> Starts with <code>k8s:enc:</code> and the provider name.</li><li><strong>How to interpret:</strong> Empty output: wrong name. No prefix: stored in plain text. Use a dummy Secret and keep <code>head</code>.</li></ul>
+<div class="callout danger"><span class="c-title">Never print Secret values in a shared terminal</span>
+<p><code>-o yaml</code> and <code>base64 -d</code> expose values to scrollback and recordings. Rotate any exposed value.</p>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the pod event for the missing name or key.</li>
+<li>Compare key names and byte counts.</li>
+<li>Check consumption: environment, volume or <code>subPath</code>.</li>
+<li>Find the owner: External Secrets, Sealed Secrets or Argo CD.</li>
+<li>Decryption errors: compare keys on every API server.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Pod older than the last Secret change, with environment variables: stale value.</p>
+<h3>6. Resolution</h3>
+<p>Fix the source system if one owns the Secret. Otherwise:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code># File 'password': mode 0600, no trailing newline
+kubectl create secret generic &lt;secret-name&gt; -n &lt;namespace&gt; --from-file=password --dry-run=client -o yaml | kubectl replace -f -
+kubectl rollout restart deployment/&lt;deployment-name&gt; -n &lt;namespace&gt;
+rm -f password</code></pre></div>
+<ul>
+<li><code>replace</code> drops keys you do not list.</li>
+<li>Rollback: restore the old value from your secret store, then restart.</li>
+<li>Immutable: create a new name and change the reference.</li>
+</ul>
+<div class="callout s4"><span class="c-title">Encryption at rest</span>
+<ul>
+<li><strong>kubeadm:</strong> <code>--encryption-provider-config</code> on every API server. Back up the keys, separately from etcd snapshots.</li>
+<li><strong>RKE2:</strong> on by default, check <code>rke2 secrets-encrypt status</code>. Snapshot before <code>rotate-keys</code>.</li>
+<li><strong>EKS, AKS, GKE:</strong> provider KMS options.</li>
+</ul>
+</div>
+<h3>7. Verification</h3>
+<p>Byte counts are correct and the application logs in.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Trigger rollouts with a hash suffix.</li>
+<li>Restrict <code>get</code>, <code>list</code> and <code>watch</code> on Secrets.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A wrong value breaks new pods. Lost encryption keys mean lost Secrets.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 1.6.6</span>Image Pull Secret Failures</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 15 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Security</span> <span class="badge optional">Registry</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>ImagePullBackOff</code> with <code>unauthorized</code>, <code>denied</code> or <code>authentication required</code>.</li>
+<li>Event reason <code>FailedToRetrieveImagePullSecret</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Secret is missing in the pod's namespace.</li>
+<li>Registry host in the Secret differs from the image reference.</li>
+<li>Wrong type: must be <code>kubernetes.io/dockerconfigjson</code>.</li>
+<li>Not listed in the pod or its ServiceAccount.</li>
+<li>Password expired, or <code>config.json</code> only points to a credential helper.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pod &lt;pod-name&gt; -n &lt;namespace&gt; -o jsonpath='{.spec.imagePullSecrets}{"\n"}{.spec.containers[*].image}{"\n"}'
+kubectl get sa &lt;serviceaccount-name&gt; -n &lt;namespace&gt; -o jsonpath='{.imagePullSecrets}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code> and <code>serviceaccounts</code></li><li><strong>What it does:</strong> Shows pull secrets and images of the pod and account.</li><li><strong>Why run it:</strong> The account's list is copied only at pod creation.</li><li><strong>When to use it:</strong> First check after reading the pull error.</li><li><strong>Expected output:</strong> The Secret name appears in the pod spec.</li><li><strong>How to interpret:</strong> Only in the account: recreate the pod. In neither: it was never attached.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get secret &lt;secret-name&gt; -n &lt;namespace&gt; -o json | jq '{type, registries: (.data[".dockerconfigjson"] | @base64d | fromjson | .auths | keys)}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>secrets</code> in the namespace</li><li><strong>What it does:</strong> Prints Secret type and registry hosts, not passwords.</li><li><strong>Why run it:</strong> The host must match the image reference.</li><li><strong>When to use it:</strong> The Secret is attached but the pull is denied.</li><li><strong>Expected output:</strong> The same host as in the image name.</li><li><strong>How to interpret:</strong> Wrong host or type: found. Both match: credentials expired or lack pull rights.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Rule out a wrong tag or network fault: <a href="1-3-pod-workload-troubleshooting.html#s2">ImagePullBackOff</a>.</li>
+<li>Confirm the Secret exists in the same namespace.</li>
+<li>Compare registry hosts.</li>
+<li>Check the attachment on pod and account.</li>
+<li>Test the credentials outside the cluster.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>One namespace: missing or unattached Secret. All namespaces: expired credentials or the registry.</p>
+<h3>6. Resolution</h3>
+<p>Use a file, not <code>--docker-password</code>, which stays in shell history.</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl create secret docker-registry registry-pull -n payments --from-file=.dockerconfigjson=./pull-config.json
+kubectl patch serviceaccount checkout-api -n payments -p '{"imagePullSecrets":[{"name":"registry-pull"}]}'</code></pre></div>
+<p>Pods that reference the Secret retry by themselves, others must be recreated. Rollback: remove the ServiceAccount entry.</p>
+<div class="callout s4"><span class="c-title">Credential checks on cached images</span>
+<p>Since 1.35 (<code>KubeletEnsureSecretPulledImages</code>, beta) the kubelet also verifies credentials for cached images. Pods that relied on another workload's pull can fail. On EKS, AKS and GKE prefer node identity.</p>
+</div>
+<h3>7. Verification</h3>
+<p>A new pod shows the <code>Pulled</code> event and becomes <code>Ready</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Use pull-only robot accounts, one per cluster or team.</li>
+<li>Alert before registry credentials expire.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Low Risk.</strong> Running pods are not affected. Expired credentials block rescheduling.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Scenario 1.6.7</span>Pod Security Admission Rejections</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Security</span> <span class="badge optional">PodSecurity</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>pods &quot;&lt;pod-name&gt;&quot; is forbidden: violates PodSecurity &quot;restricted:latest&quot;: ...</code></li>
+<li>Deployment exists with 0 pods. The ReplicaSet has <code>FailedCreate</code> events.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Namespace label raised</td>
+<td>Recent label change in the audit log</td>
+</tr>
+<tr>
+<td>Pod spec lacks required fields</td>
+<td>Message lists each one</td>
+</tr>
+<tr>
+<td>Cluster default applies</td>
+<td>No label on the namespace</td>
+</tr>
+<tr>
+<td>Version <code>latest</code> became stricter</td>
+<td>Started after a cluster upgrade</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get ns &lt;namespace&gt; -o json | jq '.metadata.labels | with_entries(select(.key | startswith("pod-security")))'
+kubectl get events -n &lt;namespace&gt; --field-selector reason=FailedCreate</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>namespaces</code>, <code>list</code> on <code>events</code></li><li><strong>What it does:</strong> Shows the PSA labels and the full rejection messages.</li><li><strong>Why run it:</strong> <code>enforce</code> acts on pods, so Deployments are accepted silently.</li><li><strong>When to use it:</strong> Replicas are missing without any pod.</li><li><strong>Expected output:</strong> Known levels, and no <code>FailedCreate</code> events.</li><li><strong>How to interpret:</strong> The message lists each violation. No labels but rejected: a cluster-wide default applies.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl label --dry-run=server --overwrite ns &lt;namespace&gt; pod-security.kubernetes.io/enforce=restricted</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>patch</code> on <code>namespaces</code></li><li><strong>What it does:</strong> Tests existing pods against a level, without changing it.</li><li><strong>Why run it:</strong> Violations come back as warnings.</li><li><strong>When to use it:</strong> Before raising a level, or to list offenders.</li><li><strong>Expected output:</strong> <code>labeled (server dry run)</code> and no warnings.</li><li><strong>How to interpret:</strong> Each warning names pods that would fail at recreation. Running pods are not evicted.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the message in the ReplicaSet event.</li>
+<li>Check labels, then the cluster default.</li>
+<li>Find the field in the pod template, or in an injected sidecar.</li>
+<li>Fix the manifest, roll out and watch replicas.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Compare the first <code>FailedCreate</code> with the last manifest, label and cluster version change.</p>
+<h3>6. Resolution</h3>
+<p>Fix the workload, not the namespace. This satisfies <code>restricted</code>:</p>
+<div class="code"><div class="code-head"><span>Pod template fragment</span></div><pre><code>spec:
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: checkout-api
+      image: registry.example.com/checkout-api:1.4.2
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]</code></pre></div>
+<p>Emergency only: lower one namespace by one level, with an owner and end date.</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl label --overwrite ns payments pod-security.kubernetes.io/enforce=baseline pod-security.kubernetes.io/warn=restricted</code></pre></div>
+<p>Rollback: set <code>enforce=restricted</code> again.</p>
+<div class="callout s4"><span class="c-title">Where the default comes from</span>
+<p>kubeadm: <code>--admission-control-config-file</code>. RKE2: <code>/etc/rancher/rke2/rke2-pss.yaml</code>, <code>restricted</code> with <code>profile: cis</code>. Managed: use namespace labels.</p>
+</div>
+<h3>7. Verification</h3>
+<p>All replicas are <code>Ready</code>, and the dry run returns no warnings.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Start with <code>warn</code> and <code>audit</code>, then <code>enforce</code>.</li>
+<li>Pin <code>enforce-version</code> and raise it after each upgrade.</li>
+<li>Give privileged agents their own namespace.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Raising <code>enforce</code> breaks pods at the next restart, not at once.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Scenario 1.6.8</span>SecurityContext Permission Denied</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Security</span> <span class="badge optional">SecurityContext</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>permission denied</code>, <code>read-only file system</code> or <code>operation not permitted</code> in the log.</li>
+<li><code>container has runAsNonRoot and image will run as root</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Typical failure</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>runAsNonRoot</code></td>
+<td>Image user is root, or a name instead of a number</td>
+</tr>
+<tr>
+<td><code>runAsUser</code></td>
+<td>Files in the image belong to another UID</td>
+</tr>
+<tr>
+<td><code>fsGroup</code></td>
+<td>Volume type ignores it, such as NFS or hostPath</td>
+</tr>
+<tr>
+<td><code>readOnlyRootFilesystem</code></td>
+<td>Writes to <code>/tmp</code> or a cache directory fail</td>
+</tr>
+<tr>
+<td><code>capabilities</code>, seccomp</td>
+<td>One system call returns <code>EPERM</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pod &lt;pod-name&gt; -n &lt;namespace&gt; -o json | jq '{pod: .spec.securityContext, containers: [.spec.containers[] | {name, securityContext}]}'
+kubectl logs &lt;pod-name&gt; -n &lt;namespace&gt; --previous</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code></li><li><strong>What it does:</strong> Shows effective security settings and the last failure.</li><li><strong>Why run it:</strong> Container settings override pod settings.</li><li><strong>When to use it:</strong> First check for any permission error.</li><li><strong>Expected output:</strong> Explicit numeric <code>runAsUser</code> and <code>fsGroup</code>.</li><li><strong>How to interpret:</strong> Path in the log: ownership or read-only root. <code>operation not permitted</code>: often capabilities or seccomp.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl exec &lt;pod-name&gt; -n &lt;namespace&gt; -- sh -c 'id; ls -ldn &lt;mount-path&gt;; grep -E "CapEff|Seccomp" /proc/self/status'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>create</code> on <code>pods/exec</code>, and a shell in the image</li><li><strong>What it does:</strong> Prints UID, groups, volume ownership, capabilities and seccomp mode.</li><li><strong>Why run it:</strong> Compares the process identity with the file owner.</li><li><strong>When to use it:</strong> The container stays up long enough.</li><li><strong>Expected output:</strong> The volume group is one of the process groups.</li><li><strong>How to interpret:</strong> No matching UID or group: found. <code>Seccomp: 2</code>: filter active. No shell: use <code>kubectl debug --profile=restricted</code>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Get the exact path or operation that fails.</li>
+<li>Compare UID, GID and file ownership.</li>
+<li>Check if the volume driver supports <code>fsGroup</code>.</li>
+<li>Check SELinux or AppArmor on the node: <code>ausearch -m avc -ts recent</code>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Change one setting at a time in a test copy.</p>
+<h3>6. Resolution</h3>
+<p>Give the process what it needs, and keep the restrictions:</p>
+<div class="code"><div class="code-head"><span>Pod template fragment</span></div><pre><code>spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    fsGroup: 10001
+    fsGroupChangePolicy: OnRootMismatch
+  containers:
+    - name: checkout-api
+      image: registry.example.com/checkout-api:1.4.2
+      securityContext:
+        readOnlyRootFilesystem: true
+      volumeMounts:
+        - {name: tmp, mountPath: /tmp}
+  volumes:
+    - {name: tmp, emptyDir: {}}</code></pre></div>
+<ul>
+<li>Build images with a numeric <code>USER</code>.</li>
+<li>NFS: set ownership on the server, or use <code>supplementalGroups</code>.</li>
+<li>Rollback: <code>kubectl rollout undo deployment/&lt;deployment-name&gt;</code>.</li>
+</ul>
+<div class="callout warn"><span class="c-title">Avoid the quick fix</span>
+<p>No <code>privileged: true</code>, <code>runAsUser: 0</code> or <code>chmod 777</code>. Add one named capability if truly needed.</p>
+</div>
+<h3>7. Verification</h3>
+<p>The pod is <code>Ready</code>, writes to its volume, and passes the <a href="1-6-security-access.html#s7">PSA dry run</a>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Test images in CI with the production securityContext.</li>
+<li>Set <code>seccompProfile: RuntimeDefault</code> everywhere.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> The fix restarts pods. A new <code>fsGroup</code> can change volume file ownership.</p>
+  </section>
+
+  <section class="chapter" id="s9">
+    <h2><span class="ch-num">Scenario 1.6.9</span>TLS Certificate Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Security</span> <span class="badge optional">TLS</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>x509: certificate signed by unknown authority</code>.</li>
+<li><code>x509: certificate has expired or is not yet valid</code>.</li>
+<li><code>x509: certificate is valid for &lt;names&gt;, not &lt;host&gt;</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Expired certificate, or renewed but not reloaded.</li>
+<li>Missing intermediate: browsers work, <code>curl</code> and Go clients fail.</li>
+<li>Host name missing from the SAN list. The CN is ignored.</li>
+<li>Client lacks the private CA.</li>
+<li>cert-manager issuer, order or challenge failed.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>openssl s_client -connect &lt;host&gt;:443 -servername &lt;host&gt; -showcerts &lt;/dev/null 2&gt;/dev/null | grep -E "^ *[0-9]+ s:|^ *i:|Verify return code"
+openssl s_client -connect &lt;host&gt;:443 -servername &lt;host&gt; &lt;/dev/null 2&gt;/dev/null | openssl x509 -noout -subject -issuer -dates -ext subjectAltName</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> network access, OpenSSL 1.1.1+ (macOS LibreSSL lacks <code>-ext</code>)</li><li><strong>What it does:</strong> Shows the served chain, verify result, dates and SANs.</li><li><strong>Why run it:</strong> Tests what clients really receive.</li><li><strong>When to use it:</strong> First check for any <code>x509</code> error.</li><li><strong>Expected output:</strong> <code>Verify return code: 0 (ok)</code>, leaf plus intermediates.</li><li><strong>How to interpret:</strong> Code 10: expired. Codes 20, 21: missing intermediate or unknown CA. Private CA: add <code>-CAfile ca.crt</code>.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get secret &lt;tls-secret&gt; -n &lt;namespace&gt; -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -serial -enddate</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>secrets</code> in the namespace</li><li><strong>What it does:</strong> Reads serial and expiry of the stored certificate.</li><li><strong>Why run it:</strong> Separates failed renewal from failed reload.</li><li><strong>When to use it:</strong> The served certificate is expired or wrong.</li><li><strong>Expected output:</strong> The same serial as the served certificate.</li><li><strong>How to interpret:</strong> Newer serial in the Secret: server did not reload. Same old serial: renewal failed. Never print <code>tls.key</code>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Test with SNI from the failing client's network.</li>
+<li>Classify: expiry, name, chain or trust.</li>
+<li>Compare served and stored serials.</li>
+<li>cert-manager: <code>kubectl get certificate,certificaterequest,order,challenge -n &lt;namespace&gt;</code>. Describe the deepest one not ready.</li>
+<li>Control plane certificates: go to <a href="1-1-cluster-health-control-plane.html#s9">Expired Certificates</a>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Served differs from stored: reload problem. Both wrong: issuance. Both correct: client trust store or clock.</p>
+<h3>6. Resolution</h3>
+<ul>
+<li><strong>Chain:</strong> put leaf, then intermediates, in <code>tls.crt</code>.</li>
+<li><strong>SAN:</strong> add the name to <code>dnsNames</code> and reissue.</li>
+<li><strong>Trust:</strong> ship the CA to clients. Never disable verification.</li>
+<li><strong>Manual replacement:</strong> back up first.</li>
+</ul>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>umask 077
+kubectl get secret &lt;tls-secret&gt; -n &lt;namespace&gt; -o yaml &gt; tls-backup.yaml
+kubectl create secret tls &lt;tls-secret&gt; -n &lt;namespace&gt; --cert=fullchain.pem --key=tls.key --dry-run=client -o yaml | kubectl replace -f -</code></pre></div>
+<div class="callout warn"><span class="c-title">The backup contains the private key</span>
+<p>Delete it after verification. Rollback: remove <code>resourceVersion</code> and <code>uid</code>, then <code>kubectl replace -f tls-backup.yaml</code>.</p>
+</div>
+<h3>7. Verification</h3>
+<p><code>s_client</code> returns code 0 and the new serial from every address.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert at 21 days, on the served certificate too.</li>
+<li>Automate issuance with cert-manager.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A wrong key or chain breaks all TLS clients of that endpoint.</p>
+  </section>
+
+  <section class="chapter" id="s10">
+    <h2><span class="ch-num">Procedure 1.6.10</span>Audit Log Investigation</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 45 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Security</span> <span class="badge optional">Audit</span></p>
+<h3>Purpose</h3>
+<p>Prove who changed or deleted an object, when and from where.</p>
+<h3>Before You Start</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Platform</th>
+<th>Audit log</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>kubeadm</td>
+<td>Off by default. Path is set by <code>--audit-log-path</code></td>
+</tr>
+<tr>
+<td>RKE2</td>
+<td><code>/var/lib/rancher/rke2/server/logs/audit.log</code>. The default CIS policy has <code>level: None</code></td>
+</tr>
+<tr>
+<td>EKS</td>
+<td>CloudWatch, streams <code>kube-apiserver-audit-*</code>, if <code>audit</code> logging is enabled</td>
+</tr>
+<tr>
+<td>AKS</td>
+<td>Diagnostic setting <code>kube-audit</code> or <code>kube-audit-admin</code></td>
+</tr>
+<tr>
+<td>GKE</td>
+<td>Cloud Audit Logs, Admin Activity</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>Each API server writes its own file. Search every control-plane node.</li>
+<li>Timestamps are UTC. Copy the logs before rotation removes them.</li>
+<li>Audit is not retroactive. If it was off, see <a href="1-9-incident-techniques-command-reference.html#s3">Event Investigation</a>.</li>
+</ul>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Find the deletion.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node</span></div><pre><code>jq -r 'select(.stage=="ResponseComplete" and (.verb=="delete" or .verb=="deletecollection") and .objectRef.resource=="deployments" and .objectRef.namespace=="payments") | [.requestReceivedTimestamp, .user.username, (.impersonatedUser.username // "-"), .verb, (.objectRef.name // "*"), .responseStatus.code, .sourceIPs[0], .userAgent] | @tsv' /var/log/kubernetes/audit/audit.log</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root, <code>jq</code>, and audit level <code>Metadata</code> or higher</li><li><strong>What it does:</strong> Lists who deleted Deployments in <code>payments</code>.</li><li><strong>Why run it:</strong> Gives identity, source address and client in one row.</li><li><strong>When to use it:</strong> An object disappeared.</li><li><strong>Expected output:</strong> One row per request, code 200.</li><li><strong>How to interpret:</strong> Person or CI account: the actor. <code>generic-garbage-collector</code> or <code>namespace-controller</code>: a parent was deleted, search for that.</li></ul>
+<ol start="2">
+<li>Replace the resource and namespace filters with <code>.user.username==&quot;&lt;username&gt;&quot;</code> to see what else that identity deleted. <code>.annotations[&quot;authorization.k8s.io/reason&quot;]</code> names the binding that allowed it.</li>
+<li>If the actor is the Argo CD controller, continue in Git: <a href="2-2-application-synchronization.html#s8">Prune Failures</a>.</li>
+<li>If audit was off, enable it with a small policy:</li>
+</ol>
+<div class="code"><div class="code-head"><span>/etc/kubernetes/audit-policy.yaml</span></div><pre><code>apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: ["RequestReceived"]
+rules:
+  - level: Metadata</code></pre></div>
+<div class="callout danger"><span class="c-title">This restarts the API server</span>
+<p>A bad path or policy keeps it down: change one node at a time. Keep Secrets at <code>Metadata</code>, higher levels log their values.</p>
+</div>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code>sudo cp /etc/kubernetes/manifests/kube-apiserver.yaml /root/kube-apiserver.yaml.bak
+sudoedit /etc/kubernetes/manifests/kube-apiserver.yaml</code></pre></div>
+<ul>
+<li>kubeadm: add <code>--audit-policy-file</code>, <code>--audit-log-path</code> and both hostPath mounts. Update <code>kubeadm-config</code> too.</li>
+<li>RKE2: set <code>audit-policy-file</code> in <code>config.yaml</code>, then restart <code>rke2-server</code> node by node.</li>
+</ul>
+<h3>Verification</h3>
+<p>Create and delete a test ConfigMap, then find both requests in the log. Check <code>/readyz</code> on each API server.</p>
+<h3>Rollback</h3>
+<p>Copy the backup manifest back. On RKE2 remove the setting and restart <code>rke2-server</code>.</p>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk.</strong> Searching is read-only. Enabling audit restarts each API server and uses disk space.</p>
+  </section>
+
+  <section class="chapter" id="s11">
+    <h2><span class="ch-num">Scenario 1.6.11</span>Admission Webhook Failures</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Security</span> <span class="badge optional">Admission</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>Internal error occurred: failed calling webhook &quot;&lt;webhook-name&gt;&quot;: failed to call webhook: ...</code></li>
+<li>Pods, or every write, fail cluster-wide. Requests take up to 10 seconds longer.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Text in the error</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No ready backend pod</td>
+<td><code>no endpoints available for service</code></td>
+</tr>
+<tr>
+<td>Control plane cannot reach the pod</td>
+<td><code>context deadline exceeded</code></td>
+</tr>
+<tr>
+<td>Wrong or expired <code>caBundle</code> or certificate</td>
+<td><code>x509</code></td>
+</tr>
+<tr>
+<td>Deadlock: webhook blocks its own pods</td>
+<td>Backend has 0 replicas</td>
+</tr>
+<tr>
+<td>Policy denial, not a failure</td>
+<td><code>denied the request</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get validatingwebhookconfigurations,mutatingwebhookconfigurations -o json | jq -r '.items[] | .kind as $k | .metadata.name as $c | .webhooks[] | [$k, $c, .name, .failurePolicy, .timeoutSeconds, ((.clientConfig.service.namespace // "url") + "/" + (.clientConfig.service.name // "-"))] | @tsv'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on webhook configurations</li><li><strong>What it does:</strong> Lists every webhook with failure policy, timeout and backend.</li><li><strong>Why run it:</strong> Maps the name in the error to its Service.</li><li><strong>When to use it:</strong> Any <code>failed calling webhook</code> error.</li><li><strong>Expected output:</strong> <code>Fail</code> only on highly available backends.</li><li><strong>How to interpret:</strong> The row names the Service to check. <code>Fail</code> blocks requests, <code>Ignore</code> lets them pass.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pods,endpointslices -n &lt;webhook-namespace&gt; -o wide
+kubectl get events -n &lt;webhook-namespace&gt; --sort-by=.lastTimestamp</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>pods</code>, <code>endpointslices</code> and <code>events</code></li><li><strong>What it does:</strong> Shows backend pods, endpoints and recent events.</li><li><strong>Why run it:</strong> An empty backend is the most common cause.</li><li><strong>When to use it:</strong> You know the Service.</li><li><strong>Expected output:</strong> At least two ready pods with endpoints.</li><li><strong>How to interpret:</strong> <code>FailedCreate</code> naming the same webhook: deadlock. Ready pods but timeouts: NetworkPolicy, firewall or CNI.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Separate a denial from a call failure.</li>
+<li>Map the webhook to its Service and pods.</li>
+<li>Fix the backend first: scheduling, image, certificate.</li>
+<li>For <code>x509</code>, compare <code>caBundle</code> with the <a href="1-6-security-access.html#s9">serving certificate</a>.</li>
+<li>Use break glass only if the backend cannot recover.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Find the first change: node drain, certificate expiry, NetworkPolicy or webhook upgrade.</p>
+<h3>6. Resolution</h3>
+<p>Preferred: restore the backend. Break glass, in this order:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get validatingwebhookconfiguration &lt;config-name&gt; -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.generation,.metadata.managedFields)' &gt; webhook-backup.json
+jq -r '.webhooks | to_entries[] | [.key, .value.name, .value.failurePolicy] | @tsv' webhook-backup.json</code></pre></div>
+<div class="callout danger"><span class="c-title">Policy enforcement stops</span>
+<p>Unchecked objects can enter. Get approval, note the time, confirm the backup is not empty. Argo CD may revert it: <a href="2-9-incident-techniques-command-reference.html#s2">freeze it first</a>.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code># Use the index from the backup. The test operation stops a wrong edit.
+kubectl patch validatingwebhookconfiguration &lt;config-name&gt; --type=json -p '[{"op":"test","path":"/webhooks/0/name","value":"&lt;webhook-name&gt;"},{"op":"replace","path":"/webhooks/0/failurePolicy","value":"Ignore"}]'</code></pre></div>
+<p>Rollback, once the backend is healthy:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl replace -f webhook-backup.json</code></pre></div>
+<p>Webhooks never intercept webhook configuration objects, so this path stays open. Mutating webhooks: same steps with <code>mutatingwebhookconfiguration</code>.</p>
+<h3>7. Verification</h3>
+<ul>
+<li><code>kubectl run webhook-test --image=&lt;image&gt; -n &lt;namespace&gt; --dry-run=server</code> succeeds.</li>
+<li><code>failurePolicy</code> is restored, and objects created meanwhile are reviewed (<a href="1-6-security-access.html#s10">audit log</a>).</li>
+</ul>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Run 2 or more replicas, with a PodDisruptionBudget and a short timeout.</li>
+<li>Exclude its own namespace and <code>kube-system</code> with <code>namespaceSelector</code>.</li>
+<li>Alert on <code>apiserver_admission_webhook_rejection_total</code> with <code>error_type=&quot;calling_webhook_error&quot;</code>. Before 1.38 the name ends in <code>_count</code>.</li>
+<li>Replace simple checks with a ValidatingAdmissionPolicy: in the API server, no backend to fail.</li>
+</ul>
+<div class="code"><div class="code-head"><span>ValidatingAdmissionPolicy (stable since 1.30)</span></div><pre><code>apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: require-owner-label
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments"]
+  validations:
+    - expression: "has(object.metadata.labels) &amp;&amp; 'owner' in object.metadata.labels"
+      message: "Deployments need an owner label"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: require-owner-label
+spec:
+  policyName: require-owner-label
+  validationActions: ["Warn", "Audit"]</code></pre></div>
+<p>Switch to <code>[&quot;Deny&quot;]</code> when the warnings stop. MutatingAdmissionPolicy is stable since 1.36.</p>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A failing webhook can block all writes. Bypassing it removes a security control.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://kubernetes.io/docs/reference/access-authn-authz/authentication/" target="_blank" rel="noopener">Authenticating</a></li>
+<li><a href="https://kubernetes.io/docs/reference/access-authn-authz/rbac/" target="_blank" rel="noopener">Using RBAC Authorization</a></li>
+<li><a href="https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/" target="_blank" rel="noopener">Managing Service Accounts</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/configuration/secret/" target="_blank" rel="noopener">Secrets</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/administer-cluster/encrypt-data/" target="_blank" rel="noopener">Encrypting Confidential Data at Rest</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/containers/images/" target="_blank" rel="noopener">Images and pull credential verification</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/security/pod-security-admission/" target="_blank" rel="noopener">Pod Security Admission</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/configure-pod-container/security-context/" target="_blank" rel="noopener">Configure a Security Context</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/" target="_blank" rel="noopener">Auditing</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/cluster-administration/admission-webhooks-good-practices/" target="_blank" rel="noopener">Admission webhook good practices</a></li>
+<li><a href="https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/" target="_blank" rel="noopener">Validating Admission Policy</a></li>
+<li><a href="https://cert-manager.io/docs/troubleshooting/" target="_blank" rel="noopener">cert-manager troubleshooting</a></li>
+<li><a href="https://docs.rke2.io/security/secrets_encryption" target="_blank" rel="noopener">RKE2 secrets encryption</a></li>
+<li><a href="https://docs.rke2.io/security/hardening_guide" target="_blank" rel="noopener">RKE2 hardening guide</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

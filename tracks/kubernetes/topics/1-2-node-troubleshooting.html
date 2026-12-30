@@ -1,0 +1,840 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Node-Level Troubleshooting · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="1-2-node-troubleshooting.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 1 · Kubernetes Cluster · 1.2</div>
+    <h1>Node-Level Troubleshooting</h1>
+    <p>NotReady, resource pressure, kubelet and containerd failures, drains, maintenance, joins and Linux diagnostics.</p>
+    <div class="hero-chips"><span>Kubernetes</span><span>Nodes</span><span>Troubleshooting</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>This page covers faults on a single machine. If several nodes fail together, suspect a shared dependency and start with <a href="1-9-incident-techniques-command-reference.html#s2">Isolation Techniques</a>.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Node <code>NotReady</code> or <code>Unknown</code></td>
+<td><code>kubectl describe node &lt;node-name&gt;</code></td>
+<td><a href="1-2-node-troubleshooting.html#s1">Node NotReady</a></td>
+</tr>
+<tr>
+<td>Pods evicted, <code>MemoryPressure=True</code></td>
+<td><code>kubectl top node &lt;node-name&gt;</code></td>
+<td><a href="1-2-node-troubleshooting.html#s2">MemoryPressure</a></td>
+</tr>
+<tr>
+<td><code>DiskPressure=True</code>, images removed</td>
+<td><code>df -h</code> and <code>df -i</code></td>
+<td><a href="1-2-node-troubleshooting.html#s3">DiskPressure</a></td>
+</tr>
+<tr>
+<td>Cannot fork, <code>PIDPressure=True</code></td>
+<td><code>cat /proc/loadavg</code></td>
+<td><a href="1-2-node-troubleshooting.html#s4">PIDPressure</a></td>
+</tr>
+<tr>
+<td>Kubelet restarts in a loop</td>
+<td><code>journalctl -u kubelet -n 100</code></td>
+<td><a href="1-2-node-troubleshooting.html#s5">Kubelet Failing</a></td>
+</tr>
+<tr>
+<td>CRI socket errors</td>
+<td><code>sudo crictl info</code></td>
+<td><a href="1-2-node-troubleshooting.html#s6">Container Runtime</a></td>
+</tr>
+<tr>
+<td><code>kubectl drain</code> never finishes</td>
+<td><code>kubectl get pdb -A</code></td>
+<td><a href="1-2-node-troubleshooting.html#s7">Node Drain Blocked</a></td>
+</tr>
+<tr>
+<td>Planned reboot or patching</td>
+<td><code>kubectl get nodes</code></td>
+<td><a href="1-2-node-troubleshooting.html#s8">Cordon and Drain</a></td>
+</tr>
+<tr>
+<td>Add or retire a worker</td>
+<td><code>kubectl get nodes -o wide</code></td>
+<td><a href="1-2-node-troubleshooting.html#s9">Join and Remove</a></td>
+</tr>
+<tr>
+<td>Node slow, cause unknown</td>
+<td><code>head /proc/pressure/*</code></td>
+<td><a href="1-2-node-troubleshooting.html#s10">Linux Diagnostics</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Scenario 1.2.1</span>Node NotReady</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Nodes</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>kubectl get nodes</code> shows <code>NotReady</code>.</li>
+<li><code>Ready</code> becomes <code>Unknown</code> after 50 seconds without a heartbeat (default).</li>
+<li>Default tolerations evict pods about 5 minutes later.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th><code>Ready</code></th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Kubelet stopped or crash looping</td>
+<td><code>Unknown</code></td>
+<td>Unit failed or activating</td>
+</tr>
+<tr>
+<td>Network partition to the API server</td>
+<td><code>Unknown</code></td>
+<td>Kubelet log shows timeouts</td>
+</tr>
+<tr>
+<td>Clock skew or expired certificate</td>
+<td><code>Unknown</code></td>
+<td><code>x509</code> errors</td>
+</tr>
+<tr>
+<td>containerd down or hung</td>
+<td><code>False</code></td>
+<td>Message names the runtime</td>
+</tr>
+<tr>
+<td>CNI not initialised</td>
+<td><code>False</code></td>
+<td><code>cni plugin not initialized</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get node &lt;node-name&gt; -o jsonpath='{range .status.conditions[*]}{.type}{"\t"}{.status}{"\t"}{.reason}{"\t"}{.message}{"\n"}{end}'
+kubectl -n kube-node-lease get lease &lt;node-name&gt; -o jsonpath='{.spec.renewTime}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>nodes</code>; <code>get</code> on <code>leases</code> in <code>kube-node-lease</code></li><li><strong>What it does:</strong> Prints node conditions and the last lease renewal.</li><li><strong>Why run it:</strong> Separates <code>False</code> from <code>Unknown</code>.</li><li><strong>When to use it:</strong> First, for any unhealthy node.</li><li><strong>Expected output:</strong> <code>Ready</code> is <code>True</code>; lease renewed seconds ago.</li><li><strong>How to interpret:</strong> <code>Unknown</code> with a stale lease: check host and network. <code>False</code>: the message names the fault.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>systemctl status kubelet containerd --no-pager
+journalctl -u kubelet --since "15 min ago" --no-pager | grep -E " [EF][0-9]{4} " | tail -40
+timedatectl</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root or <code>systemd-journal</code> group</li><li><strong>What it does:</strong> Shows service state, kubelet errors and clock sync.</li><li><strong>Why run it:</strong> The kubelet logs why it cannot report.</li><li><strong>When to use it:</strong> <code>Ready</code> is <code>Unknown</code> or the message is vague.</li><li><strong>Expected output:</strong> Both units active, few errors, clock synchronized.</li><li><strong>How to interpret:</strong> Exit at start: <a href="1-2-node-troubleshooting.html#s5">Kubelet Failing</a>. <code>x509</code>: <a href="1-1-cluster-health-control-plane.html#s9">Expired Certificates</a>. Timeouts: network path.</li></ul>
+<div class="callout s4"><span class="c-title">RKE2 and managed clusters</span>
+<p>RKE2: check <code>rke2-agent</code> or <code>rke2-server</code> and <code>/var/lib/rancher/rke2/agent/logs/kubelet.log</code>. EKS, AKS, GKE: use the provider session tool; <code>kubectl debug node/&lt;node-name&gt;</code> needs a working kubelet.</p>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Count affected nodes. Many at once means a shared dependency.</li>
+<li>Separate <code>Unknown</code> from <code>False</code>.</li>
+<li>Confirm spare capacity on other nodes.</li>
+<li>Check kubelet, containerd, disk, memory, time.</li>
+<li>Run <code>curl -k https://&lt;api-server&gt;:6443/livez</code>. Any HTTP answer proves the network path.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The earliest failure is the cause. Compare the <code>Ready</code> transition time with kubelet, containerd and kernel logs.</p>
+<h3>6. Resolution</h3>
+<p>Restart only the component you proved broken. Containers keep running, but probes pause.</p>
+<div class="code"><div class="code-head"><span>Kubernetes worker node <span class="badge md">Modifying</span></span></div><pre><code>sudo systemctl restart kubelet       # kubeadm
+sudo systemctl restart rke2-agent    # RKE2 worker</code></pre></div>
+<p>If the host is unstable, <a href="1-2-node-troubleshooting.html#s8">drain it</a>, then <a href="1-8-maintenance-disaster-recovery.html#s7">replace it</a>.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl wait --for=condition=Ready node/&lt;node-name&gt; --timeout=5m
+kubectl get pods -A --field-selector spec.nodeName=&lt;node-name&gt;</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Alert when a node is not Ready for 5 minutes.</li>
+<li>Set <code>systemReserved</code> and <code>kubeReserved</code>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A kubelet restart is Medium; draining without spare capacity leaves pods Pending.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Scenario 1.2.2</span>Node MemoryPressure and Resource Exhaustion</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Nodes</span> <span class="badge optional">Memory</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>MemoryPressure=True</code> and taint <code>node.kubernetes.io/memory-pressure:NoSchedule</code>.</li>
+<li>Pods fail with reason <code>Evicted</code> and <code>The node was low on resource: memory</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Pods use far more memory than they request.</li>
+<li>No system reservation.</li>
+<li>A host process leaks memory.</li>
+<li>Partial <code>evictionHard</code> removed the defaults.</li>
+</ul>
+<p><code>Allocatable = capacity - kubeReserved - systemReserved - hard eviction threshold</code></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Signal</th>
+<th>Default hard threshold (Linux)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>memory.available</code></td>
+<td><code>&lt;100Mi</code></td>
+</tr>
+<tr>
+<td><code>nodefs.available</code></td>
+<td><code>&lt;10%</code></td>
+</tr>
+<tr>
+<td><code>nodefs.inodesFree</code></td>
+<td><code>&lt;5%</code></td>
+</tr>
+<tr>
+<td><code>imagefs.available</code></td>
+<td><code>&lt;15%</code></td>
+</tr>
+<tr>
+<td><code>imagefs.inodesFree</code></td>
+<td><code>&lt;5%</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl describe node &lt;node-name&gt; | sed -n '/^Non-terminated/,$p'
+kubectl get --raw "/api/v1/nodes/&lt;node-name&gt;/proxy/configz" | jq '.kubeletconfig | {evictionHard, systemReserved, kubeReserved}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>nodes</code>, <code>nodes/proxy</code>; <code>list</code> on <code>pods</code>; <code>jq</code></li><li><strong>What it does:</strong> Shows pod requests and live eviction settings.</li><li><strong>Why run it:</strong> Reveals overcommit and missing reservations.</li><li><strong>When to use it:</strong> <code>MemoryPressure</code> is true or pods were evicted.</li><li><strong>Expected output:</strong> Reservations set and all five eviction signals present.</li><li><strong>How to interpret:</strong> Null reservations mean system daemons compete with pods.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>cat /proc/pressure/memory
+systemd-cgtop -m -b -n 1 | head -20
+journalctl -k --since "1 hour ago" --no-pager | grep -iE "out of memory|oom-kill"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root</li><li><strong>What it does:</strong> Shows memory stalls, largest cgroups and OOM kills.</li><li><strong>Why run it:</strong> Separates pod usage from host daemon usage.</li><li><strong>When to use it:</strong> Evictions continue without a clear cause.</li><li><strong>Expected output:</strong> <code>full avg10</code> near 0 and no OOM lines.</li><li><strong>How to interpret:</strong> <code>kubepods.slice</code> largest: pods. <code>system.slice</code> largest: a host daemon. OOM lines: see <a href="1-7-resource-performance.html#s4">Node-Level OOM</a>.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Cordon the node.</li>
+<li>Compare <code>kubepods.slice</code> with <code>system.slice</code>.</li>
+<li>Compare pod usage with requests.</li>
+<li>Check that eviction settings list every signal.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The cause is the cgroup that grew, not the evicted pod. Eviction picks pods above their requests first, then by priority.</p>
+<h3>6. Resolution</h3>
+<p>Correct the workload's requests and limits. Then <a href="1-2-node-troubleshooting.html#s8">drain</a>, back up <code>/var/lib/kubelet/config.yaml</code>, merge and restart the kubelet.</p>
+<div class="code"><div class="code-head"><span>Kubelet settings: size for your nodes</span></div><pre><code>systemReserved:
+  memory: 512Mi
+kubeReserved:
+  memory: 1Gi
+evictionHard:
+  memory.available: 500Mi
+  nodefs.available: 10%
+  nodefs.inodesFree: 5%
+  imagefs.available: 15%
+  imagefs.inodesFree: 5%</code></pre></div>
+<p>Rollback: restore the backup and restart the kubelet.</p>
+<div class="callout s4"><span class="c-title">Partial evictionHard and distributions</span>
+<p>Setting one signal zeroes the others unless <code>mergeDefaultEvictionSettings: true</code>. RKE2: use <code>kubelet-arg</code> in <code>config.yaml</code>. Managed: use node pool settings.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get node &lt;node-name&gt; -o jsonpath='{.status.allocatable.memory}{"\n"}{.status.conditions[?(@.type=="MemoryPressure")].status}{"\n"}'</code></pre></div>
+<p>The condition clears about 5 minutes after recovery (default transition period).</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Require memory requests through <a href="1-3-pod-workload-troubleshooting.html#s16">LimitRange</a>.</li>
+<li>Store kubelet settings in the <code>kubelet-config</code> ConfigMap, or upgrades revert them.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Hard eviction kills pods without grace.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Scenario 1.2.3</span>Node DiskPressure</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Nodes</span> <span class="badge optional">Storage</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>DiskPressure=True</code> and taint <code>node.kubernetes.io/disk-pressure:NoSchedule</code>.</li>
+<li>Pods evicted for <code>ephemeral-storage</code> or <code>inodes</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Where to look</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Unused images</td>
+<td><code>/var/lib/containerd</code></td>
+</tr>
+<tr>
+<td>Container logs</td>
+<td><code>/var/log/pods</code></td>
+</tr>
+<tr>
+<td>emptyDir data</td>
+<td><code>/var/lib/kubelet/pods</code></td>
+</tr>
+<tr>
+<td>Host journal or audit logs</td>
+<td><code>/var/log</code></td>
+</tr>
+<tr>
+<td>Deleted but open files</td>
+<td><code>lsof +L1</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>df -h /var/lib/kubelet /var/lib/containerd /var/log
+df -i /var/lib/kubelet /var/lib/containerd /var/log</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root</li><li><strong>What it does:</strong> Shows free bytes and free inodes per filesystem.</li><li><strong>Why run it:</strong> Either one triggers <code>DiskPressure</code>.</li><li><strong>When to use it:</strong> First command on the host.</li><li><strong>Expected output:</strong> Bytes below 85 percent, inodes below 95 percent.</li><li><strong>How to interpret:</strong> No free inodes but free bytes: too many small files. RKE2 images: <code>/var/lib/rancher/rke2/agent/containerd</code>.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>du -xh --max-depth=2 /var/log /var/lib/kubelet /var/lib/containerd 2&gt;/dev/null | sort -rh | head -20
+du -x --inodes --max-depth=3 /var | sort -rn | head
+lsof +L1 2&gt;/dev/null | head -20</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> root; <code>du</code> adds disk I/O</li><li><strong>What it does:</strong> Lists largest directories and deleted open files.</li><li><strong>Why run it:</strong> Names the owner of the space.</li><li><strong>When to use it:</strong> You know which filesystem is full.</li><li><strong>Expected output:</strong> Images dominate on a healthy node.</li><li><strong>How to interpret:</strong> Large <code>/var/log/pods</code>: noisy container. Large <code>kubelet/pods</code>: emptyDir. <code>lsof</code> hits: restart that process.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Cordon the node.</li>
+<li>Identify the full filesystem: bytes or inodes.</li>
+<li>Find the largest directory and map it to a pod.</li>
+<li>Free space with the least destructive option.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>If image garbage collection frees too little, look for logs, emptyDir or host files.</p>
+<h3>6. Resolution</h3>
+<p>Fix the noisy pod first.</p>
+<div class="callout danger"><span class="c-title">Images and old logs are deleted</span>
+<p>Confirm the registry works, because pruned images must be pulled again. Copy needed journals first; there is no recovery.</p>
+</div>
+<div class="code"><div class="code-head"><span>Kubernetes worker node <span class="badge mandatory">Destructive</span></span></div><pre><code>sudo crictl rmi --prune
+sudo journalctl --vacuum-size=500M</code></pre></div>
+<p>Never delete files under <code>/var/lib/containerd</code> by hand.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get node &lt;node-name&gt; -o jsonpath='{.status.conditions[?(@.type=="DiskPressure")]}{"\n"}'</code></pre></div>
+<p>After about 5 minutes expect <code>False</code>, then run <code>kubectl uncordon &lt;node-name&gt;</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Set <code>ephemeral-storage</code> limits and emptyDir <code>sizeLimit</code>.</li>
+<li>Tune <code>containerLogMaxSize</code> (default <code>10Mi</code>) and <code>containerLogMaxFiles</code> (default 5).</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Pruning with an unreachable registry blocks pod starts; continued pressure evicts healthy pods.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Scenario 1.2.4</span>Node PIDPressure</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 25 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Nodes</span> <span class="badge optional">Linux</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Processes fail with <code>Resource temporarily unavailable</code> on fork.</li>
+<li><code>PIDPressure=True</code>, but only if a <code>pid.available</code> threshold is configured.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>An application leaks threads or child processes.</li>
+<li>PID 1 in a container does not reap zombies.</li>
+<li><code>podPidsLimit</code> is unlimited (default <code>-1</code>).</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>cat /proc/loadavg
+sysctl kernel.pid_max kernel.threads-max
+ps -eo pid,ppid,stat,nlwp,comm --sort=-nlwp | head -15</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> shell access</li><li><strong>What it does:</strong> Shows total tasks, limits and top thread owners.</li><li><strong>Why run it:</strong> Threads consume PIDs, not only processes.</li><li><strong>When to use it:</strong> Fork errors or <code>PIDPressure</code> appear.</li><li><strong>Expected output:</strong> Total tasks far below both limits.</li><li><strong>How to interpret:</strong> The number after <code>/</code> in <code>loadavg</code> is total tasks. State <code>Z</code>: zombie. High <code>nlwp</code>: thread leak.</li></ul>
+<div class="code"><div class="code-head"><span>Kubernetes worker node</span></div><pre><code>find /sys/fs/cgroup/kubepods.slice -name pids.current -path '*pod*.slice/pids.current' -exec grep -H . {} + | sort -t: -k2 -rn | head
+find /sys/fs/cgroup/kubepods.slice -name pids.events -exec grep -H 'max [1-9]' {} +</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root; cgroup v2 with systemd driver</li><li><strong>What it does:</strong> Ranks pod cgroups by PIDs and shows limit hits.</li><li><strong>Why run it:</strong> Maps the leak to one pod UID.</li><li><strong>When to use it:</strong> Node total is high or one pod fails.</li><li><strong>Expected output:</strong> Small counts and no <code>max</code> events.</li><li><strong>How to interpret:</strong> <code>max</code> above 0: that cgroup hit its limit. None: suspect the node limit.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Compare total tasks with both kernel limits.</li>
+<li>Rank pod cgroups by <code>pids.current</code>.</li>
+<li>Replace <code>_</code> with <code>-</code> in the UID and find the pod.</li>
+<li>Contain that pod before changing node limits.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>One pod with rising <code>pids.current</code> is a leak. Even growth means density is too high.</p>
+<h3>6. Resolution</h3>
+<p>Check replicas and strategy, then restart the leaking workload.</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n &lt;namespace&gt; rollout restart deployment/&lt;deployment-name&gt;</code></pre></div>
+<p>Then cap PIDs per pod. Back up <code>/var/lib/kubelet/config.yaml</code>, merge, and restart the kubelet.</p>
+<div class="code"><div class="code-head"><span>Kubelet settings: example values</span></div><pre><code>podPidsLimit: 4096
+systemReserved:
+  pid: "1000"</code></pre></div>
+<p>Rollback: restore the backup and restart. For zombies, use an init such as <code>tini</code>.</p>
+<div class="callout s4"><span class="c-title">Version and distribution</span>
+<p>1.38 adds an Alpha per-pod limit, <code>spec.resources.limits.pids</code> (<code>PerPodPIDLimit</code>). RKE2: set <code>kubelet-arg: [&quot;pod-max-pids=4096&quot;]</code>.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Kubernetes worker node <span class="badge enduser">Read-only</span></span></div><pre><code>cat /proc/loadavg
+sudo journalctl -k --since "10 min ago" --no-pager | grep -i "fork rejected"</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Set <code>podPidsLimit</code> on every node pool.</li>
+<li>Prefer HTTP or gRPC probes over exec probes.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A low limit breaks JVM and database pods; test on one pool.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 1.2.5</span>Kubelet Failing to Start or Crash Looping</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 40 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Nodes</span> <span class="badge optional">Kubelet</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>systemctl status kubelet</code> shows <code>activating (auto-restart)</code>.</li>
+<li>The node is <code>NotReady</code> after a reboot, upgrade or config change.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Log clue</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Swap enabled</td>
+<td><code>running with swap on is not supported</code></td>
+</tr>
+<tr>
+<td>Removed flag after upgrade</td>
+<td><code>unknown flag</code></td>
+</tr>
+<tr>
+<td>Bad <code>config.yaml</code></td>
+<td>Failure to load the kubelet config file</td>
+</tr>
+<tr>
+<td>cgroup v1 host (1.35+)</td>
+<td>Refuses to start, <code>failCgroupV1</code> defaults to true</td>
+</tr>
+<tr>
+<td>containerd not reachable</td>
+<td>Error on the CRI socket</td>
+</tr>
+<tr>
+<td>Expired client certificate</td>
+<td><code>x509</code> errors</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Any cluster node</span></div><pre><code>journalctl -u kubelet -b --no-pager | tail -60
+systemctl cat kubelet</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root or <code>systemd-journal</code> group</li><li><strong>What it does:</strong> Shows the exit reason and unit drop-ins.</li><li><strong>Why run it:</strong> The last lines name the fault.</li><li><strong>When to use it:</strong> The kubelet restarts repeatedly.</li><li><strong>Expected output:</strong> One error repeated on each restart.</li><li><strong>How to interpret:</strong> Flag error: fix <code>/var/lib/kubelet/kubeadm-flags.env</code>. CRI error: <a href="1-2-node-troubleshooting.html#s6">Container Runtime</a>.</li></ul>
+<div class="code"><div class="code-head"><span>Any cluster node</span></div><pre><code>swapon --show
+stat -fc %T /sys/fs/cgroup
+sudo crictl info | grep -i cgroup
+grep cgroupDriver /var/lib/kubelet/config.yaml
+sudo openssl x509 -in /var/lib/kubelet/pki/kubelet-client-current.pem -noout -enddate</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root</li><li><strong>What it does:</strong> Checks swap, cgroup version, drivers and certificate expiry.</li><li><strong>Why run it:</strong> These host conditions stop most kubelets.</li><li><strong>When to use it:</strong> The log is unclear or the node rebooted.</li><li><strong>Expected output:</strong> No swap, <code>cgroup2fs</code>, systemd driver, future <code>notAfter</code>.</li><li><strong>How to interpret:</strong> <code>tmpfs</code> means cgroup v1. Past <code>notAfter</code>: <a href="1-1-cluster-health-control-plane.html#s9">Expired Certificates</a>.</li></ul>
+<div class="callout s4"><span class="c-title">RKE2 has no kubelet unit</span>
+<p>Read <code>/var/lib/rancher/rke2/agent/logs/kubelet.log</code>. Set <code>kubelet-arg</code> in <code>/etc/rancher/rke2/config.yaml</code>.</p>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the last error before the exit.</li>
+<li>Ask what changed: reboot, package, config or certificate.</li>
+<li>Compare files with a healthy node.</li>
+<li>Fix one cause, restart, read the log again.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The cause is the error that repeats on every restart.</p>
+<h3>6. Resolution</h3>
+<p>Swap example. First confirm free memory exceeds used swap, or processes may be OOM killed.</p>
+<div class="code"><div class="code-head"><span>Any cluster node <span class="badge md">Modifying</span></span></div><pre><code>sudo swapoff -a
+sudo sed -i.bak '/\sswap\s/ s/^/#/' /etc/fstab
+sudo systemctl restart kubelet</code></pre></div>
+<ul>
+<li>Config error: back up <code>config.yaml</code>, then correct it.</li>
+<li>cgroup driver: drain, then set <code>systemd</code> in both kubelet and containerd.</li>
+<li>cgroup v1: move to cgroup v2. <code>failCgroupV1: false</code> is a stopgap.</li>
+</ul>
+<p>Rollback: restore <code>/etc/fstab.bak</code> or the config backup.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Any cluster node <span class="badge enduser">Read-only</span></span></div><pre><code>systemctl show kubelet -p ActiveState -p NRestarts
+curl -s http://127.0.0.1:10248/healthz</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Check removed kubelet flags before each upgrade.</li>
+<li>Disable swap in the node image.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Changing the cgroup driver under running pods breaks sandboxes.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 1.2.6</span>Container Runtime Failures (containerd and CRI)</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 15 to 40 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">containerd</span> <span class="badge optional">Nodes</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>Ready=False</code> with a container runtime message, or <code>PLEG is not healthy</code>.</li>
+<li><code>unknown service runtime.v1.RuntimeService</code> appears in the kubelet log.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>containerd stopped or config invalid</td>
+<td>Unit failed</td>
+</tr>
+<tr>
+<td>CRI plugin disabled</td>
+<td><code>disabled_plugins</code> contains <code>cri</code></td>
+</tr>
+<tr>
+<td>Pause image cannot be pulled</td>
+<td><code>FailedCreatePodSandBox</code> events</td>
+</tr>
+<tr>
+<td>Settings under 1.x plugin names</td>
+<td>Missing in the effective config</td>
+</tr>
+<tr>
+<td>Full disk or stalled I/O</td>
+<td>Slow CRI calls</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Any cluster node</span></div><pre><code>journalctl -u containerd --no-pager | tail -40
+sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock info | head -40
+sudo ctr -n k8s.io containers list | head</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root</li><li><strong>What it does:</strong> Tests the CRI API and containerd itself.</li><li><strong>Why run it:</strong> Separates daemon faults from CRI faults.</li><li><strong>When to use it:</strong> The node message names the runtime.</li><li><strong>Expected output:</strong> <code>RuntimeReady</code> and <code>NetworkReady</code> are <code>true</code>.</li><li><strong>How to interpret:</strong> <code>ctr</code> works but <code>crictl</code> fails: CRI plugin. Both fail: daemon. <code>NetworkReady</code> false: <a href="1-4-networking.html#s10">CNI failure</a>.</li></ul>
+<div class="code"><div class="code-head"><span>Any cluster node</span></div><pre><code>containerd --version
+sudo containerd config dump | grep -nE "SystemdCgroup|sandbox =|disabled_plugins"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root</li><li><strong>What it does:</strong> Shows the version and effective config.</li><li><strong>Why run it:</strong> Settings under a wrong section have no effect.</li><li><strong>When to use it:</strong> containerd was upgraded or its config changed.</li><li><strong>Expected output:</strong> <code>SystemdCgroup = true</code> and a pullable pause image.</li><li><strong>How to interpret:</strong> Setting missing from the dump: wrong plugin section or <code>version</code>.</li></ul>
+<div class="callout s4"><span class="c-title">RKE2</span>
+<p>Socket: <code>/run/k3s/containerd/containerd.sock</code>. <code>config.toml</code> is generated, so customise <code>/var/lib/rancher/rke2/agent/etc/containerd/config-v3.toml.tmpl</code>.</p>
+</div>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check disk first: <a href="1-2-node-troubleshooting.html#s3">DiskPressure</a>.</li>
+<li>Test <code>ctr</code>, then <code>crictl</code>.</li>
+<li>Compare the config file with the dump.</li>
+<li>Pull the pause image with <code>crictl pull</code>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Failure after an upgrade: configuration. Failure under load: disk I/O or memory.</p>
+<h3>6. Resolution</h3>
+<p>Back up the config, then use the section names for your version.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>containerd 1.x (<code>version = 2</code>)</th>
+<th>containerd 2.x (<code>version = 3</code>)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Plugin</td>
+<td><code>io.containerd.grpc.v1.cri</code></td>
+<td><code>io.containerd.cri.v1.runtime</code> and <code>.images</code></td>
+</tr>
+<tr>
+<td>Pause image</td>
+<td><code>sandbox_image</code></td>
+<td><code>pinned_images</code>, key <code>sandbox</code></td>
+</tr>
+</tbody>
+</table></div>
+<div class="code"><div class="code-head"><span>/etc/containerd/config.toml (containerd 2.x excerpt)</span></div><pre><code>version = 3
+[plugins.'io.containerd.cri.v1.images'.pinned_images]
+  sandbox = 'registry.k8s.io/pause:3.10.2'
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]
+  SystemdCgroup = true</code></pre></div>
+<div class="code"><div class="code-head"><span>Any cluster node <span class="badge md">Modifying</span></span></div><pre><code>sudo cp -a /etc/containerd/config.toml /root/containerd-config.toml.bak
+sudoedit /etc/containerd/config.toml
+sudo containerd config dump &gt;/dev/null &amp;&amp; sudo systemctl restart containerd</code></pre></div>
+<p>Running containers normally survive. Rollback: restore the backup and restart.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Any cluster node <span class="badge enduser">Read-only</span></span></div><pre><code>sudo crictl info | grep -C3 -E "RuntimeReady|NetworkReady"</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>containerd 2.x migrates old configs in memory; review the dump.</li>
+<li>Mirror the pause image to an internal registry.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A bad config stops all new containers on the node; change one node at a time.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Scenario 1.2.7</span>Node Drain Blocked</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Nodes</span> <span class="badge optional">PDB</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Drain repeats <code>Cannot evict pod as it would violate the pod's disruption budget.</code></li>
+<li>A pod stays <code>Terminating</code> and drain keeps waiting.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Message or evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PDB allows 0 disruptions</td>
+<td><code>ALLOWED DISRUPTIONS</code> is 0</td>
+</tr>
+<tr>
+<td>Bare pod</td>
+<td><code>Pods that declare no controller (use --force to override)</code></td>
+</tr>
+<tr>
+<td>emptyDir</td>
+<td><code>Pods with local storage (use --delete-emptydir-data to override)</code></td>
+</tr>
+<tr>
+<td>Finalizer or long grace period</td>
+<td>Pod stays <code>Terminating</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pdb -A
+kubectl get pods -A -o wide --field-selector spec.nodeName=&lt;node-name&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>poddisruptionbudgets</code> and <code>pods</code></li><li><strong>What it does:</strong> Lists budgets and remaining pods.</li><li><strong>Why run it:</strong> Finds the blocking budget.</li><li><strong>When to use it:</strong> Drain repeats an eviction error.</li><li><strong>Expected output:</strong> <code>ALLOWED DISRUPTIONS</code> is 1 or more.</li><li><strong>How to interpret:</strong> 0 with healthy pods: budget too strict. 0 with unhealthy pods: repair the application first.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;namespace&gt; get pod &lt;pod-name&gt; -o jsonpath='{.metadata.deletionTimestamp}{"\n"}{.metadata.finalizers}{"\n"}{.metadata.ownerReferences[*].kind}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code></li><li><strong>What it does:</strong> Shows deletion time, finalizers and owner.</li><li><strong>Why run it:</strong> Separates finalizer and bare pod cases.</li><li><strong>When to use it:</strong> You know which pod blocks the drain.</li><li><strong>Expected output:</strong> An owner kind and no finalizers.</li><li><strong>How to interpret:</strong> Finalizers with a timestamp: a controller must finish. No owner: the pod will not return.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Keep the node cordoned; Ctrl+C on drain is safe.</li>
+<li>Read which pod and error repeats.</li>
+<li>Check for Pending replacement pods.</li>
+<li>Fix the application or add a replica.</li>
+<li>Rerun drain with <code>--timeout</code>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p><code>minAvailable</code> equal to the replica count, or <code>maxUnavailable: 0</code>, never allows an eviction.</p>
+<h3>6. Resolution</h3>
+<p>Add a replica (HPA: raise <code>minReplicas</code>; GitOps: change Git). First copy needed emptyDir data, which drain erases.</p>
+<div class="callout danger"><span class="c-title">Bypass options cause outage or data loss</span>
+<p><code>--disable-eviction</code> ignores every PDB. <code>--force</code> permanently deletes bare pods: get owner approval and export their manifests first.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl -n &lt;namespace&gt; scale deployment/&lt;deployment-name&gt; --replicas=&lt;current-plus-one&gt;
+kubectl drain &lt;node-name&gt; --ignore-daemonsets --delete-emptydir-data --timeout=10m</code></pre></div>
+<p>For crash-looping pods, set <code>unhealthyPodEvictionPolicy: AlwaysAllow</code> in the PDB.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get pods -A --field-selector spec.nodeName=&lt;node-name&gt;
+kubectl get pdb -A</code></pre></div>
+<p>Only DaemonSet and static pods remain. Restore the replica count.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Prefer <code>maxUnavailable: 1</code> over a fixed <code>minAvailable</code>.</li>
+<li>Alert on PDBs with 0 allowed disruptions.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Bypassing a PDB can break quorum in databases.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Procedure 1.2.8</span>Cordon, Drain and Uncordon for Maintenance</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 15 to 45 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Nodes</span> <span class="badge optional">Maintenance</span> <span class="badge optional">Production</span></p>
+<h3>Purpose</h3>
+<p>Take a node out of service for patching or reboot without dropping traffic.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>All other nodes are <code>Ready</code> with room for this node's pods.</li>
+<li>No PDB shows 0 allowed disruptions.</li>
+<li>Control-plane node: etcd is healthy, and you handle one node at a time.</li>
+<li>Storage nodes (Ceph, Longhorn): follow the vendor procedure.</li>
+</ul>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get nodes
+kubectl get pdb -A
+kubectl drain &lt;node-name&gt; --ignore-daemonsets --delete-emptydir-data --dry-run=client</code></pre></div>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Cordon to stop new pods. Running pods are not affected.</li>
+<li>Review the dry-run list for databases and emptyDir data.</li>
+<li>Drain with a timeout.</li>
+<li>Do the maintenance, then reboot if needed.</li>
+<li>Wait for <code>Ready</code>, then uncordon.</li>
+</ol>
+<div class="callout danger"><span class="c-title">emptyDir data is lost</span>
+<p><code>--delete-emptydir-data</code> permanently erases emptyDir volumes of evicted pods. Copy needed data first; uncordon does not restore it.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl cordon &lt;node-name&gt;
+kubectl drain &lt;node-name&gt; --ignore-daemonsets --delete-emptydir-data --timeout=10m</code></pre></div>
+<div class="code"><div class="code-head"><span>Any cluster node <span class="badge md">Modifying</span></span></div><pre><code>sudo systemctl reboot</code></pre></div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl wait --for=condition=Ready node/&lt;node-name&gt; --timeout=10m
+kubectl uncordon &lt;node-name&gt;</code></pre></div>
+<div class="callout s4"><span class="c-title">Managed clusters and 1.38</span>
+<p>EKS, AKS and GKE node pool upgrades cordon and drain for you. In 1.38, <code>kubectl drain</code> also writes <code>DrainInProgress</code> and <code>Drained</code> node conditions.</p>
+</div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get node &lt;node-name&gt; -o wide
+kubectl get pods -A --field-selector status.phase=Pending</code></pre></div>
+<p>The node is <code>Ready</code> without <code>SchedulingDisabled</code>, and nothing is Pending. Pods do not move back automatically.</p>
+<h3>Rollback</h3>
+<p>Stop drain with Ctrl+C and run <code>kubectl uncordon &lt;node-name&gt;</code>. Evicted pods stay on their new nodes. If drain hangs, see <a href="1-2-node-troubleshooting.html#s7">Node Drain Blocked</a>.</p>
+<h3>Production Risk</h3>
+<p><strong>Medium Risk.</strong> It becomes High when spare capacity is low or two nodes are drained together.</p>
+  </section>
+
+  <section class="chapter" id="s9">
+    <h2><span class="ch-num">Procedure 1.2.9</span>Join and Remove Worker Nodes</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 15 to 40 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kubernetes</span> <span class="badge optional">Nodes</span> <span class="badge optional">kubeadm</span> <span class="badge optional">RKE2</span></p>
+<h3>Purpose</h3>
+<p>Add worker capacity or retire a worker cleanly.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>Hostname and <code>product_uuid</code> are unique.</li>
+<li>Kubelet is not newer than the API server, and at most 3 minors older.</li>
+<li>Worker reaches the API server on 6443 (RKE2 also 9345).</li>
+<li>Swap off, cgroup v2, time synchronized, containerd running.</li>
+</ul>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Create join credentials.</li>
+<li>Join the worker.</li>
+<li>Apply labels and taints.</li>
+</ol>
+<p><strong>kubeadm.</strong> The default token lasts 24 hours. Treat the printed command as a secret.</p>
+<div class="code"><div class="code-head"><span>Kubernetes control-plane node <span class="badge md">Modifying</span></span></div><pre><code>sudo kubeadm token create --ttl 1h --print-join-command</code></pre></div>
+<div class="code"><div class="code-head"><span>Kubernetes worker node <span class="badge md">Modifying</span></span></div><pre><code>sudo kubeadm join &lt;api-endpoint&gt;:6443 --token &lt;token&gt; --discovery-token-ca-cert-hash sha256:&lt;hash&gt;</code></pre></div>
+<p><strong>RKE2.</strong> Read the token from <code>/var/lib/rancher/rke2/server/node-token</code> on a server. Install the same RKE2 version, then configure the agent.</p>
+<div class="code"><div class="code-head"><span>/etc/rancher/rke2/config.yaml on the worker</span></div><pre><code>server: https://&lt;rke2-server&gt;:9345
+token: &lt;node-token&gt;</code></pre></div>
+<div class="code"><div class="code-head"><span>Kubernetes worker node <span class="badge md">Modifying</span></span></div><pre><code>sudo systemctl enable --now rke2-agent</code></pre></div>
+<p><strong>Managed.</strong> Scale the node group with the provider tool.</p>
+<h3>Remove a Worker</h3>
+<div class="callout danger"><span class="c-title">Removal wipes the node</span>
+<p>Copy local and emptyDir data off first. Reset and uninstall erase node state; the only way back is a new join.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl drain &lt;node-name&gt; --ignore-daemonsets --delete-emptydir-data --timeout=10m</code></pre></div>
+<div class="code"><div class="code-head"><span>Kubernetes worker node <span class="badge mandatory">Destructive</span></span></div><pre><code>sudo kubeadm reset                          # kubeadm
+sudo /usr/local/bin/rke2-uninstall.sh       # RKE2 tarball install, RPM: /usr/bin</code></pre></div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl delete node &lt;node-name&gt;</code></pre></div>
+<p><code>kubeadm reset</code> leaves <code>/etc/cni/net.d</code> and kube-proxy rules; clean them before reuse.</p>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get nodes -o wide
+kubectl get pods -A -o wide --field-selector spec.nodeName=&lt;node-name&gt;</code></pre></div>
+<p>A new node is <code>Ready</code> and its CNI and kube-proxy pods run. If not, see <a href="1-1-cluster-health-control-plane.html#s7">Node Registration Failures</a>.</p>
+<h3>Rollback</h3>
+<ul>
+<li>Failed join: run <code>kubeadm reset</code>, fix the cause, join again.</li>
+<li>Drained but not reset: <code>kubectl uncordon &lt;node-name&gt;</code>.</li>
+</ul>
+<h3>Production Risk</h3>
+<p><strong>High Risk.</strong> Resetting the wrong host destroys a healthy node, so confirm <code>hostname</code> first.</p>
+  </section>
+
+  <section class="chapter" id="s10">
+    <h2><span class="ch-num">Procedure 1.2.10</span>Linux Diagnostics for a Kubernetes Node</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 5 to 10 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Linux</span> <span class="badge optional">Nodes</span> <span class="badge optional">Troubleshooting</span> <span class="badge optional">Production</span></p>
+<h3>Purpose</h3>
+<p>Find the exhausted resource in the first five minutes over SSH.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>Root on Ubuntu 22.04 or later (cgroup v2).</li>
+<li><code>iostat</code> needs the <code>sysstat</code> package.</li>
+<li>No SSH: <code>kubectl debug node/&lt;node-name&gt; -it --image=ubuntu --profile=sysadmin</code>, then <code>chroot /host</code>.</li>
+</ul>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Pressure and load.</li>
+<li>Disk and kernel errors.</li>
+<li>Network tables, cgroups and time.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Any cluster node</span></div><pre><code>uptime
+head /proc/pressure/cpu /proc/pressure/memory /proc/pressure/io
+free -m
+vmstat 1 5</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> shell access</li><li><strong>What it does:</strong> Shows load, stall percentages, memory and swapping.</li><li><strong>Why run it:</strong> PSI shows waiting, which utilization hides.</li><li><strong>When to use it:</strong> Always first.</li><li><strong>Expected output:</strong> PSI <code>avg10</code> near 0 and <code>available</code> memory left.</li><li><strong>How to interpret:</strong> High load with low CPU PSI but high <code>io</code>: blocked on disk. Memory <code>full</code> above 0: reclaim stalls.</li></ul>
+<div class="code"><div class="code-head"><span>Any cluster node</span></div><pre><code>df -h; df -i
+iostat -xz 1 3
+sudo dmesg -T --level=emerg,alert,crit,err | tail -30</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root for kernel log</li><li><strong>What it does:</strong> Shows space, inodes, device latency and kernel errors.</li><li><strong>Why run it:</strong> Disk faults look like kubelet faults.</li><li><strong>When to use it:</strong> <code>io</code> pressure is high or writes fail.</li><li><strong>Expected output:</strong> Low <code>await</code> and no I/O errors.</li><li><strong>How to interpret:</strong> I/O errors or read-only remount: replace the node. High <code>await</code>: <a href="1-7-resource-performance.html#s11">Disk I/O Bottlenecks</a>.</li></ul>
+<div class="code"><div class="code-head"><span>Any cluster node</span></div><pre><code>ss -s
+sudo sysctl net.netfilter.nf_conntrack_count net.netfilter.nf_conntrack_max
+systemd-cgtop -b -n 2 | tail -20
+timedatectl</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> root</li><li><strong>What it does:</strong> Shows sockets, conntrack use, busy cgroups and time sync.</li><li><strong>Why run it:</strong> These limits fail silently.</li><li><strong>When to use it:</strong> Connections drop or TLS fails.</li><li><strong>Expected output:</strong> Count well below max; clock synchronized.</li><li><strong>How to interpret:</strong> Count near max: new connections drop, see <a href="1-4-networking.html#s13">Egress</a>. Not synchronized: fix chrony or timesyncd.</li></ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Finding</th>
+<th>Next chapter</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Memory <code>full</code> pressure or OOM kills</td>
+<td><a href="1-2-node-troubleshooting.html#s2">MemoryPressure</a></td>
+</tr>
+<tr>
+<td>Filesystem or inodes full</td>
+<td><a href="1-2-node-troubleshooting.html#s3">DiskPressure</a></td>
+</tr>
+<tr>
+<td>Task count near <code>pid_max</code></td>
+<td><a href="1-2-node-troubleshooting.html#s4">PIDPressure</a></td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout s4"><span class="c-title">PSI from the API</span>
+<p>Since 1.36, kubelet PSI metrics are GA. Read them at <code>/api/v1/nodes/&lt;node-name&gt;/proxy/stats/summary</code> without SSH.</p>
+</div>
+<h3>Verification</h3>
+<p>Repeat the first block. <code>avg10</code> falls first; <code>avg300</code> confirms recovery.</p>
+<h3>Rollback</h3>
+<p>Nothing changes on the host. Delete any <code>node-debugger-</code> pod.</p>
+<h3>Production Risk</h3>
+<p><strong>Low Risk.</strong> Read-only, but a <code>sysadmin</code> debug pod is privileged.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://kubernetes.io/docs/concepts/architecture/nodes/" target="_blank" rel="noopener">Nodes</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/" target="_blank" rel="noopener">Node-pressure eviction</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/administer-cluster/reserve-compute-resources/" target="_blank" rel="noopener">Reserve compute resources</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/policy/pid-limiting/" target="_blank" rel="noopener">Process ID limits</a></li>
+<li><a href="https://kubernetes.io/docs/reference/config-api/kubelet-config.v1beta1/" target="_blank" rel="noopener">Kubelet configuration reference</a></li>
+<li><a href="https://kubernetes.io/docs/setup/production-environment/container-runtimes/" target="_blank" rel="noopener">Container runtimes</a></li>
+<li><a href="https://github.com/containerd/containerd/blob/main/docs/cri/config.md" target="_blank" rel="noopener">containerd CRI configuration</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/administer-cluster/safely-drain-node/" target="_blank" rel="noopener">Safely drain a node</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/run-application/configure-pdb/" target="_blank" rel="noopener">Disruption budgets</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/adding-linux-nodes/" target="_blank" rel="noopener">Adding Linux worker nodes</a></li>
+<li><a href="https://kubernetes.io/docs/reference/instrumentation/understand-psi-metrics/" target="_blank" rel="noopener">PSI metrics</a></li>
+<li><a href="https://docs.rke2.io/advanced" target="_blank" rel="noopener">RKE2 advanced options</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

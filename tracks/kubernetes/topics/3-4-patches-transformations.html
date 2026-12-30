@@ -1,0 +1,913 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Patches &amp; Transformations · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="3-4-patches-transformations.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 3 · Kustomize · 3.4</div>
+    <h1>Patches &amp; Transformations</h1>
+    <p>Strategic merge, JSON 6902, targets, namespace, names, labels, images and replicas.</p>
+    <div class="hero-chips"><span>Kustomize</span><span>Troubleshooting</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>This page covers patches and transformers that fail, miss their target or change too much. Errors were reproduced with Kustomize 5.8.1.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>unable to parse SM or JSON patch</code></td>
+<td><code>kustomize build &lt;overlay-path&gt;</code></td>
+<td><a href="3-4-patches-transformations.html#s1">Strategic Merge</a></td>
+</tr>
+<tr>
+<td><code>doc is missing path</code></td>
+<td>Check path and <code>~1</code> escaping</td>
+<td><a href="3-4-patches-transformations.html#s2">JSON 6902</a></td>
+</tr>
+<tr>
+<td><code>no matches for Id</code>, or no change at all</td>
+<td>Diff base and overlay</td>
+<td><a href="3-4-patches-transformations.html#s3">Target Not Found</a></td>
+</tr>
+<tr>
+<td>Sidecar, tolerations or args vanished</td>
+<td>Diff base and overlay</td>
+<td><a href="3-4-patches-transformations.html#s4">List Merging</a></td>
+</tr>
+<tr>
+<td>RBAC broken after a namespace change</td>
+<td>Check <code>subjects</code></td>
+<td><a href="3-4-patches-transformations.html#s5">Namespace</a></td>
+</tr>
+<tr>
+<td>Backend or reference not found</td>
+<td>Compare names</td>
+<td><a href="3-4-patches-transformations.html#s6">Prefix and Suffix</a></td>
+</tr>
+<tr>
+<td><code>field is immutable</code></td>
+<td><code>kubectl diff</code></td>
+<td><a href="3-4-patches-transformations.html#s7">Labels and Selectors</a></td>
+</tr>
+<tr>
+<td>Old image tag</td>
+<td><code>grep image:</code> in the render</td>
+<td><a href="3-4-patches-transformations.html#s8">Images</a></td>
+</tr>
+<tr>
+<td>Wrong replica count</td>
+<td>Check for an HPA</td>
+<td><a href="3-4-patches-transformations.html#s9">Replicas</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Scenario 3.4.1</span>Strategic Merge Patch Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Troubleshooting</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Build fails with <code>unable to parse SM or JSON patch from [patch: ...]</code>.</li>
+<li>Build passes, but the pod gains a second container or loses all containers.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Bad indentation, or missing <code>metadata.name</code></td>
+<td><code>unable to parse SM or JSON patch</code></td>
+</tr>
+<tr>
+<td>Missing <code>apiVersion</code></td>
+<td><code>no matches for Id Deployment.[noVer].[noGrp]/...</code></td>
+</tr>
+<tr>
+<td>Container <code>name</code> misspelled</td>
+<td>New container added beside the real one</td>
+</tr>
+<tr>
+<td>Container <code>name</code> omitted</td>
+<td>Renders <code>containers: []</code></td>
+</tr>
+<tr>
+<td><code>spec.containers</code> instead of <code>spec.template.spec.containers</code></td>
+<td>Unknown field added silently</td>
+</tr>
+<tr>
+<td>Volume type changed without <code>null</code> on the old one</td>
+<td>Two volume sources in one volume</td>
+</tr>
+<tr>
+<td>Multi-document patch file with <code>target</code></td>
+<td><code>Multiple Strategic-Merge Patches in one</code> ... <code>is not allowed</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>diff &lt;(kustomize build base) &lt;(kustomize build &lt;overlay-path&gt;)</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout</li><li><strong>What it does:</strong> Shows the exact effect of all patches.</li><li><strong>Why run it:</strong> Kustomize accepts many wrong patches silently.</li><li><strong>When to use it:</strong> Build passes but the result looks wrong.</li><li><strong>Expected output:</strong> Only the fields you patched.</li><li><strong>How to interpret:</strong> A new <code>name:</code> under containers is a spelling fault. Removed containers mean <code>name</code> is missing.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build &lt;overlay-path&gt; | kubeconform -strict -summary</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>kubeconform</code> and access to its schema source</li><li><strong>What it does:</strong> Validates the render against Kubernetes schemas.</li><li><strong>Why run it:</strong> Catches misplaced fields that Kustomize ignores.</li><li><strong>When to use it:</strong> Before every apply.</li><li><strong>Expected output:</strong> <code>Invalid: 0, Errors: 0</code>.</li><li><strong>How to interpret:</strong> <code>additional properties 'containers' not allowed</code> gives the wrong level. It does not catch empty or duplicate containers.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Parse error: check indentation and the three identity fields.</li>
+<li>No error: diff base and overlay.</li>
+<li>Compare container names with the base.</li>
+<li>Validate with <code>kubeconform</code>, then <code>kubectl diff</code>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Parse errors are identity or YAML faults. Silent results are wrong merge keys or a wrong field level.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>Correct strategic merge patch</span></div><pre><code>patches:
+- patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: checkout-api
+    spec:
+      template:
+        spec:
+          containers:
+          - name: api          # merge key, must match the base
+            resources:
+              limits:
+                memory: 1Gi
+          volumes:
+          - name: cache
+            emptyDir: null     # remove the old source first
+            persistentVolumeClaim:
+              claimName: checkout-cache</code></pre></div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kustomize build &lt;overlay-path&gt; | kubeconform -strict -summary
+kubectl diff -k &lt;overlay-path&gt;</code></pre></div>
+<p>Validation passes and only the intended fields change.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Run <code>kubeconform -strict</code> on every overlay in CI.</li>
+<li>Compare container counts with the base in review.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A pod template change triggers a rollout. Roll back with <code>git revert</code>.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Scenario 3.4.2</span>JSON 6902 Patch Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Troubleshooting</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>replace operation does not apply: doc is missing path: ...: missing value</code>.</li>
+<li>The patch applies, but to the wrong container or field.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/</code> in a label key not escaped</td>
+<td><code>doc is missing path: /metadata/labels/app.kubernetes.io/name</code></td>
+</tr>
+<tr>
+<td><code>remove</code> on a missing key</td>
+<td><code>Unable to remove nonexistent key</code></td>
+</tr>
+<tr>
+<td>Index out of range, or shifted by an earlier <code>remove</code></td>
+<td><code>Unable to access invalid index</code></td>
+</tr>
+<tr>
+<td>No <code>target</code></td>
+<td><code>must specify a target for JSON patch</code></td>
+</tr>
+<tr>
+<td>Unquoted inline list: <code>&quot;[{op: replace, ...}]&quot;</code></td>
+<td><code>unable to parse SM or JSON patch</code></td>
+</tr>
+<tr>
+<td>No leading <code>/</code> in <code>path</code></td>
+<td>Silent: writes a top-level <code>replicas</code></td>
+</tr>
+<tr>
+<td><code>add</code> on an existing map</td>
+<td>Silent: replaces the whole map</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build base | kustomize cfg grep "kind=Deployment"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout</li><li><strong>What it does:</strong> Prints only the Deployments before patching.</li><li><strong>Why run it:</strong> JSON paths must match this exact structure.</li><li><strong>When to use it:</strong> Any <code>missing path</code> or index error.</li><li><strong>Expected output:</strong> The field exists at the path you wrote.</li><li><strong>How to interpret:</strong> Count list positions from 0. The <code>config.kubernetes.io/index</code> annotations come from the tool, not your manifest.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>diff &lt;(kustomize build base) &lt;(kustomize build &lt;overlay-path&gt;)</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout</li><li><strong>What it does:</strong> Shows what the operations changed.</li><li><strong>Why run it:</strong> Finds silent overwrites and wrong indexes.</li><li><strong>When to use it:</strong> Build passes but the result is wrong.</li><li><strong>Expected output:</strong> One change per operation.</li><li><strong>How to interpret:</strong> Lost annotations mean <code>add</code> replaced the map. A new top-level field means the leading slash is missing.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Copy the path from the error.</li>
+<li>Walk it through the base render, one segment at a time.</li>
+<li>Escape keys: <code>/</code> becomes <code>~1</code>, <code>~</code> becomes <code>~0</code>.</li>
+<li>Check index order when several operations edit one list.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The path in the error is the path Kustomize looked for. The first segment missing from the render is the cause.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>JSON 6902 patch with escaping and an index guard</span></div><pre><code>patches:
+- target:
+    group: apps
+    version: v1
+    kind: Deployment
+    name: checkout-api
+  patch: |-
+    - op: test
+      path: /spec/template/spec/containers/0/name
+      value: api
+    - op: replace
+      path: /spec/template/spec/containers/0/image
+      value: registry.example.com/payments/checkout-api:1.8.3
+    - op: add
+      path: /metadata/labels/example.com~1tier
+      value: critical
+    - op: add
+      path: /spec/template/spec/containers/0/env/-
+      value:
+        name: FEATURE_X
+        value: "true"</code></pre></div>
+<p><code>test</code> stops the build when the order changes: <code>testing value ... failed: test failed</code>.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kustomize build &lt;overlay-path&gt; | grep -E "image:|example.com/tier|FEATURE_X"
+kustomize build &lt;overlay-path&gt; | kubeconform -strict</code></pre></div>
+<p>All values appear and types are valid. A quoted <code>&quot;9&quot;</code> for <code>replicas</code> fails here, not in the build.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Prefer strategic merge for containers: it matches by name.</li>
+<li>Put a <code>test</code> operation before every index-based change.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> An index can hit the wrong container after a base change.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Scenario 3.4.3</span>Patch Target Not Found</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 5 to 15 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">GitOps</span> <span class="badge optional">Troubleshooting</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>no resource matches strategic merge patch &quot;Deployment.v1.apps/checkout.[noNs]&quot;</code>.</li>
+<li>Or no error at all: a patch with <code>target</code> has no effect.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Behaviour</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Wrong name or <code>apiVersion</code> in a patch without <code>target</code></td>
+<td>Build fails</td>
+</tr>
+<tr>
+<td><code>target</code> matches nothing</td>
+<td><strong>Silent</strong>, exit code 0</td>
+</tr>
+<tr>
+<td><code>name: checkout</code> meant as a prefix</td>
+<td>Silent: the pattern must match the full name</td>
+</tr>
+<tr>
+<td><code>kind: deployment</code></td>
+<td>Silent: case-sensitive</td>
+</tr>
+<tr>
+<td><code>version: apps/v1</code></td>
+<td>Silent: use <code>group: apps</code> and <code>version: v1</code></td>
+</tr>
+<tr>
+<td><code>namespace</code> that the same file sets</td>
+<td>No match: patches run first</td>
+</tr>
+<tr>
+<td>Generated name with hash</td>
+<td>Silent: use the name without hash</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build &lt;base-path&gt; | grep -E "^apiVersion:|^kind:|^  name(space)?:"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout</li><li><strong>What it does:</strong> Lists identities of the patch input.</li><li><strong>Why run it:</strong> These are the values a patch can match.</li><li><strong>When to use it:</strong> Any missed target.</li><li><strong>Expected output:</strong> The kind, name and namespace in your patch.</li><li><strong>How to interpret:</strong> Any difference, including case, is the cause. With several layers, build the layer directly below the patch.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build &lt;overlay-path&gt; &gt; /tmp/with.yaml; echo "exit $?"
+diff &lt;(kustomize build &lt;base-path&gt;) /tmp/with.yaml</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout</li><li><strong>What it does:</strong> Prints the exit code and the overlay effect.</li><li><strong>Why run it:</strong> A silent miss still exits with 0.</li><li><strong>When to use it:</strong> The build passes but the patch seems ignored.</li><li><strong>Expected output:</strong> The patched field in the diff.</li><li><strong>How to interpret:</strong> Field missing with exit 0 proves a silent target miss.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Error or silence? This tells you if <code>target</code> is used.</li>
+<li>Compare kind, group, version and name with the base render.</li>
+<li>Remove <code>target</code> fields one by one until it matches.</li>
+<li>Restore a target that is exact enough.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The <code>target</code> field that makes it match again when removed is the cause.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>Targets that match</span></div><pre><code>patches:
+- path: probes.yaml
+  target:
+    group: apps
+    version: v1
+    kind: Deployment
+    name: checkout-.*        # full-match regular expression
+- path: annotations.yaml
+  target:
+    kind: Service
+    labelSelector: app.kubernetes.io/part-of=payments</code></pre></div>
+<p>For one object, omit <code>target</code> and use a strategic merge patch. A miss then fails the build.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>diff &lt;(kustomize build &lt;base-path&gt;) &lt;(kustomize build &lt;overlay-path&gt;)</code></pre></div>
+<p>The change appears on every intended object, and on no other.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Assert critical values in CI with <code>grep</code> on the render.</li>
+<li>Avoid <code>.*</code> targets: they also match objects added later.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Low Risk.</strong> A broad pattern raises this to Medium: it can restart many workloads.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Scenario 3.4.4</span>List Merging Replaces Data</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">CRD</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>After a patch, a sidecar, toleration or argument is gone.</li>
+<li>The same patch works on a Deployment but wipes containers in a custom resource.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>List</th>
+<th>Merge behaviour (verified)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>containers</code>, <code>env</code>, <code>volumes</code></td>
+<td>Merged by <code>name</code></td>
+</tr>
+<tr>
+<td>Container <code>ports</code></td>
+<td>Merged by <code>containerPort</code>: a new number adds a port</td>
+</tr>
+<tr>
+<td>Service <code>ports</code></td>
+<td>Merged by <code>port</code>: a new number adds a port</td>
+</tr>
+<tr>
+<td><code>args</code>, <code>tolerations</code></td>
+<td>Replaced</td>
+</tr>
+<tr>
+<td>Any list in a CRD, such as Argo Rollouts</td>
+<td>Replaced: Kustomize has no schema</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>diff &lt;(kustomize build base) &lt;(kustomize build &lt;overlay-path&gt;) | grep "^&lt;"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout</li><li><strong>What it does:</strong> Lists only lines that the overlay removed or changed.</li><li><strong>Why run it:</strong> Lost list items show up here.</li><li><strong>When to use it:</strong> After any patch that contains a list.</li><li><strong>Expected output:</strong> Only values you meant to replace.</li><li><strong>How to interpret:</strong> A removed <code>- name:</code> or <code>image:</code> without replacement means the list was replaced, not merged.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl explain &lt;resource&gt;.spec --recursive | head -60
+kubectl api-resources --api-group=&lt;api-group&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on the API discovery and OpenAPI endpoints</li><li><strong>What it does:</strong> Shows list fields and the API group of a type.</li><li><strong>Why run it:</strong> A custom group means no built-in merge keys.</li><li><strong>When to use it:</strong> The object is not a built-in kind.</li><li><strong>Expected output:</strong> List fields are marked with <code>[]</code>.</li><li><strong>How to interpret:</strong> Custom group plus list field: use JSON 6902 or supply a schema.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Find the lost items in the diff.</li>
+<li>Built-in kind: check the merge key in the table.</li>
+<li>CRD: assume replacement for every list.</li>
+<li>Choose JSON 6902 for one change, a schema for repeated use.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Kustomize merges only with a merge key in its schema. CRD <code>x-kubernetes-list-map-keys</code> alone did not enable merging in 5.8.1.</p>
+<h3>6. Resolution</h3>
+<p><strong>Option A, JSON 6902:</strong> lists stay intact.</p>
+<div class="code"><div class="code-head"><span>Patch one container in a CRD</span></div><pre><code>patches:
+- target:
+    group: argoproj.io
+    kind: Rollout
+    name: checkout-api
+  patch: |-
+    - op: test
+      path: /spec/template/spec/containers/0/name
+      value: api
+    - op: add
+      path: /spec/template/spec/containers/0/resources
+      value:
+        limits:
+          memory: 1Gi</code></pre></div>
+<p><strong>Option B, schema:</strong> reference it with <code>openapi: {path: schema.json}</code> in the kustomization.</p>
+<div class="code"><div class="code-head"><span>schema.json: merge key for Rollout containers</span></div><pre><code>{"definitions": {"v1alpha1.Rollout": {
+  "type": "object",
+  "x-kubernetes-group-version-kind": [
+    {"group": "argoproj.io", "version": "v1alpha1", "kind": "Rollout"}],
+  "properties": {"spec": {"properties": {"template": {"properties": {
+    "spec": {"properties": {"containers": {
+      "type": "array",
+      "items": {"type": "object"},
+      "x-kubernetes-patch-merge-key": "name",
+      "x-kubernetes-patch-strategy": "merge"
+    }}}}}}}}}}}</code></pre></div>
+<p>To replace a merged list on purpose, add <code>- $patch: replace</code> as a list item.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kustomize build &lt;overlay-path&gt; | grep -E "^ +(- )?(name|image):"
+kubectl diff -k &lt;overlay-path&gt;</code></pre></div>
+<p>All containers from the base are present, each with an image.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Repeat the full list when you patch <code>args</code> or <code>tolerations</code>.</li>
+<li>Keep the schema in the base: overlays inherited it in our test.</li>
+<li>Fail CI when the container count drops.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A dropped sidecar or toleration can pass validation and fail only at runtime.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 3.4.5</span>Namespace Transformation Problems</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 25 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">RBAC</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Pods get <code>Forbidden</code> errors after an overlay changes the namespace.</li>
+<li><code>namespace transformation produces ID conflict</code>.</li>
+<li>Traffic or policies still point to the old namespace.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Object</th>
+<th>What <code>namespace:</code> does (verified)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Namespaced objects</td>
+<td>Overwrites any existing namespace</td>
+</tr>
+<tr>
+<td><code>Namespace</code> object</td>
+<td>Renames it</td>
+</tr>
+<tr>
+<td>RoleBinding subject <code>default</code></td>
+<td>Updated</td>
+</tr>
+<tr>
+<td>Subject matching a ServiceAccount in the build</td>
+<td>Updated</td>
+</tr>
+<tr>
+<td>Other subjects</td>
+<td>Unchanged</td>
+</tr>
+<tr>
+<td>Cluster-scoped custom resource, such as ClusterIssuer</td>
+<td>Wrongly gets <code>metadata.namespace</code></td>
+</tr>
+<tr>
+<td>URLs in ConfigMaps, <code>namespaceSelector</code> labels</td>
+<td>Unchanged</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build &lt;overlay-path&gt; | grep -nE "namespace:|\.svc|metadata.name:"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout</li><li><strong>What it does:</strong> Lists every namespace reference in the render.</li><li><strong>Why run it:</strong> Finds leftovers and wrong rewrites.</li><li><strong>When to use it:</strong> After any <code>namespace</code> change.</li><li><strong>Expected output:</strong> Only the target namespace and known external ones.</li><li><strong>How to interpret:</strong> The old name in <code>subjects</code>, URLs or selectors is a leftover that you must patch.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl auth can-i list configmaps -n payments --as=system:serviceaccount:payments:checkout-api</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>impersonate</code> on ServiceAccounts</li><li><strong>What it does:</strong> Tests the ServiceAccount's access.</li><li><strong>Why run it:</strong> Confirms if the binding subject is correct.</li><li><strong>When to use it:</strong> The application logs <code>Forbidden</code>.</li><li><strong>Expected output:</strong> <code>yes</code> for a permission the Role grants.</li><li><strong>How to interpret:</strong> <code>no</code>: compare the RoleBinding subject namespace with the ServiceAccount namespace.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>List the namespaces in the render.</li>
+<li>Check <code>subjects</code> in every binding.</li>
+<li>Search data and selectors for the old name.</li>
+<li>For an ID conflict, find two objects that differ only by namespace.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>A subject keeps its old namespace when its ServiceAccount is not in the build, or has a different namespace there.</p>
+<h3>6. Resolution</h3>
+<ul>
+<li>Omit <code>namespace</code> in the base, for both ServiceAccount and subject.</li>
+<li>Move cluster-scoped objects to a kustomization without <code>namespace:</code>.</li>
+<li>Patch URLs and <code>namespaceSelector</code> labels explicitly.</li>
+</ul>
+<div class="code"><div class="code-head"><span>Split scopes</span></div><pre><code>apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- app            # sets namespace: payments
+- issuer.yaml    # ClusterIssuer, not transformed</code></pre></div>
+<div class="callout danger"><span class="c-title">Changing a live namespace creates new objects</span>
+<p>Objects cannot move between namespaces. New ones are created, and pruning deletes the old ones, including PVCs. Back up data and disable pruning until the new workload is verified. Rollback: <code>git revert</code> before pruning.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kustomize build &lt;overlay-path&gt; | grep "namespace:" | sort | uniq -c
+kubectl diff -k &lt;overlay-path&gt;</code></pre></div>
+<p>Only expected namespaces appear.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Set <code>namespace</code> once, in the outermost layer.</li>
+<li>Avoid <code>setRoleBindingSubjects: allServiceAccounts</code>: it also rewrote a <code>monitoring</code> subject.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A namespace change is a migration, not an edit.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 3.4.6</span>namePrefix and nameSuffix Problems</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Networking</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>HTTPRoute or another custom resource points to a Service that does not exist.</li>
+<li>After adding a prefix, old and new workloads run side by side.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Reference</th>
+<th>Updated by prefix (verified)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Ingress backend, HPA <code>scaleTargetRef</code>, ConfigMap refs</td>
+<td>Yes, if the target is in the build</td>
+</tr>
+<tr>
+<td>Ingress <code>secretName</code> for a Secret outside the build</td>
+<td>No</td>
+</tr>
+<tr>
+<td>HTTPRoute <code>backendRefs</code> and other CRD fields</td>
+<td>No</td>
+</tr>
+<tr>
+<td>Label values and selectors</td>
+<td>No</td>
+</tr>
+<tr>
+<td><code>Namespace</code> and CRD names</td>
+<td>Not renamed</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build &lt;overlay-path&gt; | grep -nE "^kind:|name:|Name:"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout</li><li><strong>What it does:</strong> Lists object names and references.</li><li><strong>Why run it:</strong> Shows references without the prefix.</li><li><strong>When to use it:</strong> After adding or changing a prefix or suffix.</li><li><strong>Expected output:</strong> References match rendered object names.</li><li><strong>How to interpret:</strong> An unprefixed reference to a prefixed object is broken. Unprefixed references to external objects are correct.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n &lt;namespace&gt; get svc,endpointslices
+kubectl -n &lt;namespace&gt; describe httproute &lt;route-name&gt;</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on Services, EndpointSlices and HTTPRoutes</li><li><strong>What it does:</strong> Shows live Services, endpoints and route status.</li><li><strong>Why run it:</strong> Confirms which backend is missing.</li><li><strong>When to use it:</strong> Traffic fails after the rename.</li><li><strong>Expected output:</strong> <code>ResolvedRefs</code> is <code>True</code>.</li><li><strong>How to interpret:</strong> Reason <code>BackendNotFound</code> means the route uses the old name. Two Services mean the old objects remain.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>List names and references in the render.</li>
+<li>Separate references into in-build and external.</li>
+<li>For broken custom fields, add a <code>nameReference</code> rule.</li>
+<li>Check that the prefix gives valid lower-case names.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Kustomize updates only fields it knows. Every broken reference is a field outside its default configuration.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>kustomization.yaml (extract)</span></div><pre><code>namePrefix: eu-
+configurations:
+- name-refs.yaml</code></pre></div>
+<div class="code"><div class="code-head"><span>name-refs.yaml</span></div><pre><code>nameReference:
+- kind: Service
+  version: v1
+  fieldSpecs:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    path: spec/rules/backendRefs/name</code></pre></div>
+<p>More patterns: <a href="3-6-advanced-administration.html#s7">Custom Transformer Configuration</a>.</p>
+<div class="callout danger"><span class="c-title">A prefix on a live app replaces it</span>
+<p>New objects are created and pruning deletes the old ones. A StatefulSet gets new, empty PVCs. Back up data, keep pruning off, switch traffic, then remove the old objects. Rollback: <code>git revert</code> before pruning.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kustomize build &lt;overlay-path&gt; | grep -A4 "backendRefs"
+kubectl diff -k &lt;overlay-path&gt;</code></pre></div>
+<p>References use the new name. Check the diff for new objects you did not expect.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Decide on prefixes before the first deployment.</li>
+<li>Prefer separate namespaces to prefixes.</li>
+<li>Keep old and new selectors different if both must run.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> Both versions share selectors, so Services can send traffic to both sets of pods.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Scenario 3.4.7</span>Labels and commonLabels Break Selectors</h2>
+<p><span class="badge auth">Expert</span> <span class="badge org">Time: 20 to 60 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Production</span> <span class="badge optional">Incident Response</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Apply or sync fails on a Deployment: <code>spec.selector</code> ... <code>field is immutable</code>.</li>
+<li>A StatefulSet fails with <code>updates to statefulset spec for fields other than</code> ... <code>are forbidden</code>.</li>
+<li>A Service has no endpoints right after the failed apply.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Adds labels to selectors</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>commonLabels</code> (deprecated)</td>
+<td>Yes: Deployment, Service, NetworkPolicy, also <code>volumeClaimTemplates</code> labels</td>
+</tr>
+<tr>
+<td><code>labels</code> with <code>includeSelectors: true</code></td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>labels</code> with <code>includeTemplates: true</code></td>
+<td>No, pod labels only: triggers a rollout</td>
+</tr>
+<tr>
+<td><code>labels</code> with <code>pairs</code> only</td>
+<td>No, metadata only</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>kustomize edit fix</code> converts <code>commonLabels</code> to <code>includeSelectors: true</code>: same behaviour.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n payments get deploy checkout-api -o jsonpath='{.spec.selector.matchLabels}{"\n"}'
+kubectl -n payments get svc checkout-api -o jsonpath='{.spec.selector}{"\n"}'
+kubectl -n payments get endpointslices -l kubernetes.io/service-name=checkout-api</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on Deployments, Services and EndpointSlices</li><li><strong>What it does:</strong> Compares live selectors and shows endpoints.</li><li><strong>Why run it:</strong> The Service can change while the Deployment is rejected.</li><li><strong>When to use it:</strong> Immediately after an immutable error.</li><li><strong>Expected output:</strong> Service labels exist on the running pods.</li><li><strong>How to interpret:</strong> Extra label only on the Service: zero endpoints, <strong>active outage</strong>. Revert now.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>grep -rnE -A4 "commonLabels|includeSelectors|includeTemplates" --include="kustomization.y*ml" .
+kustomize build &lt;overlay-path&gt; | grep -A4 -E "matchLabels:|selector:"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout</li><li><strong>What it does:</strong> Finds label transformers and rendered selectors.</li><li><strong>Why run it:</strong> Identifies the layer that changed the selector.</li><li><strong>When to use it:</strong> The live selector differs from the render.</li><li><strong>Expected output:</strong> Rendered selectors equal live selectors.</li><li><strong>How to interpret:</strong> The extra key in the render names the entry to change.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check Service endpoints first.</li>
+<li>Compare live and rendered selectors.</li>
+<li>Restore the original selectors in Git.</li>
+<li>Recreate the workload only if the selector must change.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The key present in the rendered selector but not in the live one is the cause.</p>
+<h3>6. Resolution</h3>
+<ol>
+<li>Revert the commit and sync. This restores the Service selector.</li>
+<li>Add the label without touching selectors:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Safe label</span></div><pre><code>labels:
+- pairs:
+    team: payments
+  includeTemplates: true   # optional, restarts pods</code></pre></div>
+<p>If the live selector already contains the label, keep <code>includeSelectors: true</code>.</p>
+<div class="callout danger"><span class="c-title">Recreating a Deployment</span>
+<p>Plain delete stops all pods. <code>--cascade=orphan</code> keeps them, but both pod sets then need capacity and a shared Service selector. Rollback: orphan-delete the new Deployment, then apply the previous Git revision.</p>
+</div>
+<p>Pause automated sync first (<a href="2-9-incident-techniques-command-reference.html#s2">Freeze Reconciliation</a>).</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>kubectl -n payments get deploy,rs,svc -o yaml &gt; checkout-backup.yaml
+kubectl -n payments delete deployment checkout-api --cascade=orphan
+kubectl apply -k &lt;overlay-path&gt;
+kubectl -n payments rollout status deployment/checkout-api
+# only after verification:
+kubectl -n payments delete rs &lt;old-replicaset-name&gt;</code></pre></div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl diff -k &lt;overlay-path&gt;
+kubectl -n payments get endpointslices -l kubernetes.io/service-name=checkout-api</code></pre></div>
+<p>No selector diff, and all ready pods are listed.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Never add selector labels after the first deployment.</li>
+<li>Fail CI when a rendered <code>matchLabels</code> changes.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A partial apply can cut all traffic. Argo CD <code>Replace=true</code> with force deletes and recreates the workload.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Scenario 3.4.8</span>Image Transformation Not Applied</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 15 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">GitOps</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>The render or the pods still use the old tag.</li>
+<li><code>cannot unmarshal number into Go struct field Image.images.newTag of type string</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>name</code> is the container name or a short image name</td>
+<td>Silent: no change</td>
+</tr>
+<tr>
+<td><code>nginx</code> versus <code>docker.io/library/nginx</code></td>
+<td>Silent: not treated as equal</td>
+</tr>
+<tr>
+<td>Inner layer already set <code>newName</code></td>
+<td>Silent: match the new name</td>
+</tr>
+<tr>
+<td><code>newTag: 1.10</code> without quotes</td>
+<td>Build error</td>
+</tr>
+<tr>
+<td>Image in a custom field, such as <code>imageName</code></td>
+<td>Silent: field is unknown</td>
+</tr>
+<tr>
+<td><code>newTag</code> together with <code>digest</code></td>
+<td>Renders <code>:tag@digest</code>: the digest decides</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build base | grep -nE "image(Name)?:"
+kustomize build &lt;overlay-path&gt; | grep -nE "image(Name)?:"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout</li><li><strong>What it does:</strong> Prints images before and after the overlay.</li><li><strong>Why run it:</strong> <code>name</code> must equal the image as rendered below.</li><li><strong>When to use it:</strong> First step for any wrong tag.</li><li><strong>Expected output:</strong> Same repository, new tag.</li><li><strong>How to interpret:</strong> Identical output is a name mismatch. A correct render means the fault is in delivery.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n payments get deploy checkout-api -o jsonpath='{.spec.template.spec.containers[*].image}{"\n"}'
+kubectl -n payments get pods -l app.kubernetes.io/name=checkout-api -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.containerStatuses[*].imageID}{"\n"}{end}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on Deployments and pods</li><li><strong>What it does:</strong> Compares the desired image with running digests.</li><li><strong>Why run it:</strong> Separates an unsynced change from a stuck rollout.</li><li><strong>When to use it:</strong> The render is correct.</li><li><strong>Expected output:</strong> New tag, and one digest for all pods.</li><li><strong>How to interpret:</strong> Old tag: not synced. New tag but mixed digests: rollout in progress or stuck.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Compare the images in base and overlay renders.</li>
+<li>Copy the full image name, without tag, into <code>name</code>.</li>
+<li>Check inner layers for <code>newName</code>.</li>
+<li>If the render is right, check sync and rollout.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The image must match <code>name</code> completely, including the registry. Any difference means no change and no warning.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>cd &lt;overlay-path&gt;
+kustomize edit set image registry.example.com/payments/checkout-api:1.8.3</code></pre></div>
+<p>For a custom field, add <code>configurations: [image-fields.yaml]</code>:</p>
+<div class="code"><div class="code-head"><span>image-fields.yaml</span></div><pre><code>images:
+- path: spec/imageName
+  kind: Cluster</code></pre></div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kustomize build &lt;overlay-path&gt; | grep "image:"
+kubectl -n payments rollout status deployment/checkout-api --timeout=5m</code></pre></div>
+<p>The new tag is rendered and the rollout completes.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Set tags with <code>kustomize edit set image</code>: it adds the quotes.</li>
+<li>Fail CI when the placeholder tag <code>0.0.0</code> appears in a render.</li>
+<li>Pin production by digest.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> The fix starts a rollout. Roll back with <code>git revert</code>.</p>
+  </section>
+
+  <section class="chapter" id="s9">
+    <h2><span class="ch-num">Scenario 3.4.9</span>Replicas Transformation Not Applied</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 15 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Kustomize</span> <span class="badge optional">Scaling</span> <span class="badge optional">Production</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>resource with name checkout does not match a config with the following GVK</code>.</li>
+<li>The build passes, but the count is 0, or changes back after each sync.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Result (verified)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Wrong <code>name</code></td>
+<td>Build error</td>
+</tr>
+<tr>
+<td>Unsupported kind, such as Rollout</td>
+<td>Same build error</td>
+</tr>
+<tr>
+<td><code>count</code> omitted</td>
+<td><strong>Renders <code>replicas: 0</code></strong></td>
+</tr>
+<tr>
+<td><code>count: &quot;4&quot;</code></td>
+<td><code>cannot unmarshal string</code></td>
+</tr>
+<tr>
+<td>Deployment and StatefulSet share the name</td>
+<td>Both are changed</td>
+</tr>
+<tr>
+<td>HPA manages the workload</td>
+<td>HPA and Git overwrite each other</td>
+</tr>
+</tbody>
+</table></div>
+<p>Supported by default: Deployment, StatefulSet, ReplicaSet, ReplicationController.</p>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kustomize build &lt;overlay-path&gt; | grep -E "^kind:|^  name:|^  replicas:"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git checkout</li><li><strong>What it does:</strong> Prints rendered replica counts per object.</li><li><strong>Why run it:</strong> Catches a zero before it reaches production.</li><li><strong>When to use it:</strong> Before every replica change.</li><li><strong>Expected output:</strong> The intended count on one workload.</li><li><strong>How to interpret:</strong> <code>replicas: 0</code> means <code>count</code> is missing. No <code>replicas</code> line means the API default or an HPA decides.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n payments get hpa,deploy
+kubectl -n payments get deploy checkout-api --show-managed-fields -o yaml | grep -E "manager:|f:replicas"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on HPAs and Deployments</li><li><strong>What it does:</strong> Shows autoscalers and field managers.</li><li><strong>Why run it:</strong> Two writers cause changing counts.</li><li><strong>When to use it:</strong> The live count differs from Git.</li><li><strong>Expected output:</strong> One owner for <code>f:replicas</code>.</li><li><strong>How to interpret:</strong> An HPA with this Deployment as target must own the field. Remove it from Git.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check the rendered count.</li>
+<li>Check for an HPA or KEDA <code>ScaledObject</code>.</li>
+<li>Compare the kind with the supported list.</li>
+<li>Look for a later layer that sets <code>replicas</code>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Render wrong: the <code>replicas</code> entry is the cause. Render right but live differs: another controller writes the field.</p>
+<h3>6. Resolution</h3>
+<div class="code"><div class="code-head"><span>Fixed count</span></div><pre><code>replicas:
+- name: checkout-api
+  count: 6</code></pre></div>
+<p>For a Rollout, add <code>configurations: [replica-fields.yaml]</code>:</p>
+<div class="code"><div class="code-head"><span>replica-fields.yaml</span></div><pre><code>replicas:
+- path: spec/replicas
+  kind: Rollout
+  create: true</code></pre></div>
+<p>With an HPA, remove the field:</p>
+<div class="code"><div class="code-head"><span>Let the HPA own replicas</span></div><pre><code>patches:
+- target:
+    kind: Deployment
+    name: checkout-api
+  patch: |-
+    - op: remove
+      path: /spec/replicas</code></pre></div>
+<div class="callout danger"><span class="c-title">Removing replicas can scale to 1</span>
+<p>With client-side apply, dropping a field that apply owned resets it to the default, 1. First run <code>kubectl apply edit-last-applied deployment/checkout-api -n payments</code> and delete <code>spec.replicas</code> there. Rollback: <code>kubectl scale</code> to the previous count.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl diff -k &lt;overlay-path&gt;
+kubectl -n payments get deploy checkout-api -w</code></pre></div>
+<p>The count stays stable for several HPA cycles.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Fail CI on <code>replicas: 0</code> in production renders.</li>
+<li>Use either <code>replicas</code> or an HPA, never both.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> A missing <code>count</code> scales the workload to zero.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://kubectl.docs.kubernetes.io/references/kustomize/kustomization/patches/" target="_blank" rel="noopener">Kustomize: patches</a></li>
+<li><a href="https://kubectl.docs.kubernetes.io/references/kustomize/kustomization/openapi/" target="_blank" rel="noopener">Kustomize: openapi</a></li>
+<li><a href="https://kubectl.docs.kubernetes.io/references/kustomize/kustomization/labels/" target="_blank" rel="noopener">Kustomize: labels</a></li>
+<li><a href="https://kubectl.docs.kubernetes.io/references/kustomize/kustomization/images/" target="_blank" rel="noopener">Kustomize: images</a></li>
+<li><a href="https://kubectl.docs.kubernetes.io/references/kustomize/kustomization/replicas/" target="_blank" rel="noopener">Kustomize: replicas</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#label-selector-updates" target="_blank" rel="noopener">Deployment selector updates</a></li>
+<li><a href="https://datatracker.ietf.org/doc/html/rfc6901" target="_blank" rel="noopener">RFC 6901: JSON Pointer escaping</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

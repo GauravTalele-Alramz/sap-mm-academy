@@ -1,0 +1,674 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Argo CD Architecture &amp; Health · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="2-1-architecture-health.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 2 · Argo CD · 2.1</div>
+    <h1>Argo CD Architecture &amp; Health</h1>
+    <p>Components, request flow, installation verification and health checks for every Argo CD service.</p>
+    <div class="hero-chips"><span>Argo CD</span><span>GitOps</span><span>Architecture</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>Use this page to prove that Argo CD itself is healthy before you blame Git, manifests or the target cluster. Commands assume the upstream manifests in namespace <code>argocd</code>: Helm installs often prefix the names.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Unsure which component is broken</td>
+<td><code>kubectl get pods -n argocd</code></td>
+<td><a href="2-1-architecture-health.html#s1">Failure Domains</a></td>
+</tr>
+<tr>
+<td>Install or upgrade rejected by the API server</td>
+<td><code>kubectl get crd applicationsets.argoproj.io</code></td>
+<td><a href="2-1-architecture-health.html#s3">CRD Failures</a></td>
+</tr>
+<tr>
+<td>Argo CD pods not Ready</td>
+<td><code>kubectl describe pod -n argocd &lt;pod-name&gt;</code></td>
+<td><a href="2-1-architecture-health.html#s4">Workloads Failing</a></td>
+</tr>
+<tr>
+<td>UI or CLI cannot connect</td>
+<td><code>kubectl get endpointslices -n argocd</code></td>
+<td><a href="2-1-architecture-health.html#s5">UI Unreachable</a></td>
+</tr>
+<tr>
+<td>ApplicationSet creates no apps</td>
+<td><code>kubectl describe applicationset -n argocd</code></td>
+<td><a href="2-1-architecture-health.html#s6">ApplicationSet</a></td>
+</tr>
+<tr>
+<td>Empty resource tree, cache errors</td>
+<td><code>kubectl get pods -n argocd</code></td>
+<td><a href="2-1-architecture-health.html#s7">Redis Unavailable</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Procedure 2.1.1</span>Argo CD Architecture and Failure Domains</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 10 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Architecture</span> <span class="badge optional">Production</span></p>
+<h3>Purpose</h3>
+<p>Map a symptom to one component. No Argo CD failure stops running workloads: it stops change, drift correction and visibility.</p>
+<div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  U["User, CLI, CI"] --> S["argocd-server"]
+  S --> D["Dex (optional)"]
+  S --> R["repo-server"]
+  S --> C[("Redis cache")]
+  S --> K["Kubernetes API (CRDs, Secrets)"]
+  AS["ApplicationSet controller"] --> R
+  AS --> K
+  AC["Application controller"] --> R
+  AC --> C
+  AC --> K
+  AC --> T["Target clusters"]
+  R --> G["Git, Helm, OCI"]
+  R --> C
+  N["Notifications controller"] --> K
+</pre>
+<div class="diagram-caption">Argo CD request flow</div>
+</div>
+<h3>Failure Domains</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Kind</th>
+<th>Stops when it fails</th>
+<th>Keeps working</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Application controller</td>
+<td>StatefulSet</td>
+<td>Reconciliation, sync, self-heal, health</td>
+<td>Workloads, UI with stale status</td>
+</tr>
+<tr>
+<td>Repo server</td>
+<td>Deployment</td>
+<td>Manifest generation, new revisions</td>
+<td>Workloads, live state</td>
+</tr>
+<tr>
+<td>API server</td>
+<td>Deployment</td>
+<td>UI, CLI, API, Git webhooks</td>
+<td>Reconciliation, auto-sync</td>
+</tr>
+<tr>
+<td>Redis</td>
+<td>Deployment, HA: StatefulSet and HAProxy</td>
+<td>Cached trees and manifests</td>
+<td>Reconciliation, slower</td>
+</tr>
+<tr>
+<td>ApplicationSet controller</td>
+<td>Deployment</td>
+<td>Creating, updating, deleting generated apps</td>
+<td>Existing Applications</td>
+</tr>
+<tr>
+<td>Dex</td>
+<td>Deployment</td>
+<td>New SSO logins through Dex</td>
+<td>Local accounts, direct OIDC</td>
+</tr>
+<tr>
+<td>Notifications controller</td>
+<td>Deployment</td>
+<td>Alerts and commit statuses</td>
+<td>Everything else</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Before You Start</h3>
+<ul>
+<li>Have <code>get</code> on pods, Deployments and StatefulSets in <code>argocd</code>.</li>
+<li>State lives in Kubernetes objects (etcd). Redis is only a cache.</li>
+</ul>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>List the workloads and compare them with the table.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get deploy,statefulset -n argocd -o wide</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>deployments</code>, <code>statefulsets</code> in <code>argocd</code></li><li><strong>What it does:</strong> Lists every Argo CD workload, ready count and image.</li><li><strong>Why run it:</strong> Names the failed domain in one step.</li><li><strong>When to use it:</strong> Start of every Argo CD incident.</li><li><strong>Expected output:</strong> All ready counts match. All <code>argocd</code> images share one version.</li><li><strong>How to interpret:</strong> A missing replica names the domain. Mixed image versions mean an unfinished upgrade.</li></ul>
+<ol start="2">
+<li>Open the matching chapter: <a href="2-1-architecture-health.html#s4">workloads</a>, <a href="2-1-architecture-health.html#s7">Redis</a>, <a href="2-5-controller-repo-server.html#s2">controller</a> or <a href="2-5-controller-repo-server.html#s1">repo server</a>.</li>
+</ol>
+<div class="callout s4"><span class="c-title">Installation differences</span>
+<p>Core installs have no API server or UI. Dynamic cluster distribution (alpha) runs the controller as a Deployment.</p>
+</div>
+<h3>Verification</h3>
+<p>The failed component explains every symptom. If not, continue the search.</p>
+<h3>Rollback</h3>
+<p>Not needed: all steps are read-only.</p>
+<h3>Production Risk</h3>
+<p><strong>Low Risk.</strong> Read-only.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Procedure 2.1.2</span>Component Health Checks</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 10 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Monitoring</span> <span class="badge optional">Production</span></p>
+<h3>Purpose</h3>
+<p>Test each component directly, from pod readiness to real work.</p>
+<h3>Before You Start</h3>
+<ul>
+<li>Pod readiness is shallow: it does not prove that Git, Redis or target clusters are reachable.</li>
+<li>In the upstream manifests the application controller has a readiness probe but no liveness probe. A hung controller is not restarted.</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Health endpoint</th>
+<th>Metrics port</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>argocd-server</code></td>
+<td><code>:8080/healthz</code></td>
+<td>8083</td>
+</tr>
+<tr>
+<td><code>argocd-repo-server</code></td>
+<td><code>:8084/healthz</code></td>
+<td>8084</td>
+</tr>
+<tr>
+<td><code>argocd-application-controller</code></td>
+<td><code>:8082/healthz</code></td>
+<td>8082</td>
+</tr>
+<tr>
+<td><code>argocd-applicationset-controller</code></td>
+<td>none in base manifest</td>
+<td>8080</td>
+</tr>
+<tr>
+<td><code>argocd-notifications-controller</code></td>
+<td>TCP liveness on 9001</td>
+<td>9001</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Procedure</h3>
+<ol class="steps">
+<li>Check pods and restarts.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pods -n argocd -o wide
+kubectl top pod -n argocd --containers</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows readiness, restarts, nodes and current usage.</li><li><strong>Why run it:</strong> Restarts and memory growth appear before outages.</li><li><strong>When to use it:</strong> First health check, and after every upgrade.</li><li><strong>Expected output:</strong> All <code>Running</code> and Ready, with stable restart counts.</li><li><strong>How to interpret:</strong> Rising restarts: read the previous logs. All failures on one node: check <a href="1-2-node-troubleshooting.html#s1">the node</a>.</li></ul>
+<ol start="2">
+<li>Query the deep health check, which makes the repo server call its own gRPC endpoint.</li>
+</ol>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl port-forward -n argocd deploy/argocd-repo-server 8084:8084 &gt;/dev/null &amp; PF=$!
+sleep 3
+curl -s -m 10 -w '\n%{http_code}\n' 'http://localhost:8084/healthz?full=true'
+kill $PF</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>create</code> on <code>pods/portforward</code> in <code>argocd</code></li><li><strong>What it does:</strong> Runs the repo server liveness check by hand.</li><li><strong>Why run it:</strong> Tests gRPC serving, not only the HTTP port.</li><li><strong>When to use it:</strong> Pod is Ready but manifest requests fail.</li><li><strong>Expected output:</strong> HTTP code <code>200</code>.</li><li><strong>How to interpret:</strong> A failure or timeout means gRPC is stuck: see <a href="2-5-controller-repo-server.html#s1">Repo Server Crashes</a>.</li></ul>
+<ol start="3">
+<li>Test the full path, from CLI to Git, on a low-risk app:</li>
+</ol>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd version
+argocd app get &lt;application-name&gt; --refresh
+argocd cluster list</code></pre></div>
+<h3>Verification</h3>
+<ul>
+<li><code>argocd version</code> prints client and server versions.</li>
+<li>The refresh returns a current status without a <code>ComparisonError</code>.</li>
+</ul>
+<h3>Rollback</h3>
+<p>Not needed. Stop any leftover port-forward.</p>
+<h3>Production Risk</h3>
+<p><strong>Low Risk.</strong> One refresh adds one comparison. Do not refresh all apps at once.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Scenario 2.1.3</span>Installation or CRD Verification Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">CRD</span> <span class="badge optional">Upgrade</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Apply fails with <code>metadata.annotations: Too long: may not be more than 262144 bytes</code>.</li>
+<li>Apply reports field conflicts.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Client-side apply of the ApplicationSet CRD (3.3 and later)</td>
+<td><code>Too long</code> error</td>
+</tr>
+<tr>
+<td>Fields owned by Helm or an older apply</td>
+<td>Conflict error</td>
+</tr>
+<tr>
+<td><code>namespace-install.yaml</code> used, which has no CRDs</td>
+<td>CRD not found</td>
+</tr>
+<tr>
+<td>CRDs and images from different releases</td>
+<td>Image tag differs from the CRD release</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get crd applications.argoproj.io applicationsets.argoproj.io appprojects.argoproj.io -o custom-columns='NAME:.metadata.name,CREATED:.metadata.creationTimestamp,ESTABLISHED:.status.conditions[?(@.type=="Established")].status'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>customresourcedefinitions</code> (cluster-scoped)</li><li><strong>What it does:</strong> Checks that the three Argo CD CRDs are served.</li><li><strong>Why run it:</strong> Every controller needs all three.</li><li><strong>When to use it:</strong> After a failed install or upgrade.</li><li><strong>Expected output:</strong> Three rows with <code>ESTABLISHED</code> set to <code>True</code>.</li><li><strong>How to interpret:</strong> <code>NotFound</code> means CRDs were never installed. A missing <code>applicationsets</code> row points to the size limit.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get crd applicationsets.argoproj.io --show-managed-fields -o jsonpath='{range .metadata.managedFields[*]}{.manager}{"\t"}{.operation}{"\t"}{.time}{"\n"}{end}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>customresourcedefinitions</code> (cluster-scoped)</li><li><strong>What it does:</strong> Lists who owns CRD fields and when they wrote.</li><li><strong>Why run it:</strong> Explains conflicts and shows the last real update.</li><li><strong>When to use it:</strong> Apply reports conflicts, or the schema looks old.</li><li><strong>Expected output:</strong> <code>kubectl</code> with operation <code>Apply</code> at upgrade time.</li><li><strong>How to interpret:</strong> <code>kubectl-client-side-apply</code> is an older install. <code>helm</code> means upgrade with Helm.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Identify the install method: manifests, Helm or self-managed.</li>
+<li>Confirm all three CRDs exist.</li>
+<li>Preview with <code>kubectl diff --server-side --force-conflicts</code>.</li>
+<li>Apply server-side.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Client-side apply stores the full object in an annotation. The ApplicationSet CRD exceeds that limit.</p>
+<h3>6. Resolution</h3>
+<p>Back up first, then apply a pinned version:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl get applications,applicationsets,appprojects -A -o yaml &gt; argocd-crs-backup.yaml
+kubectl apply --namespace=argocd --server-side --force-conflicts \
+  --filename=https://raw.githubusercontent.com/argoproj/argo-cd/&lt;version&gt;/manifests/ha/install.yaml</code></pre></div>
+<p>Use <code>manifests/install.yaml</code> for non-HA installs. A self-managed Argo CD needs the sync option <code>ServerSideApply=true</code>.</p>
+<div class="callout danger"><span class="c-title">Never delete the CRDs to fix this</span>
+<p>Deleting a CRD deletes every Application, and finalizers can then delete workloads. <code>--force-conflicts</code> also overwrites your changes to <code>env</code>, <code>affinity</code> or probes. Roll back by applying the previous version the same way.</p>
+</div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl wait --for=condition=Established crd/applicationsets.argoproj.io --timeout=60s
+kubectl rollout status statefulset/argocd-application-controller -n argocd --timeout=5m</code></pre></div>
+<p>The Application count is unchanged.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Pin a version, never <code>stable</code>, in production.</li>
+<li>Keep customisations in an overlay or Helm values.</li>
+<li>Follow <a href="2-8-production-administration.html#s8">Upgrade Argo CD</a>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> The apply restarts components, and a CRD mistake affects every Application.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Scenario 2.1.4</span>Argo CD Namespace Workloads Failing</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Pods</span> <span class="badge optional">NetworkPolicy</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Pods show <code>CrashLoopBackOff</code>, <code>Pending</code>, <code>ImagePullBackOff</code> or stay not Ready.</li>
+<li>Pods are Ready, but components time out when they call each other.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Missing <code>argocd-cm</code> or <code>argocd-secret</code>, or a bad value</td>
+<td>Fatal line in previous logs</td>
+</tr>
+<tr>
+<td>HA anti-affinity with fewer than three nodes</td>
+<td><code>Pending</code>, <code>FailedScheduling</code> event</td>
+</tr>
+<tr>
+<td>Memory limit too low</td>
+<td><code>OOMKilled</code></td>
+</tr>
+<tr>
+<td>NetworkPolicy blocks 8081 or 6379</td>
+<td>Timeouts, all pods Ready</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl describe pod -n argocd &lt;pod-name&gt;
+kubectl logs -n argocd &lt;pod-name&gt; --previous --tail=50</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code>, <code>pods/log</code>, <code>events</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows events, last exit reason and final log lines.</li><li><strong>Why run it:</strong> Separates scheduling, configuration and runtime failures.</li><li><strong>When to use it:</strong> Any pod is not Ready.</li><li><strong>Expected output:</strong> No warning events. No previous container exists.</li><li><strong>How to interpret:</strong> Exit 137 with <code>OOMKilled</code> is memory. A fatal configuration line names the bad key.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get networkpolicy -n argocd
+kubectl get cm argocd-cmd-params-cm -n argocd -o yaml</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>networkpolicies</code>, <code>configmaps</code> in <code>argocd</code></li><li><strong>What it does:</strong> Lists network policies and the component start parameters.</li><li><strong>Why run it:</strong> Both can break pods without an image change.</li><li><strong>When to use it:</strong> Pods are Ready but calls between them time out.</li><li><strong>Expected output:</strong> The upstream policies only, and known parameter keys.</li><li><strong>How to interpret:</strong> A default-deny policy needs egress to DNS, Kubernetes API, Git, 8081 and 6379.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Count the failing workloads: one, or all of them.</li>
+<li>All: check nodes, quota, registry, admission.</li>
+<li>One: read events, then previous logs.</li>
+<li>Compare with the last ConfigMap or Secret change.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The first fatal line or scheduling event names the cause. Upstream policies restrict ingress only.</p>
+<h3>6. Resolution</h3>
+<p>Revert the bad value in Git, or edit it, then restart only the affected component:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl get cm argocd-cmd-params-cm -n argocd -o yaml &gt; cmd-params-backup.yaml
+kubectl edit cm argocd-cmd-params-cm -n argocd
+kubectl rollout restart deploy/&lt;deployment-name&gt; -n argocd</code></pre></div>
+<p>Running pods keep old values until the restart. Roll back by restoring the old value from the backup and restarting again.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl rollout status deploy/&lt;deployment-name&gt; -n argocd --timeout=5m
+kubectl get pods -n argocd</code></pre></div>
+<p>Restart counts stay stable for 15 minutes.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Run the HA manifests on three or more nodes.</li>
+<li>Set memory requests and limits from measured usage.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Restarts pause GitOps, not workloads. A controller restart rebuilds the cluster cache.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 2.1.5</span>API Server and UI Unreachable</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Ingress</span> <span class="badge optional">TLS</span> <span class="badge optional">gRPC</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>The browser reports too many redirects, or a 502, 503 or 504.</li>
+<li>The UI works, but the CLI fails or hangs.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Redirect loop (307)</td>
+<td>Ingress ends TLS and sends HTTP, server still redirects to HTTPS</td>
+</tr>
+<tr>
+<td>502 from the ingress</td>
+<td>Backend protocol does not match <code>server.insecure</code></td>
+</tr>
+<tr>
+<td>503</td>
+<td>No ready endpoint</td>
+</tr>
+<tr>
+<td>Only the CLI fails</td>
+<td>Proxy does not pass HTTP/2 gRPC</td>
+</tr>
+<tr>
+<td>Broken subpath</td>
+<td><code>server.rootpath</code> or <code>server.basehref</code> wrong</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get endpointslices -n argocd -l kubernetes.io/service-name=argocd-server
+kubectl get cm argocd-cmd-params-cm -n argocd -o jsonpath='{.data.server\.insecure}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>endpointslices</code>, <code>configmaps</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows ready server endpoints and the TLS mode.</li><li><strong>Why run it:</strong> Separates a dead backend from a protocol mismatch.</li><li><strong>When to use it:</strong> First check for any UI outage.</li><li><strong>Expected output:</strong> At least one endpoint. Empty or <code>false</code> means TLS is on.</li><li><strong>How to interpret:</strong> No endpoints: go to <a href="2-1-architecture-health.html#s4">Workloads Failing</a>. <code>true</code> requires an HTTP backend at the ingress.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>curl -skI https://&lt;argocd-host&gt;/ | head -5
+kubectl port-forward -n argocd svc/argocd-server 8443:443 &gt;/dev/null &amp; PF=$!
+sleep 3
+curl -sk -o /dev/null -w '%{http_code}\n' https://localhost:8443/healthz
+kill $PF</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> network access to <code>&lt;argocd-host&gt;</code>, <code>create</code> on <code>pods/portforward</code></li><li><strong>What it does:</strong> Compares the ingress answer with the direct answer.</li><li><strong>Why run it:</strong> Proves which side of the ingress is broken.</li><li><strong>When to use it:</strong> Endpoints exist but users see errors.</li><li><strong>Expected output:</strong> <code>200</code> on both paths.</li><li><strong>How to interpret:</strong> Public 307 to the same URL is the loop. Direct failure is the server.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Confirm ready endpoints.</li>
+<li>Bypass the ingress with a port-forward.</li>
+<li>Compare <code>server.insecure</code> with the ingress backend protocol.</li>
+<li>If the CLI works only with <code>--grpc-web</code>, the proxy breaks gRPC.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Only the ingress path fails: protocol, certificate or routing. Both fail: <code>argocd-server</code>.</p>
+<h3>6. Resolution</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Model</th>
+<th><code>server.insecure</code></th>
+<th>Ingress to backend</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>TLS passthrough</td>
+<td><code>false</code></td>
+<td>Untouched TLS</td>
+</tr>
+<tr>
+<td>Re-encrypt</td>
+<td><code>false</code></td>
+<td>HTTPS</td>
+</tr>
+<tr>
+<td>Terminate at ingress</td>
+<td><code>true</code></td>
+<td>HTTP</td>
+</tr>
+</tbody>
+</table></div>
+<p>For termination at the ingress:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl patch cm argocd-cmd-params-cm -n argocd --type merge -p '{"data":{"server.insecure":"true"}}'
+kubectl rollout restart deploy/argocd-server -n argocd</code></pre></div>
+<div class="callout warn"><span class="c-title">Unencrypted hop</span>
+<p>Tokens then travel in plain HTTP to the pod. Roll back with <code>&quot;false&quot;</code> and a restart.</p>
+</div>
+<p>Community ingress-nginx was retired in March 2026: move to a maintained controller or Gateway API.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd version --server &lt;argocd-host&gt;</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Probe <code>/healthz</code> through the public URL.</li>
+<li>Run two or more replicas.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Users and webhooks lose access during changes. Reconciliation continues.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 2.1.6</span>ApplicationSet Controller Not Generating Applications</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 30 min</span> <span class="badge mandatory">High Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">ApplicationSet</span> <span class="badge optional">Templates</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>An ApplicationSet exists, but Applications are missing or outdated.</li>
+<li>Condition <code>ErrorOccurred</code> is <code>True</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Generator returns nothing: labels, path or branch</td>
+<td>No error, no apps</td>
+</tr>
+<tr>
+<td>Template references a missing key</td>
+<td><code>RenderTemplateParamsError</code></td>
+</tr>
+<tr>
+<td>Repo or SCM authentication failed</td>
+<td><code>ApplicationGenerationFromParamsError</code></td>
+</tr>
+<tr>
+<td>Invalid project or destination, or duplicate names</td>
+<td><code>ApplicationValidationError</code></td>
+</tr>
+<tr>
+<td>Policy <code>create-only</code> or <code>create-delete</code></td>
+<td>Existing apps never updated</td>
+</tr>
+<tr>
+<td>ApplicationSet in an unwatched namespace</td>
+<td>No status at all</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get applicationset &lt;applicationset-name&gt; -n argocd -o jsonpath='{range .status.conditions[*]}{.type}{"\t"}{.status}{"\t"}{.reason}{"\t"}{.message}{"\n"}{end}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>applicationsets</code> in <code>argocd</code></li><li><strong>What it does:</strong> Prints every condition with reason and message.</li><li><strong>Why run it:</strong> The reason names the failing stage.</li><li><strong>When to use it:</strong> First command for any ApplicationSet problem.</li><li><strong>Expected output:</strong> <code>ErrorOccurred</code> is <code>False</code>, <code>ResourcesUpToDate</code> is <code>True</code>.</li><li><strong>How to interpret:</strong> No conditions: the controller never processed it. Otherwise match the reason above.</li></ul>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd appset generate &lt;appset-file&gt;.yaml -o yaml</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD permission to <code>get</code> ApplicationSets</li><li><strong>What it does:</strong> Renders the Applications without creating them.</li><li><strong>Why run it:</strong> Tests generator and template safely.</li><li><strong>When to use it:</strong> Before every fix, and in pull requests.</li><li><strong>Expected output:</strong> One Application per intended target.</li><li><strong>How to interpret:</strong> Empty list: generator matches nothing. Error: bad template or repository.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Read the conditions.</li>
+<li>Cluster generator: compare selector labels with the cluster Secrets.</li>
+<li>Git generator: check path, revision and <a href="2-3-git-repository-connectivity.html#s3">repository access</a>.</li>
+<li>Check the policy in <code>spec.syncPolicy.applicationsSync</code> and <code>applicationsetcontroller.policy</code>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Rendering fails: template or generator fault. Rendering works but apps do not change: policy, validation or controller fault.</p>
+<h3>6. Resolution</h3>
+<p>Fix the source in Git. While you test, block deletions:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl patch applicationset &lt;applicationset-name&gt; -n argocd --type merge \
+  -p '{"spec":{"syncPolicy":{"applicationsSync":"create-update"}}}'
+kubectl annotate applicationset &lt;applicationset-name&gt; -n argocd argocd.argoproj.io/application-set-refresh=true</code></pre></div>
+<div class="callout danger"><span class="c-title">A generator that returns fewer items deletes Applications</span>
+<p>With the default <code>sync</code> policy, a wrong selector can remove Applications and their workloads. Save them first: <code>kubectl get applications -n argocd -o yaml &gt; apps-backup.yaml</code>. Roll back by reverting the ApplicationSet in Git.</p>
+</div>
+<p>A controller-level policy overrides this field unless <code>applicationsetcontroller.enable.policy.override</code> is <code>&quot;true&quot;</code>.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl get applications -n argocd</code></pre></div>
+<p>The list matches the rendered output, and <code>ErrorOccurred</code> is <code>False</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Set <code>goTemplateOptions: [&quot;missingkey=error&quot;]</code> with <code>goTemplate: true</code>.</li>
+<li>Use <code>preserveResourcesOnDeletion: true</code> for production sets.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>High Risk.</strong> One generator mistake can change or delete many Applications.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Scenario 2.1.7</span>Redis Unavailable</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 5 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Redis</span> <span class="badge optional">Cache</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>UI resource trees are empty or fail.</li>
+<li>Controller logs <code>Failed to cache app resources</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Redis pod evicted, <code>OOMKilled</code> or not schedulable.</li>
+<li>HA: no Sentinel quorum, so HAProxy has no master.</li>
+<li><code>argocd-redis</code> Secret changed without restarting all clients.</li>
+<li>Wrong <code>redis.server</code> address, or NetworkPolicy. See <a href="2-5-controller-repo-server.html#s4">Redis Connectivity</a>.</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>During the outage</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Workloads</td>
+<td>None</td>
+</tr>
+<tr>
+<td>Reconciliation and auto-sync</td>
+<td>Continue, slower: no manifest cache</td>
+</tr>
+<tr>
+<td>Data</td>
+<td>No loss: disposable cache</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl get pods -n argocd -o wide | grep redis
+kubectl get secret argocd-redis -n argocd -o jsonpath='{.metadata.creationTimestamp}{"\n"}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods</code>, <code>secrets</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows Redis pods and the password Secret age.</li><li><strong>Why run it:</strong> Covers the two common causes: pod and password.</li><li><strong>When to use it:</strong> Any cache error in Argo CD logs.</li><li><strong>Expected output:</strong> One Ready pod, or three servers and three HAProxy pods.</li><li><strong>How to interpret:</strong> Two HA servers down breaks quorum. Secret newer than pods means mixed passwords.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code># non-HA
+kubectl exec -n argocd deploy/argocd-redis -- sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping'
+# HA
+kubectl exec -n argocd argocd-redis-ha-server-0 -c redis -- sh -c 'REDISCLI_AUTH="$AUTH" redis-cli info replication'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge config">Diagnostic</span> <code>create</code> on <code>pods/exec</code> in <code>argocd</code></li><li><strong>What it does:</strong> Tests Redis locally, and the replication role in HA.</li><li><strong>Why run it:</strong> Removes the network from the test.</li><li><strong>When to use it:</strong> Pods run but clients report errors.</li><li><strong>Expected output:</strong> <code>PONG</code>, or one <code>role:master</code> with two connected replicas.</li><li><strong>How to interpret:</strong> Success with client errors: password, address or network. No master: Sentinel.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Check pods and last exit reason.</li>
+<li>Test Redis locally, in HA on all three servers.</li>
+<li>Compare Secret age with pod start times.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Local test fails: the pod is the cause. Only clients fail: password, address or policy.</p>
+<h3>6. Resolution</h3>
+<p>Restart only the failed part:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl rollout restart deploy/argocd-redis -n argocd                   # non-HA
+kubectl rollout restart statefulset/argocd-redis-ha-server -n argocd    # HA</code></pre></div>
+<div class="callout danger"><span class="c-title">The cache is lost</span>
+<p>Restarting non-HA Redis empties the cache and regenerates all manifests. Session revocation entries go too, so revoked tokens may work until they expire. No rollback: the cache refills itself.</p>
+</div>
+<p>For a password mismatch, restart the clients too:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl rollout restart deploy/argocd-server deploy/argocd-repo-server -n argocd
+kubectl rollout restart statefulset/argocd-application-controller -n argocd</code></pre></div>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge enduser">Read-only</span></span></div><pre><code>kubectl logs -n argocd statefulset/argocd-application-controller --since=5m | grep -c "Failed to cache"</code></pre></div>
+<p>The count is 0, and UI trees load again.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Run HA on three nodes.</li>
+<li>Alert on <code>argocd_redis_request_total{failed=&quot;true&quot;}</code>.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Workloads are safe. The cold cache loads the repo server and Git.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/architecture/" target="_blank" rel="noopener">Architectural overview</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/installation/" target="_blank" rel="noopener">Installation</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/high_availability/" target="_blank" rel="noopener">High availability</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/ingress/" target="_blank" rel="noopener">Ingress configuration</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Controlling-Resource-Modification/" target="_blank" rel="noopener">ApplicationSet: controlling resource modification</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/upgrading/3.2-3.3/" target="_blank" rel="noopener">Upgrade 3.2 to 3.3</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/faq/" target="_blank" rel="noopener">FAQ: Redis secret rotation</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,675 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Git Repository Connectivity · Kubernetes Operations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body data-root="../../../" data-track="kubernetes" data-topic="2-3-git-repository-connectivity.html">
+<div class="page">
+<div class="content-wrap">
+<main class="content">
+
+  <header class="topic-hero">
+    <div class="hero-kicker">Section 2 · Argo CD · 2.3</div>
+    <h1>Git Repository Connectivity</h1>
+    <p>HTTPS and SSH authentication, fetch and clone errors, revision resolution, private GitHub and webhooks.</p>
+    <div class="hero-chips"><span>Argo CD</span><span>Git</span><span>Troubleshooting</span><span>Production</span></div>
+  </header>
+
+  <section class="chapter" id="overview">
+    <h2><span class="ch-num">Start here</span>Scope and First Checks</h2>
+<p>Only <code>argocd-repo-server</code> clones and renders. Test from that pod, because a laptop uses different DNS, proxy, trust store and credentials.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Run first</th>
+<th>Go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>authentication required</code> on HTTPS</td>
+<td><code>argocd repo get &lt;repository-url&gt; --refresh hard</code></td>
+<td><a href="2-3-git-repository-connectivity.html#s1">HTTPS authentication</a></td>
+</tr>
+<tr>
+<td><code>knownhosts: key is unknown</code> or <code>unable to authenticate</code></td>
+<td><code>argocd cert list --cert-type ssh</code></td>
+<td><a href="2-3-git-repository-connectivity.html#s2">SSH keys and known hosts</a></td>
+</tr>
+<tr>
+<td><code>no such host</code>, <code>i/o timeout</code>, <code>x509</code></td>
+<td><code>git ls-remote</code> in the repo-server pod</td>
+<td><a href="2-3-git-repository-connectivity.html#s3">Connection failures</a></td>
+</tr>
+<tr>
+<td>Slow, killed or partial fetch</td>
+<td>repo-server log</td>
+<td><a href="2-3-git-repository-connectivity.html#s4">Fetch and clone errors</a></td>
+</tr>
+<tr>
+<td><code>unable to resolve ... to a commit SHA</code></td>
+<td><code>git ls-remote &lt;repository-url&gt;</code></td>
+<td><a href="2-3-git-repository-connectivity.html#s5">Revision resolution</a></td>
+</tr>
+<tr>
+<td>Wrong credential is used</td>
+<td>List repository Secrets</td>
+<td><a href="2-3-git-repository-connectivity.html#s6">Conflicting credentials</a></td>
+</tr>
+<tr>
+<td>New GitHub repository</td>
+<td>Choose a credential type</td>
+<td><a href="2-3-git-repository-connectivity.html#s7">Private GitHub</a></td>
+</tr>
+<tr>
+<td>Push takes minutes to appear</td>
+<td>argocd-server log</td>
+<td><a href="2-3-git-repository-connectivity.html#s8">Webhooks</a></td>
+</tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="chapter" id="s1">
+    <h2><span class="ch-num">Scenario 2.3.1</span>HTTPS Repository Authentication Failures</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Git</span> <span class="badge optional">Security</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Application condition <code>ComparisonError</code> contains <code>authentication required</code>, or <code>no credentials matched this URL</code> in newer releases.</li>
+<li>Repository status is <code>Failed</code>. Workloads run, but new commits do not deploy.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Token expired or revoked</td>
+<td>Every repository using it fails together</td>
+</tr>
+<tr>
+<td>Token lacks repository scope</td>
+<td>One repository fails, often as <code>not found</code></td>
+</tr>
+<tr>
+<td>GitHub SAML SSO not authorized</td>
+<td>Classic token works only outside the organization</td>
+</tr>
+<tr>
+<td>Wrong username</td>
+<td>Bitbucket needs <code>x-token-auth</code></td>
+</tr>
+<tr>
+<td>Missing <code>.git</code> suffix (GitLab)</td>
+<td>HTTP 301, which Argo CD does not follow</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd repo get &lt;repository-url&gt; --refresh hard</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD RBAC <code>repositories, get</code></li><li><strong>What it does:</strong> Retests the repository, bypassing cached connection status.</li><li><strong>Why run it:</strong> The cached status can hide a fix or failure.</li><li><strong>When to use it:</strong> First check for any repository error.</li><li><strong>Expected output:</strong> <code>STATUS</code> is <code>Successful</code>.</li><li><strong>How to interpret:</strong> <code>Successful</code> with a failing app suggests a URL or project mismatch.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get secret &lt;secret-name&gt; -o json | jq '{labels: .metadata.labels, url: (.data.url | @base64d), user: (.data.username // "" | @base64d), keys: (.data | keys)}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>secrets</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows label, URL, username and key names only.</li><li><strong>Why run it:</strong> Finds wrong keys without printing the token.</li><li><strong>When to use it:</strong> The status is <code>Failed</code>.</li><li><strong>Expected output:</strong> Label <code>argocd.argoproj.io/secret-type: repository</code>; keys <code>url</code>, <code>username</code>, <code>password</code>.</li><li><strong>How to interpret:</strong> Missing label: Argo CD ignores the Secret. No <code>password</code>: a <a href="2-3-git-repository-connectivity.html#s6">credential template</a> is used instead.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Count failing repositories: many means a shared token.</li>
+<li>Check expiry, scope and SSO authorization at the Git host.</li>
+<li>Compare the Secret <code>url</code> with the Application <code>repoURL</code>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Token fails outside Argo CD: fix it at the host. Otherwise the Secret is wrong.</p>
+<h3>6. Resolution</h3>
+<p>Update the sealed or external secret. In an emergency, patch from a file:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n argocd create secret generic &lt;secret-name&gt; --from-file=password=./token --dry-run=client -o json \
+  | jq '{data: .data}' &gt; patch.json
+kubectl -n argocd patch secret &lt;secret-name&gt; --type merge --patch-file patch.json
+rm -f token patch.json</code></pre></div>
+<p>The file must not end with a newline. Rollback: keep the old token valid until verified.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd repo get &lt;repository-url&gt; --refresh hard
+argocd app get &lt;application-name&gt; --refresh</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Prefer a <a href="2-3-git-repository-connectivity.html#s7">GitHub App</a> or bot account over a personal token.</li>
+<li>Alert 14 days before token expiry.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A bad shared token stops delivery for all its repositories.</p>
+  </section>
+
+  <section class="chapter" id="s2">
+    <h2><span class="ch-num">Scenario 2.3.2</span>SSH Key and Known Hosts Failures</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 20 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Git</span> <span class="badge optional">SSH</span> <span class="badge optional">Security</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>ssh: handshake failed: knownhosts: key is unknown</code> or <code>knownhosts: key mismatch</code>.</li>
+<li><code>ssh: unable to authenticate</code>, or <code>Permission denied (publickey)</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Message</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>key is unknown</code></td>
+<td>Host absent from <code>argocd-ssh-known-hosts-cm</code></td>
+</tr>
+<tr>
+<td><code>key mismatch</code></td>
+<td>Host key rotated, or interception</td>
+</tr>
+<tr>
+<td><code>unable to authenticate</code></td>
+<td>Key not registered, or wrong key</td>
+</tr>
+<tr>
+<td>Private key parse error</td>
+<td>Passphrase, or lost line breaks</td>
+</tr>
+<tr>
+<td>Port treated as path</td>
+<td><code>git@host:port/...</code> used, not <code>ssh://</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd cert list --cert-type ssh --hostname-pattern "git.example.com"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD RBAC <code>certificates, get</code></li><li><strong>What it does:</strong> Lists trusted host keys and SHA256 fingerprints.</li><li><strong>Why run it:</strong> Separates host trust from key authentication.</li><li><strong>When to use it:</strong> The message mentions <code>knownhosts</code>.</li><li><strong>Expected output:</strong> One row per key type.</li><li><strong>How to interpret:</strong> No row means unknown host. Compare fingerprints with published values.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>ssh-keygen -y -P "" -f ./&lt;key-file&gt; | ssh-keygen -lf -
+ssh -i ./&lt;key-file&gt; -o IdentitiesOnly=yes -T git@git.example.com</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> private key file, network access to the Git host</li><li><strong>What it does:</strong> Prints the key fingerprint, then tests authentication.</li><li><strong>Why run it:</strong> Proves the key is usable and registered.</li><li><strong>When to use it:</strong> The host key is trusted but login fails.</li><li><strong>Expected output:</strong> A fingerprint, then the host's greeting.</li><li><strong>How to interpret:</strong> A passphrase error means Argo CD cannot use the key. <code>Permission denied</code> means it is not registered.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Classify the message: host key or user key.</li>
+<li>Check the URL form. Custom ports need <code>ssh://git@&lt;host&gt;:&lt;port&gt;/&lt;path&gt;.git</code>.</li>
+<li>Compare host fingerprints through a trusted channel.</li>
+<li>Match the key fingerprint with the deploy key.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p><code>knownhosts</code> errors happen before authentication, so replacing the private key cannot fix them.</p>
+<h3>6. Resolution</h3>
+<div class="callout danger"><span class="c-title">Verify a changed host key first</span>
+<p>An unverified key allows manifest interception. Compare it with the provider's published fingerprint first.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n argocd get configmap argocd-ssh-known-hosts-cm -o yaml &gt; known-hosts-backup.yaml
+ssh-keyscan git.example.com &gt; scanned
+ssh-keygen -lf scanned
+argocd cert add-ssh --batch --from scanned --upsert</code></pre></div>
+<p>If GitOps manages the ConfigMap, commit there. Roll back from the backup.</p>
+<div class="callout s4"><span class="c-title">Argo CD 3.5 and later</span>
+<p>SSH repositories without credentials now use this ConfigMap too, not <code>~/.ssh/known_hosts</code> in the pod.</p>
+</div>
+<h3>7. Verification</h3>
+<p>ConfigMap propagation can take a few minutes.</p>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd repo get git@git.example.com:platform/gitops.git --refresh hard</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Use Ed25519 keys without passphrase, one per repository.</li>
+<li>Never set <code>insecure: &quot;true&quot;</code> in production.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Wrong known hosts data breaks all SSH repositories on that host.</p>
+  </section>
+
+  <section class="chapter" id="s3">
+    <h2><span class="ch-num">Scenario 2.3.3</span>Repository Connection Failures</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 30 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Git</span> <span class="badge optional">Networking</span> <span class="badge optional">TLS</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>no such host</code>, <code>connection refused</code>, <code>i/o timeout</code>, or <code>context deadline exceeded</code>.</li>
+<li><code>x509: certificate signed by unknown authority</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Message</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>no such host</code></td>
+<td>Cluster DNS or missing split-horizon zone</td>
+</tr>
+<tr>
+<td>Timeout</td>
+<td>Firewall, egress NetworkPolicy or missing proxy</td>
+</tr>
+<tr>
+<td><code>connection refused</code></td>
+<td>Wrong port, or service down</td>
+</tr>
+<tr>
+<td><code>x509: ... unknown authority</code></td>
+<td>Private CA or TLS inspection</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd exec deploy/argocd-repo-server -c argocd-repo-server -- getent hosts git.example.com
+kubectl -n argocd exec deploy/argocd-repo-server -c argocd-repo-server -- env GIT_TERMINAL_PROMPT=0 git ls-remote https://git.example.com/platform/gitops.git HEAD</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>create</code> on <code>pods/exec</code> in <code>argocd</code></li><li><strong>What it does:</strong> Tests DNS, then TCP, TLS and HTTP.</li><li><strong>Why run it:</strong> Uses the network path that Argo CD uses.</li><li><strong>When to use it:</strong> Any connection error; the image has no <code>curl</code>.</li><li><strong>Expected output:</strong> An IP address, then a commit SHA.</li><li><strong>How to interpret:</strong> <code>terminal prompts disabled</code> proves the network works. The test ignores the Secret's proxy and Argo CD's custom CA.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd set env deploy/argocd-repo-server --list | grep -i proxy
+kubectl -n argocd get configmap argocd-tls-certs-cm -o json | jq '.data // {} | keys'
+kubectl -n argocd get networkpolicy</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>deployments</code>, <code>configmaps</code>, <code>networkpolicies</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows proxy variables, trusted hosts and network policies.</li><li><strong>Why run it:</strong> These differ from a laptop.</li><li><strong>When to use it:</strong> DNS works but the connection or TLS fails.</li><li><strong>Expected output:</strong> The Git hostname, without scheme, is listed.</li><li><strong>How to interpret:</strong> Missing hostname means only system CAs apply. Missing proxy variables explain timeouts on restricted networks.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Test DNS, then <code>ls-remote</code>, from the pod.</li>
+<li>For custom CAs, repeat with <code>GIT_SSL_CAINFO=/app/config/tls/&lt;hostname&gt;</code>.</li>
+<li>Check whether the Secret sets <code>proxy</code> and <code>noProxy</code>.</li>
+<li>DNS or egress fails: see <a href="1-4-networking.html">Kubernetes Networking</a>.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The first failing layer is the cause: DNS, TCP, proxy, TLS, then authentication.</p>
+<h3>6. Resolution</h3>
+<p>Add the issuing CA, not only the server certificate:</p>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>argocd cert add-tls git.example.com --from ./corporate-ca.pem</code></pre></div>
+<p>Set a proxy per repository:</p>
+<div class="code"><div class="code-head"><span>Repository Secret with proxy</span></div><pre><code>apiVersion: v1
+kind: Secret
+metadata:
+  name: gitops-repo
+  namespace: argocd
+  labels:
+    argocd.argoproj.io/secret-type: repository
+stringData:
+  type: git
+  url: https://git.example.com/platform/gitops.git
+  proxy: http://proxy.example.com:3128
+  noProxy: .svc,.cluster.local</code></pre></div>
+<p>Rollback: <code>argocd cert rm git.example.com --cert-type https</code>, or remove the proxy keys.</p>
+<h3>7. Verification</h3>
+<p>Wait a few minutes for propagation, then run <code>argocd repo get &lt;repository-url&gt; --refresh hard</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Load old and new CAs together before rotation.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A deployment-wide proxy without correct <code>NO_PROXY</code> can break internal traffic.</p>
+  </section>
+
+  <section class="chapter" id="s4">
+    <h2><span class="ch-num">Scenario 2.3.4</span>Git Fetch and Clone Errors</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 15 to 40 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Git</span> <span class="badge optional">Performance</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>Failed to fetch default</code> or <code>failed to update submodules</code> in the condition.</li>
+<li>Git commands end at about 90 seconds.</li>
+<li>LFS files render as pointer text.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Large history</td>
+<td>Fetch exceeds <code>ARGOCD_EXEC_TIMEOUT</code> (default 90s)</td>
+</tr>
+<tr>
+<td>Slow ref listing</td>
+<td>Exceeds <code>ARGOCD_GIT_REQUEST_TIMEOUT</code> (default 15s)</td>
+</tr>
+<tr>
+<td>Submodule authentication</td>
+<td>Submodule needs a different credential</td>
+</tr>
+<tr>
+<td>LFS disabled</td>
+<td>Secret lacks <code>enableLfs: &quot;true&quot;</code></td>
+</tr>
+<tr>
+<td>Full <code>/tmp</code> volume</td>
+<td><code>no space left on device</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd logs deploy/argocd-repo-server -c argocd-repo-server --since=30m | grep -iE "fetch|submodule|lfs|no space|timeout" | tail -40</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods/log</code> in <code>argocd</code></li><li><strong>What it does:</strong> Filters Git failures from the repo-server log.</li><li><strong>Why run it:</strong> The log names the Git command and duration.</li><li><strong>When to use it:</strong> First check for fetch or checkout errors.</li><li><strong>Expected output:</strong> No error lines.</li><li><strong>How to interpret:</strong> Duration near 90 seconds means exec timeout. With replicas, check every pod: this reads only one.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd exec deploy/argocd-repo-server -c argocd-repo-server -- df -h /tmp</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>create</code> on <code>pods/exec</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows free space where repositories are cloned.</li><li><strong>Why run it:</strong> A full volume breaks every fetch.</li><li><strong>When to use it:</strong> Several repositories fail on one pod.</li><li><strong>Expected output:</strong> At least 20 percent free.</li><li><strong>How to interpret:</strong> Near 100 percent means storage is the cause, not Git.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Name the failing step: <code>ls-remote</code>, <code>fetch</code>, <code>submodule</code> or <code>lfs</code>.</li>
+<li>Compare all repo-server replicas.</li>
+<li>Time a full clone on a workstation.</li>
+<li>Read <code>.gitmodules</code>; each URL must accept the parent credential.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Duration near a limit indicates size or bandwidth. Immediate failure indicates credentials, disk or a missing object.</p>
+<h3>6. Resolution</h3>
+<p>Enable shallow clone, and LFS only if used, in the existing repository Secret:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n argocd patch secret &lt;secret-name&gt; --type merge -p '{"stringData":{"depth":"1","enableLfs":"true"}}'</code></pre></div>
+<p>Raise limits only when size is proven. This restarts repo-server pods and pauses rendering briefly:</p>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n argocd set env deploy/argocd-repo-server ARGOCD_EXEC_TIMEOUT=3m ARGOCD_GIT_ATTEMPTS_COUNT=3</code></pre></div>
+<p>Roll back with <code>kubectl -n argocd rollout undo deploy/argocd-repo-server</code>. Persist the change in Git. If submodules are not needed, set <code>reposerver.enable.git.submodule: &quot;false&quot;</code> in <code>argocd-cmd-params-cm</code> and restart.</p>
+<h3>7. Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd app get &lt;application-name&gt; --hard-refresh</code></pre></div>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Keep binaries out of GitOps repositories.</li>
+<li>Alert on <code>argocd_git_fetch_fail_total</code> and <code>/tmp</code> usage.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> Restarted repo-server pods clone everything again, which adds load.</p>
+  </section>
+
+  <section class="chapter" id="s5">
+    <h2><span class="ch-num">Scenario 2.3.5</span>Branch, Tag and Revision Resolution Failures</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 5 to 15 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Git</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li><code>unable to resolve 'release-1.4' to a commit SHA</code>.</li>
+<li>The app flips between two revisions.</li>
+<li>The app stays on an old commit without an error.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<ul>
+<li>Branch or tag deleted, renamed or never pushed.</li>
+<li>Branch and tag share one name.</li>
+<li>Semver range matches no tag; ranges never match branches.</li>
+<li>Pre-release tags need a <code>-0</code> suffix in the range.</li>
+<li>Commit removed by a force push.</li>
+</ul>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd app get &lt;application-name&gt; -o json | jq '{source: .spec.source, sources: .spec.sources, synced: .status.sync.revision}'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD RBAC <code>applications, get</code></li><li><strong>What it does:</strong> Shows requested and resolved revisions.</li><li><strong>Why run it:</strong> Typing errors and semver ranges become visible.</li><li><strong>When to use it:</strong> Any revision doubt.</li><li><strong>Expected output:</strong> <code>synced</code> matches the intended commit.</li><li><strong>How to interpret:</strong> Wrong <code>targetRevision</code>: fix the spec. Correct value with old commit: check refresh and <a href="2-3-git-repository-connectivity.html#s8">webhooks</a>.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>git ls-remote https://git.example.com/platform/gitops.git "refs/heads/release-1.4" "refs/tags/release-1.4*"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Git read access</li><li><strong>What it does:</strong> Lists matching branches and tags at the server.</li><li><strong>Why run it:</strong> Argo CD resolves names from the same list.</li><li><strong>When to use it:</strong> The error names a revision.</li><li><strong>Expected output:</strong> Exactly one ref.</li><li><strong>How to interpret:</strong> No output means it does not exist. Both <code>heads</code> and <code>tags</code> means ambiguity.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Copy the exact revision from the error.</li>
+<li>List remote refs; do not trust local ones.</li>
+<li>For ranges, list tags and check pre-release suffixes.</li>
+<li>For a SHA, confirm that a branch or tag still contains it.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Missing from <code>ls-remote</code>: Git is the cause. Present once: suspect cached refs or the wrong <code>repoURL</code>.</p>
+<h3>6. Resolution</h3>
+<p>Restore the ref, or point to a qualified one. Changing it can trigger automated sync, so diff first:</p>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>argocd app diff &lt;application-name&gt; --revision refs/tags/release-1.4
+argocd app set &lt;application-name&gt; --revision refs/tags/release-1.4</code></pre></div>
+<p>If Git manages the Application, commit the change instead. Rollback: set the previous <code>targetRevision</code>.</p>
+<h3>7. Verification</h3>
+<p><code>argocd app get &lt;application-name&gt; --refresh</code> shows the expected commit and no <code>ComparisonError</code>.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Pin production to a tag or full SHA.</li>
+<li>Protect release branches and tags from deletion.</li>
+<li>Use <code>refs/heads/</code> or <code>refs/tags/</code> when names can collide.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> A wrong revision with automated prune can delete resources.</p>
+  </section>
+
+  <section class="chapter" id="s6">
+    <h2><span class="ch-num">Scenario 2.3.6</span>Conflicting Repository Credentials and Templates</h2>
+<p><span class="badge auth">Advanced</span> <span class="badge org">Time: 10 to 25 min</span> <span class="badge md">Medium Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Git</span> <span class="badge optional">Security</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>One repository fails while others with the same template work.</li>
+<li>Log shows <code>Found multiple credentials for repoURL</code>.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Rule</th>
+<th>Typical mistake</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Repository credentials beat templates</td>
+<td>Old token left in a <code>repository</code> Secret</td>
+</tr>
+<tr>
+<td>Longest template prefix wins</td>
+<td>Broad and narrow prefixes overlap</td>
+</tr>
+<tr>
+<td>Project-scoped Secret beats unscoped</td>
+<td>Duplicate Secret with an old key</td>
+</tr>
+<tr>
+<td>Scheme is part of the prefix</td>
+<td>HTTPS template with an SSH <code>repoURL</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get secret -l 'argocd.argoproj.io/secret-type in (repository,repo-creds)' -o json \
+  | jq -r '.items[] | [.metadata.name, .metadata.labels["argocd.argoproj.io/secret-type"], (.data.url // "" | @base64d), (.data.project // "" | @base64d), ((.data.password // .data.sshPrivateKey // .data.githubAppPrivateKey // .data.bearerToken) != null)] | @tsv'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>list</code> on <code>secrets</code> in <code>argocd</code></li><li><strong>What it does:</strong> Lists type, URL, project and credential presence.</li><li><strong>Why run it:</strong> Exposes duplicates without printing secrets.</li><li><strong>When to use it:</strong> The wrong credential is suspected.</li><li><strong>Expected output:</strong> One matching Secret per URL and project.</li><li><strong>How to interpret:</strong> <code>true</code> on a <code>repository</code> row disables template use. Two equal rows make the result unpredictable.</li></ul>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment</span></div><pre><code>argocd repo get &lt;repository-url&gt; --project &lt;project-name&gt; --refresh hard</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> Argo CD RBAC <code>repositories, get</code></li><li><strong>What it does:</strong> Tests the repository as one project sees it.</li><li><strong>Why run it:</strong> Project scope changes which Secret is selected.</li><li><strong>When to use it:</strong> Only one project fails.</li><li><strong>Expected output:</strong> <code>STATUS</code> is <code>Successful</code>.</li><li><strong>How to interpret:</strong> Success here but not without <code>--project</code> confirms a scoping problem.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>List Secrets and filter on the exact URL.</li>
+<li>Check for credentials on the <code>repository</code> Secret.</li>
+<li>Find the longest matching <code>repo-creds</code> prefix.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>Selection order: project-scoped, unscoped, longest template. The first match with bad credentials is the cause.</p>
+<h3>6. Resolution</h3>
+<p>End the prefix with <code>/</code>, so <code>platform</code> does not match <code>platform-old</code>:</p>
+<div class="code"><div class="code-head"><span>Credential template</span></div><pre><code>apiVersion: v1
+kind: Secret
+metadata:
+  name: platform-creds
+  namespace: argocd
+  labels:
+    argocd.argoproj.io/secret-type: repo-creds
+stringData:
+  type: git
+  url: https://git.example.com/platform/
+  username: argocd-bot
+  password: &lt;token&gt;</code></pre></div>
+<p>Back up the duplicate, then delete it:</p>
+<div class="callout danger"><span class="c-title">Deleting a repository Secret can stop delivery</span>
+<p>Apps lose access if no template matches. Restore from the backup after removing <code>resourceVersion</code> and <code>uid</code>.</p>
+</div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge mandatory">Destructive</span></span></div><pre><code>umask 077
+kubectl -n argocd get secret &lt;duplicate-secret&gt; -o yaml &gt; duplicate-backup.yaml
+kubectl -n argocd delete secret &lt;duplicate-secret&gt;</code></pre></div>
+<h3>7. Verification</h3>
+<p>Rerun both commands: one match and <code>Successful</code>. Then delete the backup file, because it holds credentials.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Manage repository Secrets declaratively only.</li>
+<li>SealedSecrets must carry the label in their template.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Medium Risk.</strong> One template change affects every repository below its prefix.</p>
+  </section>
+
+  <section class="chapter" id="s7">
+    <h2><span class="ch-num">Procedure 2.3.7</span>Integrate a Private GitHub Repository</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 20 to 30 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Git</span> <span class="badge optional">GitHub</span> <span class="badge optional">Security</span></p>
+<h3>Purpose</h3>
+<p>Give Argo CD read-only access to a private GitHub repository.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Credential</th>
+<th>Scope</th>
+<th>Limitation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GitHub App</td>
+<td>Selected repositories</td>
+<td>Best default; needs an organization owner</td>
+</tr>
+<tr>
+<td>Deploy key</td>
+<td>One repository</td>
+<td>GitHub rejects reuse of the same key</td>
+</tr>
+<tr>
+<td>Fine-grained token</td>
+<td>Selected repositories, one owner</td>
+<td>Can expire; may need owner approval</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Before You Start</h3>
+<ul>
+<li>Allow the repository in the AppProject <code>sourceRepos</code>.</li>
+<li>Allow egress to <code>github.com</code>, and <code>api.github.com</code> for Apps.</li>
+<li>Prepare a secret manager. Never commit keys in plain text.</li>
+</ul>
+<h3>Procedure</h3>
+<p><strong>Option A: GitHub App.</strong> Grant <code>Contents: Read-only</code>, install it on the repository, and download the private key.</p>
+<div class="code"><div class="code-head"><span>GitHub App credential template</span></div><pre><code>apiVersion: v1
+kind: Secret
+metadata:
+  name: github-app-creds
+  namespace: argocd
+  labels:
+    argocd.argoproj.io/secret-type: repo-creds
+stringData:
+  type: git
+  url: https://github.com/&lt;organization&gt;/
+  githubAppID: "&lt;app-id&gt;"
+  githubAppInstallationID: "&lt;installation-id&gt;"
+  githubAppPrivateKey: |
+    &lt;private-key-pem&gt;</code></pre></div>
+<p>For GitHub Enterprise Server add <code>githubAppEnterpriseBaseUrl: https://&lt;ghe-host&gt;/api/v3</code>.</p>
+<p><strong>Option B: deploy key.</strong> Add the public key in the repository settings, without write access.</p>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge md">Modifying</span></span></div><pre><code>ssh-keygen -t ed25519 -N "" -C argocd-gitops -f ./argocd-gitops
+argocd repo add git@github.com:&lt;organization&gt;/&lt;repository&gt;.git --ssh-private-key-path ./argocd-gitops</code></pre></div>
+<p><strong>Option C: fine-grained token.</strong> Grant <code>Contents: Read-only</code>. Use a <code>repository</code> Secret with <code>username</code> (any non-empty value) and <code>password</code>.</p>
+<div class="callout s4"><span class="c-title">Installation ID</span>
+<p>Current releases discover <code>githubAppInstallationID</code> when it is omitted. Set it explicitly for older versions or restricted API egress.</p>
+</div>
+<h3>Verification</h3>
+<div class="code"><div class="code-head"><span>Argo CD CLI environment <span class="badge enduser">Read-only</span></span></div><pre><code>argocd repo get https://github.com/&lt;organization&gt;/&lt;repository&gt;.git --refresh hard
+argocd app manifests &lt;application-name&gt; --source git | head</code></pre></div>
+<h3>Rollback</h3>
+<p>Keep the old credential valid until verification passes. Then run <code>argocd repo rm &lt;repository-url&gt;</code> or delete the new Secret, and revoke the unused key at GitHub.</p>
+<h3>Production Risk</h3>
+<p><strong>Low Risk</strong> for a new repository. <strong>Medium Risk</strong> when a new template replaces credentials already in use.</p>
+  </section>
+
+  <section class="chapter" id="s8">
+    <h2><span class="ch-num">Scenario 2.3.8</span>Git Webhook Not Triggering Refresh</h2>
+<p><span class="badge auth">Intermediate</span> <span class="badge org">Time: 10 to 25 min</span> <span class="badge enduser">Low Risk</span> <span class="badge optional">Argo CD</span> <span class="badge optional">Git</span> <span class="badge optional">Webhook</span></p>
+<h3>1. Symptoms</h3>
+<ul>
+<li>Pushes appear only after the polling interval, about two to three minutes.</li>
+<li>The Git host shows failed deliveries, or 200 without a refresh.</li>
+</ul>
+<h3>2. Possible Root Causes</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Delivery result</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Timeout</td>
+<td>Ingress or firewall blocks the Git host</td>
+</tr>
+<tr>
+<td>Redirect or login page</td>
+<td>URL is not <code>/api/webhook</code>, or SSO proxy in front</td>
+</tr>
+<tr>
+<td>400</td>
+<td>Secret mismatch, or content type not <code>application/json</code></td>
+</tr>
+<tr>
+<td>503</td>
+<td>Webhook queue is full</td>
+</tr>
+<tr>
+<td>200, no refresh</td>
+<td>Repository URL, revision or path annotation does not match</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3. Diagnostic Commands</h3>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd logs -l app.kubernetes.io/name=argocd-server --since=15m --tail=-1 --prefix | grep -iE "webhook|push event|Requested app"</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>pods/log</code> in <code>argocd</code></li><li><strong>What it does:</strong> Shows webhook processing on all API server pods.</li><li><strong>Why run it:</strong> Separates delivery, authentication and matching faults.</li><li><strong>When to use it:</strong> Right after redelivering an event.</li><li><strong>Expected output:</strong> <code>Received push event repo: ...</code>, then <code>Requested app '...' refresh</code>.</li><li><strong>How to interpret:</strong> Nothing: not delivered. <code>HMAC verification failed</code>: secret mismatch. Push event only: URL, revision or path does not match.</li></ul>
+<div class="code"><div class="code-head"><span>Administrator workstation</span></div><pre><code>kubectl -n argocd get secret argocd-secret -o json | jq '.data | keys | map(select(startswith("webhook.")))'</code></pre></div>
+<ul class="cmd-notes"><li><strong>Access:</strong> <span class="badge enduser">Read-only</span> <code>get</code> on <code>secrets</code> in <code>argocd</code></li><li><strong>What it does:</strong> Lists configured webhook key names, not values.</li><li><strong>Why run it:</strong> The key name must match the provider.</li><li><strong>When to use it:</strong> The log shows a verification failure.</li><li><strong>Expected output:</strong> For example <code>webhook.github.secret</code> or <code>webhook.gitlab.secret</code>.</li><li><strong>How to interpret:</strong> Missing key means Argo CD does not verify signatures.</li></ul>
+<h3>4. Step-by-Step Troubleshooting</h3>
+<ol class="steps">
+<li>Open the delivery at the Git host and read its status.</li>
+<li>Redeliver it while watching the log.</li>
+<li>Compare payload repository and branch with the Application.</li>
+<li>Check the <code>argocd.argoproj.io/manifest-generate-paths</code> annotation.</li>
+<li>For generated apps, test the ApplicationSet webhook separately.</li>
+</ol>
+<h3>5. Root Cause Identification</h3>
+<p>The last log line marks the failing stage: delivery, verification or matching.</p>
+<h3>6. Resolution</h3>
+<p>Use a patch file, so the secret stays out of shell history:</p>
+<div class="code"><div class="code-head"><span>webhook-patch.yaml</span></div><pre><code>stringData:
+  webhook.github.secret: &lt;webhook-secret&gt;</code></pre></div>
+<div class="code"><div class="code-head"><span>Administrator workstation <span class="badge md">Modifying</span></span></div><pre><code>kubectl -n argocd patch secret argocd-secret --type merge --patch-file webhook-patch.yaml
+rm -f webhook-patch.yaml</code></pre></div>
+<div class="callout warn"><span class="c-title">Patch, never replace</span>
+<p><code>argocd-secret</code> also holds the session signing key. To roll back, patch the previous webhook value.</p>
+</div>
+<p>ApplicationSet needs a second webhook: expose Service <code>argocd-applicationset-controller</code>, port 7000, path <code>/api/webhook</code>.</p>
+<h3>7. Verification</h3>
+<p>Push a test commit. The log shows the refresh within seconds, and the delivery returns 200.</p>
+<h3>8. Prevention &amp; Best Practices</h3>
+<ul>
+<li>Keep polling enabled as fallback.</li>
+<li>Always set a secret on public endpoints.</li>
+</ul>
+<h3>9. Production Risk</h3>
+<p><strong>Low Risk.</strong> Webhooks only trigger refreshes. Automated sync then applies pending changes sooner.</p>
+  </section>
+
+  <section class="chapter" id="refs">
+    <h2><span class="ch-num">Sources</span>Official References</h2>
+<ul>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/private-repositories/" target="_blank" rel="noopener">Private repositories</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/declarative-setup/#repositories" target="_blank" rel="noopener">Declarative setup: repositories</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/webhook/" target="_blank" rel="noopener">Webhook configuration</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Git/#webhook-configuration" target="_blank" rel="noopener">ApplicationSet Git generator webhook</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/user-guide/tracking_strategies/" target="_blank" rel="noopener">Tracking strategies</a></li>
+<li><a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/high_availability/" target="_blank" rel="noopener">High availability: repo server and shallow clone</a></li>
+<li><a href="https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys" target="_blank" rel="noopener">GitHub deploy keys</a></li>
+</ul>
+  </section>
+
+</main>
+</div>
+</div>
+<script src="../nav.js"></script>
+<script src="../../../assets/app.js"></script>
+</body>
+</html>
